@@ -28,6 +28,33 @@ enum ConnectionStatus: Equatable, Sendable {
     }
 }
 
+// MARK: - Transport
+
+/// Which link currently carries control/continuity traffic.
+///
+/// Priority is LAN mTLS first, then nearby Bluetooth, then the blind relay.
+enum ActiveTransport: String, CaseIterable, Equatable, Sendable {
+    case lan
+    case bluetooth
+    case relay
+
+    var displayLabel: String {
+        switch self {
+        case .lan: return "LAN"
+        case .bluetooth: return "Bluetooth"
+        case .relay: return "Relay"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .lan: return "wifi"
+        case .bluetooth: return "dot.radiowaves.left.and.right"
+        case .relay: return "cloud"
+        }
+    }
+}
+
 // MARK: - File transfers
 
 struct TransferItem: Identifiable, Equatable, Sendable {

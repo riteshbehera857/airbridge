@@ -309,10 +309,100 @@ struct E2EESessionTests {
     }
 }
 
+// MARK: - Transport plumbing
+
+@Suite("Transport plumbing")
+struct TransportPlumbingTests {
+    private func makeIdentities() throws -> (DeviceIdentity, DeviceIdentity) {
+        let alice = try DeviceIdentity(
+            deviceId: try #require(UUID(uuidString: "0f8fad5b-d9cb-469f-a165-70867728950e")),
+            commonName: "Alice"
+        )
+        let bob = try DeviceIdentity(
+            deviceId: try #require(UUID(uuidString: "9f2c4a71-b8e3-4d65-9f2c-4a71b8e3d650")),
+            commonName: "Bob"
+        )
+        return (alice, bob)
+    }
+
+    @Test("Handshake driver mirrors sessions and exchanges control envelopes")
+    func handshakeDriver() throws {
+        let (alice, bob) = try makeIdentities()
+        let aliceTrustsBob = InMemoryTrustStore(peers: [makeTrustedPeer(identity: bob, os: .android)])
+        let bobTrustsAlice = InMemoryTrustStore(peers: [makeTrustedPeer(identity: alice, os: .macos)])
+
+        var initiator = E2EEHandshakeState(role: .initiator)
+        var responder = E2EEHandshakeState(role: .responder)
+
+        let hello = try initiator.makeInitiatorHello(identity: alice)
+        let responderOutcome = try responder.receive(
+            hello,
+            identity: bob,
+            trustStore: bobTrustsAlice
+        )
+        guard case .established(let reply, var bobSession, let bobPeer) = responderOutcome else {
+            Issue.record("responder did not establish a session")
+            return
+        }
+        #expect(bobPeer.deviceId == alice.deviceId)
+        let ack = try #require(reply)
+
+        let initiatorOutcome = try initiator.receive(
+            ack,
+            identity: alice,
+            trustStore: aliceTrustsBob
+        )
+        guard case .established(let initiatorReply, var aliceSession, let alicePeer)
+            = initiatorOutcome
+        else {
+            Issue.record("initiator did not establish a session")
+            return
+        }
+        #expect(initiatorReply == nil)
+        #expect(alicePeer.deviceId == bob.deviceId)
+
+        let envelope = ControlEnvelope(payload: .ping(PingPayload(nonce: "abc123")))
+        let record = try aliceSession.seal(try envelope.canonicalJSON())
+        #expect(try ControlEnvelope.decode(from: bobSession.open(record)) == envelope)
+
+        let pong = ControlEnvelope(payload: .pong(PongPayload(nonce: "abc123")))
+        let back = try bobSession.seal(try pong.canonicalJSON())
+        #expect(try ControlEnvelope.decode(from: aliceSession.open(back)) == pong)
+    }
+
+    @Test("Relay WebSocket URL follows the base URL, room and role")
+    func relayWebSocketURL() throws {
+        let (alice, bob) = try makeIdentities()
+        let room = try RelayRoom(
+            localDeviceId: alice.deviceId,
+            localFingerprint: alice.fingerprint,
+            peerDeviceId: bob.deviceId,
+            peerFingerprint: bob.fingerprint
+        )
+        let base = try #require(URL(string: "wss://relay.example.com"))
+        let url = try RelayClientTransport.websocketURL(baseURL: base, room: room)
+        #expect(
+            url.absoluteString
+                == "wss://relay.example.com/v1/relay?room=\(room.roomId)&role=\(room.role.rawValue)"
+        )
+
+        // http(s) convenience schemes map to ws(s) and an existing path is kept.
+        let local = try #require(URL(string: "http://localhost:8787/relay/"))
+        let localURL = try RelayClientTransport.websocketURL(baseURL: local, room: room)
+        #expect(localURL.absoluteString.hasPrefix("ws://localhost:8787/relay/v1/relay?room="))
+
+        #expect(throws: RelayTransportError.invalidBaseURL) {
+            try RelayClientTransport.websocketURL(
+                baseURL: try #require(URL(string: "ftp://relay.example.com")),
+                room: room
+            )
+        }
+    }
+}
+
 // MARK: - BLE
 
-@Suite("BLE chunk codec")
-struct BleChunkCodecTests {
+@Suite("BLE chunk codec")struct BleChunkCodecTests {
     @Test("Chunks round-trip out of order")
     func roundTripOutOfOrder() throws {
         let payload = Data((0..<1_000).map { UInt8($0 & 0xff) })

@@ -100,7 +100,7 @@ public final class BleChunkReassembler: @unchecked Sendable {
     public var pendingMessageIds: [UInt16] {
         lock.lock()
         defer { lock.unlock() }
-        purgeLocked()
+        _ = purgeLocked()
         return assemblies.keys.sorted()
     }
 
@@ -109,7 +109,7 @@ public final class BleChunkReassembler: @unchecked Sendable {
     public func accept(_ chunk: Data) throws -> Data? {
         lock.lock()
         defer { lock.unlock() }
-        purgeLocked()
+        _ = purgeLocked()
 
         let bytes = [UInt8](chunk)
         guard bytes.count >= BleChunkCodec.headerLength else {

@@ -16,6 +16,43 @@ struct SettingsView: View {
                 Toggle("Clipboard sync", isOn: binding(\.clipboardSyncEnabled))
             }
 
+            Section("Connectivity (Off-LAN)") {
+                Toggle(
+                    "Nearby Bluetooth (Offline Continuity)",
+                    isOn: binding(\.bleFallbackEnabled)
+                )
+                if controller.bleFallbackEnabled {
+                    LabeledContent("Bluetooth") {
+                        Text(
+                            controller.trustedPeers.isEmpty
+                                ? "Pair a phone first"
+                                : controller.bluetoothState.displayName
+                        )
+                        .foregroundStyle(.secondary)
+                    }
+                }
+
+                Toggle("Blind E2EE Relay Server", isOn: binding(\.relayEnabled))
+                if controller.relayEnabled {
+                    LabeledContent("Relay Server URL") {
+                        TextField("wss://relay.example.com", text: binding(\.relayURL))
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 260)
+                    }
+                    if !controller.relayURLIsValid {
+                        Text("Enter a ws:// or wss:// URL.")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    Text(
+                        "The relay only sees an opaque room ID and end-to-end encrypted payloads. It cannot read your clipboard, notifications or calls."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
             Section("Files") {
                 LabeledContent("Downloads folder") {
                     HStack(spacing: 8) {
@@ -69,7 +106,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 540, height: 460)
+        .frame(width: 540, height: 560)
     }
 
     private func binding<T>(

@@ -74,9 +74,20 @@ struct MenuBarPopoverView: View {
                 Text(controller.peerName ?? "No phone connected")
                     .font(.headline)
                     .lineLimit(1)
-                Text(controller.status.title)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text(controller.status.title)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let transport = controller.activeTransport {
+                        Label(transport.displayLabel, systemImage: transport.systemImage)
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+                            .foregroundStyle(Color.accentColor)
+                            .help("Active transport")
+                    }
+                }
             }
 
             Spacer(minLength: 6)

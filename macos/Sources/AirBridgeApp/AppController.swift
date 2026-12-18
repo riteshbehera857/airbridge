@@ -34,6 +34,9 @@ final class AppController: ObservableObject {
         static let autoCopyOtp = "autoCopyOtp"
         static let clipboardSyncEnabled = "clipboardSyncEnabled"
         static let downloadsDirectory = "downloadsDirectory"
+        static let bleFallbackEnabled = "bleFallbackEnabled"
+        static let relayEnabled = "relayEnabled"
+        static let relayURL = "relayURL"
     }
 
     private enum OutgoingResponse {
@@ -56,6 +59,11 @@ final class AppController: ObservableObject {
     @Published private(set) var pendingPairRequest: PendingPairRequest?
     @Published private(set) var lastError: String?
     @Published var isPairingSheetPresented = false
+
+    /// The link currently carrying traffic (LAN first, then BLE, then relay).
+    @Published private(set) var activeTransport: ActiveTransport?
+    /// Last reported CoreBluetooth state, for the settings screen.
+    @Published private(set) var bluetoothState: BluetoothState = .unknown
 
     // MARK: Preferences
 
@@ -92,6 +100,30 @@ final class AppController: ObservableObject {
         }
     }
 
+    /// Nearby Bluetooth continuity when no LAN path exists (default on).
+    @Published var bleFallbackEnabled: Bool {
+        didSet {
+            defaults.set(bleFallbackEnabled, forKey: PreferenceKey.bleFallbackEnabled)
+            updateOffLanTransports()
+        }
+    }
+
+    /// Blind E2EE relay fallback (default off).
+    @Published var relayEnabled: Bool {
+        didSet {
+            defaults.set(relayEnabled, forKey: PreferenceKey.relayEnabled)
+            updateOffLanTransports()
+        }
+    }
+
+    /// Relay base URL, e.g. `wss://relay.example.com` or `ws://localhost:8787`.
+    @Published var relayURL: String {
+        didSet {
+            defaults.set(relayURL, forKey: PreferenceKey.relayURL)
+            updateOffLanTransports()
+        }
+    }
+
     // MARK: Fixed dependencies
 
     let identity: DeviceIdentity
@@ -123,6 +155,15 @@ final class AppController: ObservableObject {
     private var keepaliveTask: Task<Void, Never>?
     private var pendingDownloadsDirectory: URL?
     private var started = false
+
+    // Off-LAN continuity transports.
+    private var bleTransport: BlePeripheralTransport?
+    private var blePeer: TrustedPeer?
+    private var relayTransport: RelayClientTransport?
+    private var relayPeer: TrustedPeer?
+    private var relayTransportURL: String?
+    private var relayTargetPeerId: UUID?
+    private var updatingOffLanTransports = false
 
     // MARK: Init
 
@@ -165,6 +206,11 @@ final class AppController: ObservableObject {
         self.autoCopyOtp = defaults.object(forKey: PreferenceKey.autoCopyOtp) as? Bool ?? true
         self.clipboardSyncEnabled =
             defaults.object(forKey: PreferenceKey.clipboardSyncEnabled) as? Bool ?? true
+        self.bleFallbackEnabled =
+            defaults.object(forKey: PreferenceKey.bleFallbackEnabled) as? Bool ?? true
+        self.relayEnabled =
+            defaults.object(forKey: PreferenceKey.relayEnabled) as? Bool ?? false
+        self.relayURL = defaults.string(forKey: PreferenceKey.relayURL) ?? ""
 
         self.fileTransferService = FileTransferService(destinationDirectory: downloads)
         self.browser = BonjourBrowser()
@@ -186,6 +232,7 @@ final class AppController: ObservableObject {
         }
         startBrowser()
         startKeepalive()
+        updateOffLanTransports()
         await startListener()
     }
 
@@ -329,15 +376,41 @@ final class AppController: ObservableObject {
     }
 
     private func connectionDidChange() {
+        refreshActiveTransport()
+        updateOffLanTransports()
+    }
+
+    /// Recomputes the preferred transport: LAN mTLS > Bluetooth > Relay.
+    private func refreshActiveTransport() {
+        let transport: ActiveTransport?
+        let peer: TrustedPeer?
         if let session = activeControlSession {
-            status = .connected
-            peerName = session.peer.name
-        } else if started {
-            status = .searching
-            peerName = nil
+            transport = .lan
+            peer = session.peer
+        } else if let blePeer {
+            transport = .bluetooth
+            peer = blePeer
+        } else if let relayPeer {
+            transport = .relay
+            peer = relayPeer
+        } else {
+            transport = nil
+            peer = nil
+        }
+
+        let previous = activeTransport
+        if previous != transport {
+            activeTransport = transport
             deviceStatus = DeviceStatusState()
             callState.clear()
             callHUD.hide()
+        }
+        if let peer {
+            status = .connected
+            peerName = peer.name
+        } else if started {
+            status = .searching
+            peerName = nil
         } else {
             status = .stopped
         }
@@ -408,6 +481,17 @@ final class AppController: ObservableObject {
     // MARK: Dispatch
 
     private func dispatch(_ envelope: ControlEnvelope, on session: ControlSession) async throws {
+        try await dispatch(envelope) { reply in
+            try await session.connection.send(reply)
+        }
+    }
+
+    /// Shared packet handling for every transport. `reply` sends on the same
+    /// link the envelope arrived on (LAN socket, BLE notifications or relay).
+    private func dispatch(
+        _ envelope: ControlEnvelope,
+        reply: (ControlEnvelope) async throws -> Void
+    ) async throws {
         guard seenEnvelopeIds.insert(envelope.id).inserted else { return }
         if seenEnvelopeIds.count > 512 {
             seenEnvelopeIds.removeAll(keepingCapacity: true)
@@ -415,7 +499,7 @@ final class AppController: ObservableObject {
 
         switch envelope.payload {
         case .ping(let ping):
-            try await session.connection.send(
+            try await reply(
                 ControlEnvelope(payload: .pong(PongPayload(nonce: ping.nonce)))
             )
         case .pong:
@@ -444,7 +528,7 @@ final class AppController: ObservableObject {
         case .fileComplete(let complete):
             handleFileComplete(complete)
         case .pairRequest:
-            try await session.connection.send(
+            try await reply(
                 ControlEnvelope(payload: .pairReject(PairRejectPayload(reason: .busy)))
             )
         case .pairAccept, .pairReject:
@@ -453,8 +537,168 @@ final class AppController: ObservableObject {
     }
 
     private func send(_ payload: PacketPayload) async throws {
-        guard let session = activeControlSession else { throw AppError.notConnected }
-        try await session.connection.send(ControlEnvelope(payload: payload))
+        try await send(ControlEnvelope(payload: payload))
+    }
+
+    /// Routes an envelope to the preferred live link: LAN, then BLE, then relay.
+    private func send(_ envelope: ControlEnvelope) async throws {
+        if let session = activeControlSession {
+            try await session.connection.send(envelope)
+            return
+        }
+        try await sendOffLan(envelope)
+    }
+
+    /// Sends over the nearby Bluetooth or blind relay session (no LAN).
+    private func sendOffLan(_ envelope: ControlEnvelope) async throws {
+        if let ble = bleTransport, ble.isConnected {
+            try await ble.send(envelope)
+            return
+        }
+        if let relay = relayTransport, await relay.isConnected {
+            try await relay.send(envelope)
+            return
+        }
+        throw AppError.notConnected
+    }
+
+    // MARK: Off-LAN continuity transports
+
+    private var relayURLValue: URL? {
+        let trimmed = relayURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              ["ws", "wss", "http", "https"].contains(scheme),
+              url.host != nil
+        else { return nil }
+        return url
+    }
+
+    var relayURLIsValid: Bool { relayURL.isEmpty || relayURLValue != nil }
+
+    /// Starts/stops the BLE and relay fallbacks from the current preferences.
+    private func updateOffLanTransports() {
+        guard !updatingOffLanTransports else { return }
+        updatingOffLanTransports = true
+        defer { updatingOffLanTransports = false }
+
+        if bleFallbackEnabled && !trustedPeers.isEmpty {
+            startBleIfNeeded()
+        } else {
+            stopBle()
+        }
+
+        // Relay yields to a live LAN control session and comes back when it drops.
+        if relayEnabled, relayURLValue != nil, !trustedPeers.isEmpty,
+           activeControlSession == nil {
+            startRelayIfNeeded()
+        } else {
+            stopRelay()
+        }
+
+        refreshActiveTransport()
+    }
+
+    private func startBleIfNeeded() {
+        guard bleTransport == nil else { return }
+        let transport = BlePeripheralTransport(
+            identity: identity,
+            trustStore: trustStore,
+            onStateChange: { [weak self] state in
+                Task { @MainActor in self?.bluetoothState = state }
+            },
+            onConnected: { [weak self] peer in
+                Task { @MainActor in self?.handleOffLanConnected(peer, via: .bluetooth) }
+            },
+            onDisconnected: { [weak self] in
+                Task { @MainActor in self?.handleOffLanDisconnected(via: .bluetooth) }
+            },
+            onEnvelope: { [weak self] envelope, _ in
+                Task { @MainActor in await self?.dispatchOffLan(envelope) }
+            }
+        )
+        bleTransport = transport
+        transport.start()
+    }
+
+    private func stopBle() {
+        guard let transport = bleTransport else { return }
+        bleTransport = nil
+        blePeer = nil
+        bluetoothState = .unknown
+        transport.stop()
+    }
+
+    private func startRelayIfNeeded() {
+        // The relay room is derived per peer pair. With more than one paired
+        // phone the first (name-sorted) peer is used; BLE still serves the rest.
+        guard let url = relayURLValue, let peer = trustedPeers.first else { return }
+        if relayTransport != nil,
+           relayTransportURL == relayURL,
+           relayTargetPeerId == peer.deviceId {
+            return
+        }
+        stopRelay()
+        let transport = RelayClientTransport(
+            identity: identity,
+            trustStore: trustStore,
+            peer: peer,
+            baseURL: url,
+            onConnected: { [weak self] peer in
+                Task { @MainActor in self?.handleOffLanConnected(peer, via: .relay) }
+            },
+            onDisconnected: { [weak self] in
+                Task { @MainActor in self?.handleOffLanDisconnected(via: .relay) }
+            },
+            onEnvelope: { [weak self] envelope, _ in
+                Task { @MainActor in await self?.dispatchOffLan(envelope) }
+            }
+        )
+        relayTransport = transport
+        relayTransportURL = relayURL
+        relayTargetPeerId = peer.deviceId
+        Task { await transport.start() }
+    }
+
+    private func stopRelay() {
+        guard let transport = relayTransport else { return }
+        relayTransport = nil
+        relayPeer = nil
+        relayTransportURL = nil
+        relayTargetPeerId = nil
+        Task { await transport.stop() }
+    }
+
+    private func handleOffLanConnected(_ peer: TrustedPeer, via transport: ActiveTransport) {
+        switch transport {
+        case .bluetooth: blePeer = peer
+        case .relay: relayPeer = peer
+        case .lan: return
+        }
+        try? trustStore.updateLastSeen(deviceId: peer.deviceId, at: Self.nowMillis())
+        refreshActiveTransport()
+    }
+
+    private func handleOffLanDisconnected(via transport: ActiveTransport) {
+        switch transport {
+        case .bluetooth: blePeer = nil
+        case .relay: relayPeer = nil
+        case .lan: return
+        }
+        refreshActiveTransport()
+    }
+
+    /// Handles a Continuity envelope that arrived over BLE or the relay.
+    private func dispatchOffLan(_ envelope: ControlEnvelope) async {
+        do {
+            try await dispatch(envelope) { [weak self] reply in
+                guard let self else { throw AppError.notConnected }
+                try await self.sendOffLan(reply)
+            }
+        } catch {
+            // A failed reply must not tear down the continuity link.
+        }
     }
 
     // MARK: Clipboard
@@ -765,6 +1009,7 @@ final class AppController: ObservableObject {
         trustedPeers = ((try? trustStore.allPeers()) ?? []).sorted {
             $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
+        updateOffLanTransports()
     }
 
     func unpair(_ peer: TrustedPeer) {
@@ -1126,14 +1371,20 @@ final class AppController: ObservableObject {
     }
 
     private func keepaliveTick() async {
-        guard let session = activeControlSession else { return }
-        if Date().timeIntervalSince(session.lastActivity) > 90 {
-            session.connection.close()
+        let ping = ControlEnvelope(
+            payload: .ping(PingPayload(nonce: SecureRandom.hexToken(byteCount: 4)))
+        )
+        if let session = activeControlSession {
+            if Date().timeIntervalSince(session.lastActivity) > 90 {
+                session.connection.close()
+                return
+            }
+            try? await session.connection.send(ping)
             return
         }
-        try? await session.connection.send(
-            ControlEnvelope(payload: .ping(PingPayload(nonce: SecureRandom.hexToken(byteCount: 4))))
-        )
+        // Keep BLE/relay sessions warm too; failures are handled by the transport.
+        guard activeTransport != nil else { return }
+        try? await sendOffLan(ping)
     }
 
     // MARK: Helpers
