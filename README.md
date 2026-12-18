@@ -3,8 +3,10 @@
 **Zero-cloud file transfer and Continuity-style features between Android and macOS.**
 
 AirBridge connects your Android phone and your Mac directly over the local network. There is no
-account, no relay server and no telemetry: devices discover each other with mDNS/Bonjour and talk
-over a pinned TLS connection on a single port.
+account and no telemetry: devices discover each other with mDNS/Bonjour and talk over a pinned TLS
+connection on a single port. Off the LAN, AirBridge falls back to Bluetooth LE or to a blind,
+self-hostable relay that only ever sees encrypted traffic (see
+[Off-LAN Connectivity](#off-lan-connectivity)).
 
 ## Features
 
@@ -21,6 +23,7 @@ over a pinned TLS connection on a single port.
 airbridge/
 ├── android/                  # Android app + :protocol-core (Kotlin)
 ├── macos/                    # macOS menu-bar app + AirBridgeCore (Swift)
+├── relay/                    # Zero-knowledge Go WebSocket blind relay server + Dockerfile
 ├── protocol/
 │   └── schemas/              # Normative JSON Schema and golden vectors
 ├── docs/
@@ -38,8 +41,23 @@ The `protocol/` schemas and vectors are the language-neutral contract both platf
 - **macOS** 14 (Sonoma) or newer.
 - **Android** 8.0 (API 26) or newer.
 
-Both devices must be on the same local network for discovery and transfer. AirBridge is designed
-to work without any cloud service and is intended to be F-Droid compatible.
+Direct LAN discovery and transfer require both devices on the same local network, but AirBridge
+still works off-LAN over Bluetooth LE or a blind relay. AirBridge is designed to work without any
+cloud service and is intended to be F-Droid compatible.
+
+## Off-LAN Connectivity
+
+AirBridge picks a transport automatically, in priority order:
+
+1. **Direct LAN** — mDNS discovery plus pinned mTLS 1.3. Fastest option, and the only one used for
+   large AirDrop-style file transfers.
+2. **Nearby Offline Bluetooth LE** — CoreBluetooth peripheral on macOS talking to an Android BLE
+   GATT central. Works with no Wi-Fi and no internet at all, for clipboard, OTPs, notifications,
+   calls, and battery status.
+3. **Blind E2EE Relay Server** — the Go server in `relay/`. Self-hostable with
+   `cd relay && go run .` or the included Dockerfile, and works anywhere you have connectivity
+   (5G, another Wi-Fi network). The relay only sees an opaque blinded room ID and AES-256-GCM
+   ciphertext; it never holds keys or plaintext.
 
 ## Prerequisites
 
@@ -75,6 +93,12 @@ cd android
 
 Both test suites consume the golden vectors in `protocol/schemas/vectors/`. A protocol change is
 only complete when the Swift and Kotlin implementations agree with those vectors.
+
+### Relay
+
+```sh
+cd relay && go test -race ./... && go build ./...
+```
 
 ### Quick start
 

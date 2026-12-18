@@ -48,3 +48,24 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
       - name: Test protocol core and assemble debug
         run: ./gradlew :protocol-core:test :app:assembleDebug
+
+  relay-go:
+    name: Relay / Go
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: relay
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+          cache-dependency-path: relay/go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Test
+        run: go test -v -race ./...
+      - name: Build
+        run: go build ./...
