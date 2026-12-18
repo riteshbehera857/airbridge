@@ -31,9 +31,7 @@ airbridge/
 └── README.md
 ```
 
-The `android/` and `macos/` source trees are built out phase by phase according to
-[the implementation plan](docs/superpowers/plans/2026-12-18-airbridge-plan.md). The protocol
-schemas and vectors in `protocol/` are the language-neutral contract both platforms test against.
+The `protocol/` schemas and vectors are the language-neutral contract both platforms test against.
 
 ## Platforms
 
@@ -48,12 +46,13 @@ to work without any cloud service and is intended to be F-Droid compatible.
 **macOS**
 
 - macOS 14+
-- Xcode 15+ (or the Swift 5.9+ toolchain from the Xcode command line tools)
+- Swift 6.0+ (Xcode 16+ or Command Line Tools)
 
 **Android**
 
 - JDK 17
-- Android SDK 34 and an Android Studio installation recent enough to support it
+- Android SDK 35 (compileSdk/targetSdk 35, minSdk 26) and an Android Studio installation
+  recent enough to support it
 
 No third-party runtime services are required.
 
@@ -76,6 +75,13 @@ cd android
 
 Both test suites consume the golden vectors in `protocol/schemas/vectors/`. A protocol change is
 only complete when the Swift and Kotlin implementations agree with those vectors.
+
+### Quick start
+
+- macOS launch: `cd macos && swift run AirBridgeApp`
+- Android install: `adb install android/app/build/outputs/apk/debug/app-debug.apk`
+- Optional background Android clipboard access via ADB or Shizuku:
+  `adb shell appops set dev.airbridge.app READ_CLIPBOARD_IN_BACKGROUND allow`
 
 ## Protocol
 
