@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.annotation.RequiresApi
 import dev.airbridge.core.FilenameSanitizer
 import java.io.File
 import java.nio.file.Files
@@ -24,6 +25,7 @@ object FileExporter {
         null
     }
 
+    @RequiresApi(29)
     private fun exportWithMediaStore(context: Context, source: File, name: String): Uri? {
         val resolver = context.contentResolver
         val values = ContentValues().apply {

@@ -15,10 +15,21 @@ data class DiscoveredDevice(
     val fingerprintPrefix: String
 )
 
+/** Which link currently carries control and continuity traffic (LAN first, then Bluetooth, then relay). */
+enum class ActiveTransport(val label: String) {
+    LAN("LAN"),
+    BLUETOOTH("Bluetooth"),
+    RELAY("Relay")
+}
+
 sealed interface ConnectionState {
     data object Stopped : ConnectionState
     data object Searching : ConnectionState
-    data class Connected(val peerName: String, val peerDeviceId: String) : ConnectionState
+    data class Connected(
+        val peerName: String,
+        val peerDeviceId: String,
+        val transport: ActiveTransport = ActiveTransport.LAN
+    ) : ConnectionState
 }
 
 sealed interface PairingState {
@@ -80,12 +91,27 @@ class AirBridgeState {
     private val _serviceRunning = MutableStateFlow(false)
     val serviceRunning: StateFlow<Boolean> = _serviceRunning.asStateFlow()
 
-    fun setConnected(peerName: String, peerDeviceId: String) {
-        _connection.value = ConnectionState.Connected(peerName, peerDeviceId)
+    fun setConnected(
+        peerName: String,
+        peerDeviceId: String,
+        transport: ActiveTransport = ActiveTransport.LAN
+    ) {
+        val previous = _connection.value
+        val next = ConnectionState.Connected(peerName, peerDeviceId, transport)
+        if (previous == next) return
+        // A switch between links invalidates the peer status gathered on the old one.
+        if (previous is ConnectionState.Connected && previous.transport != transport) {
+            _peerStatus.value = PeerStatus()
+        }
+        _connection.value = next
     }
 
     fun setDisconnected() {
-        _connection.value = ConnectionState.Searching
+        _connection.value = if (_serviceRunning.value) {
+            ConnectionState.Searching
+        } else {
+            ConnectionState.Stopped
+        }
         _peerStatus.value = PeerStatus()
     }
 

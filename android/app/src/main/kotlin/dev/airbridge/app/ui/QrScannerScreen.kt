@@ -7,6 +7,7 @@ import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
@@ -348,6 +349,7 @@ private fun ScanFrameOverlay(modifier: Modifier = Modifier) {
     }
 }
 
+@androidx.annotation.OptIn(ExperimentalGetImage::class)
 private fun decodeQr(proxy: ImageProxy, reader: MultiFormatReader): String? {
     val image = proxy.image ?: return null
     val width = proxy.width

@@ -32,12 +32,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +54,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.airbridge.app.AppContainer
+import dev.airbridge.app.ServiceCommand
 import dev.airbridge.core.TrustedPeer
 
 @Composable
@@ -65,6 +68,9 @@ fun SettingsScreen(
     val autoCopyOtp by preferences.autoCopyOtp.collectAsStateWithLifecycle()
     val clipboardSync by preferences.clipboardSync.collectAsStateWithLifecycle()
     val autoAcceptFiles by preferences.autoAcceptTrustedFiles.collectAsStateWithLifecycle()
+    val bleFallbackEnabled by preferences.bleFallbackEnabled.collectAsStateWithLifecycle()
+    val relayEnabled by preferences.relayEnabled.collectAsStateWithLifecycle()
+    val relayUrl by preferences.relayUrl.collectAsStateWithLifecycle()
 
     var refresh by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh++ }
@@ -75,6 +81,12 @@ fun SettingsScreen(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { refresh++ }
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        refresh++
+        container.submit(ServiceCommand.RefreshTransports)
+    }
 
     val notificationAccess = remember(refresh) {
         NotificationManagerCompat.getEnabledListenerPackages(context)
@@ -82,6 +94,11 @@ fun SettingsScreen(
     }
     val phonePermissions = remember(refresh) {
         PHONE_PERMISSIONS.all {
+            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+    val bluetoothPermissionsGranted = remember(refresh) {
+        Build.VERSION.SDK_INT < 31 || BLUETOOTH_PERMISSIONS.all {
             ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
         }
     }
@@ -169,6 +186,54 @@ fun SettingsScreen(
             checked = autoAcceptFiles,
             onCheckedChange = preferences::setAutoAcceptTrustedFiles
         )
+
+        SectionTitle("Connectivity (Off-LAN)")
+        ToggleRow(
+            title = "Nearby Bluetooth",
+            description = "Keep Continuity running over Bluetooth when the Mac is not on this network.",
+            checked = bleFallbackEnabled,
+            onCheckedChange = {
+                preferences.setBleFallbackEnabled(it)
+                container.submit(ServiceCommand.RefreshTransports)
+            }
+        )
+        if (bleFallbackEnabled) {
+            PermissionCard(
+                title = "Bluetooth permissions",
+                description = if (Build.VERSION.SDK_INT >= 31) {
+                    "Allow AirBridge to find and connect to your Mac over Bluetooth."
+                } else {
+                    "Bluetooth access is granted at install time on this Android version."
+                },
+                granted = bluetoothPermissionsGranted,
+                onAction = {
+                    if (Build.VERSION.SDK_INT >= 31 && !bluetoothPermissionsGranted) {
+                        bluetoothPermissionLauncher.launch(BLUETOOTH_PERMISSIONS)
+                    } else {
+                        openSettings(
+                            context,
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            context.packageName
+                        )
+                    }
+                }
+            )
+        }
+        ToggleRow(
+            title = "Blind E2EE Relay",
+            description = "Reach your Mac through a blind relay when no direct path exists.",
+            checked = relayEnabled,
+            onCheckedChange = {
+                preferences.setRelayEnabled(it)
+                container.submit(ServiceCommand.RefreshTransports)
+            }
+        )
+        if (relayEnabled) {
+            RelayUrlCard(savedUrl = relayUrl) { url ->
+                preferences.setRelayUrl(url)
+                container.submit(ServiceCommand.RefreshTransports)
+            }
+        }
 
         SectionTitle("Background clipboard")
         BackgroundClipboardCard(context)
@@ -320,6 +385,62 @@ private fun TrustedPeerRow(peer: TrustedPeer, onUnpair: () -> Unit) {
 }
 
 @Composable
+private fun RelayUrlCard(savedUrl: String, onSave: (String) -> Unit) {
+    var text by remember(savedUrl) { mutableStateOf(savedUrl) }
+    val valid = text.isBlank() || isValidRelayUrl(text)
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("Relay server URL", style = MaterialTheme.typography.titleSmall)
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                singleLine = true,
+                placeholder = { Text("wss://relay.example.com") },
+                isError = !valid,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Text(
+                if (valid) {
+                    "The relay only sees an opaque room ID and end-to-end encrypted " +
+                        "payloads. It cannot read your clipboard, notifications or calls."
+                } else {
+                    "Enter a ws://, wss://, http:// or https:// URL."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (valid) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.error
+                }
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(
+                    enabled = valid && text.trim() != savedUrl,
+                    onClick = { onSave(text.trim()) }
+                ) {
+                    Text("Save")
+                }
+            }
+        }
+    }
+}
+
+private fun isValidRelayUrl(value: String): Boolean {
+    val trimmed = value.trim()
+    if (trimmed.isEmpty()) return false
+    val uri = try {
+        java.net.URI(trimmed)
+    } catch (_: Exception) {
+        return false
+    }
+    val scheme = uri.scheme?.lowercase() ?: return false
+    return scheme in setOf("ws", "wss", "http", "https") && !uri.host.isNullOrEmpty()
+}
+
+@Composable
 private fun SectionTitle(title: String) {
     Text(
         title,
@@ -353,6 +474,11 @@ private val PHONE_PERMISSIONS = arrayOf(
     Manifest.permission.READ_PHONE_STATE,
     Manifest.permission.ANSWER_PHONE_CALLS,
     Manifest.permission.READ_CALL_LOG
+)
+
+private val BLUETOOTH_PERMISSIONS = arrayOf(
+    Manifest.permission.BLUETOOTH_SCAN,
+    Manifest.permission.BLUETOOTH_CONNECT
 )
 
 private const val ADB_COMMAND =

@@ -19,6 +19,16 @@ class AppPreferences(context: Context) {
         MutableStateFlow(prefs.getBoolean(KEY_AUTO_ACCEPT_FILES, false))
     val autoAcceptTrustedFiles: StateFlow<Boolean> = _autoAcceptTrustedFiles.asStateFlow()
 
+    private val _bleFallbackEnabled =
+        MutableStateFlow(prefs.getBoolean(KEY_BLE_FALLBACK, true))
+    val bleFallbackEnabled: StateFlow<Boolean> = _bleFallbackEnabled.asStateFlow()
+
+    private val _relayEnabled = MutableStateFlow(prefs.getBoolean(KEY_RELAY_ENABLED, false))
+    val relayEnabled: StateFlow<Boolean> = _relayEnabled.asStateFlow()
+
+    private val _relayUrl = MutableStateFlow(prefs.getString(KEY_RELAY_URL, "").orEmpty())
+    val relayUrl: StateFlow<String> = _relayUrl.asStateFlow()
+
     fun setAutoCopyOtp(value: Boolean) {
         _autoCopyOtp.value = value
         prefs.edit().putBoolean(KEY_AUTO_COPY_OTP, value).apply()
@@ -34,10 +44,28 @@ class AppPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_AUTO_ACCEPT_FILES, value).apply()
     }
 
+    fun setBleFallbackEnabled(value: Boolean) {
+        _bleFallbackEnabled.value = value
+        prefs.edit().putBoolean(KEY_BLE_FALLBACK, value).apply()
+    }
+
+    fun setRelayEnabled(value: Boolean) {
+        _relayEnabled.value = value
+        prefs.edit().putBoolean(KEY_RELAY_ENABLED, value).apply()
+    }
+
+    fun setRelayUrl(value: String) {
+        _relayUrl.value = value
+        prefs.edit().putString(KEY_RELAY_URL, value).apply()
+    }
+
     private companion object {
         const val FILE_NAME = "airbridge_preferences"
         const val KEY_AUTO_COPY_OTP = "autoCopyOtp"
         const val KEY_CLIPBOARD_SYNC = "clipboardSync"
         const val KEY_AUTO_ACCEPT_FILES = "autoAcceptTrustedFiles"
+        const val KEY_BLE_FALLBACK = "bleFallbackEnabled"
+        const val KEY_RELAY_ENABLED = "relayEnabled"
+        const val KEY_RELAY_URL = "relayUrl"
     }
 }

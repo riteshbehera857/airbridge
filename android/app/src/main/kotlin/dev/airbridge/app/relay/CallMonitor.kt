@@ -1,6 +1,7 @@
 package dev.airbridge.app.relay
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -77,12 +78,13 @@ class CallMonitor(
         legacyListener = null
     }
 
+    @SuppressLint("MissingPermission") // Guarded by the SecurityException catch below.
     fun handleAction(action: CallAction) {
         val telecom = appContext.getSystemService(TelecomManager::class.java) ?: return
         try {
             when (action) {
                 CallAction.SILENCE -> telecom.silenceRinger()
-                CallAction.REJECT -> telecom.endCall()
+                CallAction.REJECT -> if (Build.VERSION.SDK_INT >= 28) telecom.endCall()
             }
         } catch (_: SecurityException) {
             // ANSWER_PHONE_CALLS (or the default-dialer role) is missing.

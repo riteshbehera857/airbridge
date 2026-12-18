@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Computer
@@ -34,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.airbridge.app.ActiveTransport
 import dev.airbridge.app.AppContainer
 import dev.airbridge.app.ConnectionState
 import dev.airbridge.app.DiscoveredDevice
@@ -92,7 +95,7 @@ fun HomeScreen(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    "Android ↔ Mac, on your LAN",
+                    "Android ↔ Mac, on LAN, Bluetooth or relay",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -186,7 +189,9 @@ private fun ConnectionCard(
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f)
                 )
-                if (connection !is ConnectionState.Connected) {
+                if (connection is ConnectionState.Connected) {
+                    TransportBadge(connection.transport)
+                } else {
                     TextButton(onClick = onScan) { Text("Pair") }
                 }
             }
@@ -211,6 +216,27 @@ private fun ConnectionCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun TransportBadge(transport: ActiveTransport) {
+    val color = when (transport) {
+        ActiveTransport.LAN -> MaterialTheme.colorScheme.primary
+        ActiveTransport.BLUETOOTH -> Color(0xFF1565C0)
+        ActiveTransport.RELAY -> Color(0xFF6A1B9A)
+    }
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = color.copy(alpha = 0.12f),
+        contentColor = color
+    ) {
+        Text(
+            transport.label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
     }
 }
 

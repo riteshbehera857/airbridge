@@ -16,4 +16,7 @@ sealed interface ServiceCommand {
     data class Connect(val deviceId: String, val host: String, val port: Int) : ServiceCommand
 
     data class Disconnect(val deviceId: String) : ServiceCommand
+
+    /** Re-evaluates the off-LAN transports after a preference or permission change. */
+    data object RefreshTransports : ServiceCommand
 }
