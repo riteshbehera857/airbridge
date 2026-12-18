@@ -1,0 +1,1160 @@
+import AppKit
+import Combine
+import Foundation
+import UniformTypeIdentifiers
+import AirBridgeCore
+
+// MARK: - Control session
+
+/// One authenticated control channel plus the peer it belongs to.
+@MainActor
+final class ControlSession {
+    let id = UUID()
+    let connection: TLSConnection
+    let peer: TrustedPeer
+    /// Device UUID of whoever opened the TCP connection, used for the §5.4 tie-break.
+    let initiatorId: UUID
+    var lastActivity = Date()
+
+    init(connection: TLSConnection, peer: TrustedPeer, initiatorId: UUID) {
+        self.connection = connection
+        self.peer = peer
+        self.initiatorId = initiatorId
+    }
+}
+
+// MARK: - App controller
+
+@MainActor
+final class AppController: ObservableObject {
+    // MARK: Preferences
+
+    private enum PreferenceKey {
+        static let autoAcceptTrustedFiles = "autoAcceptTrustedFiles"
+        static let autoCopyOtp = "autoCopyOtp"
+        static let clipboardSyncEnabled = "clipboardSyncEnabled"
+        static let downloadsDirectory = "downloadsDirectory"
+    }
+
+    private enum OutgoingResponse {
+        case accepted(FileAcceptPayload)
+        case rejected(FileRejectPayload)
+    }
+
+    // MARK: Published state
+
+    @Published private(set) var status: ConnectionStatus = .stopped
+    @Published private(set) var peerName: String?
+    @Published private(set) var deviceStatus = DeviceStatusState()
+    @Published private(set) var notifications = NotificationRelayState()
+    @Published private(set) var callState = CallRelayState()
+    @Published private(set) var transfers: [TransferItem] = []
+    @Published private(set) var trustedPeers: [TrustedPeer] = []
+    @Published private(set) var discoveredDevices: [DiscoveredService] = []
+    @Published private(set) var pairingURI: String?
+    @Published private(set) var pairingExpiresAt: Date?
+    @Published private(set) var pendingPairRequest: PendingPairRequest?
+    @Published private(set) var lastError: String?
+    @Published var isPairingSheetPresented = false
+
+    // MARK: Preferences
+
+    @Published var autoAcceptTrustedFiles: Bool {
+        didSet {
+            defaults.set(autoAcceptTrustedFiles, forKey: PreferenceKey.autoAcceptTrustedFiles)
+            guard autoAcceptTrustedFiles else { return }
+            for offer in pendingOffers.values
+            where transfers.first(where: { $0.id == offer.transferId })?.state == .offered {
+                acceptTransfer(offer.transferId)
+            }
+        }
+    }
+
+    @Published var autoCopyOtp: Bool {
+        didSet { defaults.set(autoCopyOtp, forKey: PreferenceKey.autoCopyOtp) }
+    }
+
+    @Published var clipboardSyncEnabled: Bool {
+        didSet {
+            defaults.set(clipboardSyncEnabled, forKey: PreferenceKey.clipboardSyncEnabled)
+            if clipboardSyncEnabled {
+                clipboardMonitor.start()
+            } else {
+                clipboardMonitor.stop()
+            }
+        }
+    }
+
+    @Published var downloadsDirectory: URL {
+        didSet {
+            defaults.set(downloadsDirectory.path, forKey: PreferenceKey.downloadsDirectory)
+            applyDownloadsDirectory()
+        }
+    }
+
+    // MARK: Fixed dependencies
+
+    let identity: DeviceIdentity
+    let deviceName: String
+    let supportDirectory: URL
+
+    private let tlsIdentity: TLSIdentity?
+    private let trustStore: FileTrustStore
+    private let browser: BonjourBrowser
+    private let clipboardMonitor: ClipboardMonitor
+    private let notificationBridge: MacNotificationBridge
+    private let callHUD: IncomingCallHUD
+    private let defaults: UserDefaults
+
+    // MARK: Mutable session state
+
+    private var fileTransferService: FileTransferService
+    private var listener: TLSListener?
+    private var listenerPort: UInt16?
+    private var activeControlSession: ControlSession?
+    private var pairingSession: PairingSession?
+    private var pendingPairConnection: TLSConnection?
+    private var pendingPairToken: String?
+    private var pendingOffers: [UUID: FileOfferPayload] = [:]
+    private var outgoingResponses: [UUID: OutgoingResponse] = [:]
+    private var outgoingPendingFiles: [UUID: Set<UUID>] = [:]
+    private var seenEnvelopeIds: Set<UUID> = []
+    private var resolvedEndpoints: [UUID: ServiceResolver.Endpoint] = [:]
+    private var keepaliveTask: Task<Void, Never>?
+    private var pendingDownloadsDirectory: URL?
+    private var started = false
+
+    // MARK: Init
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let deviceName = DeviceName.current()
+        self.deviceName = deviceName
+
+        let identity = Self.loadOrCreateIdentity(deviceName: deviceName)
+        self.identity = identity
+        self.tlsIdentity = try? identity.tlsIdentity()
+
+        let support = FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("AirBridge", isDirectory: true)
+            ?? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/AirBridge", isDirectory: true)
+        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        self.supportDirectory = support
+
+        let trustStore = FileTrustStore(directory: support)
+        self.trustStore = trustStore
+        self.trustedPeers = ((try? trustStore.allPeers()) ?? []).sorted {
+            $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+
+        let downloads: URL
+        if let path = defaults.string(forKey: PreferenceKey.downloadsDirectory), !path.isEmpty {
+            downloads = URL(fileURLWithPath: path, isDirectory: true)
+        } else {
+            downloads = FileManager.default
+                .urls(for: .downloadsDirectory, in: .userDomainMask)
+                .first
+                ?? FileManager.default.homeDirectoryForCurrentUser
+                    .appendingPathComponent("Downloads", isDirectory: true)
+        }
+        self.downloadsDirectory = downloads
+        self.autoAcceptTrustedFiles = defaults.bool(forKey: PreferenceKey.autoAcceptTrustedFiles)
+        self.autoCopyOtp = defaults.object(forKey: PreferenceKey.autoCopyOtp) as? Bool ?? true
+        self.clipboardSyncEnabled =
+            defaults.object(forKey: PreferenceKey.clipboardSyncEnabled) as? Bool ?? true
+
+        self.fileTransferService = FileTransferService(destinationDirectory: downloads)
+        self.browser = BonjourBrowser()
+        self.clipboardMonitor = ClipboardMonitor()
+        self.notificationBridge = MacNotificationBridge()
+        self.callHUD = IncomingCallHUD()
+
+        configureCallbacks()
+    }
+
+    // MARK: Lifecycle
+
+    func start() async {
+        guard !started else { return }
+        started = true
+        notificationBridge.start()
+        if clipboardSyncEnabled {
+            clipboardMonitor.start()
+        }
+        startBrowser()
+        startKeepalive()
+        await startListener()
+    }
+
+    func quit() {
+        NSApplication.shared.terminate(nil)
+    }
+
+    private func startListener() async {
+        guard let tlsIdentity else {
+            status = .stopped
+            lastError = "The device TLS identity is unavailable"
+            return
+        }
+        do {
+            let serviceInfo = try AirBridgeServiceInfo(identity: identity, name: deviceName)
+            let listener = try TLSListener(
+                port: 0,
+                identity: tlsIdentity,
+                // The QR host cannot pin a not-yet-paired client certificate at the TLS
+                // layer, so the listener admits handshakes and this app enforces trust:
+                // pairing requires a live QR session, everything else requires a pinned
+                // certificate from the TrustStore (see authenticateTrusted).
+                verification: .pairing(expectedFingerprint: nil),
+                serviceInfo: serviceInfo
+            ) { [weak self] connection in
+                guard let self else {
+                    connection.close()
+                    return
+                }
+                Task { await self.handleIncomingConnection(connection) }
+            }
+            self.listener = listener
+            self.listenerPort = try await listener.start()
+            if activeControlSession == nil {
+                status = .searching
+            }
+        } catch {
+            status = .stopped
+            lastError = error.localizedDescription
+        }
+    }
+
+    // MARK: Discovery
+
+    private func startBrowser() {
+        browser.start { [weak self] services in
+            Task { @MainActor in self?.updateDiscoveredServices(services) }
+        }
+    }
+
+    private func updateDiscoveredServices(_ services: [DiscoveredService]) {
+        let relevant = services.filter { service in
+            guard let txt = service.txt else { return false }
+            return txt.os == .android && txt.deviceId != identity.deviceId
+        }
+        if relevant.map(\.id) != discoveredDevices.map(\.id) {
+            resolvedEndpoints.removeAll()
+        }
+        discoveredDevices = relevant
+    }
+
+    private func endpoint(for deviceId: UUID) async throws -> ServiceResolver.Endpoint {
+        if let cached = resolvedEndpoints[deviceId] {
+            return cached
+        }
+        guard let service = discoveredDevices.first(where: { $0.txt?.deviceId == deviceId }) else {
+            throw AppError.peerUnavailable
+        }
+        let endpoint = try await ServiceResolver.resolve(
+            name: service.name,
+            type: service.type,
+            domain: service.domain
+        )
+        resolvedEndpoints[deviceId] = endpoint
+        return endpoint
+    }
+
+    // MARK: Incoming connections
+
+    private func handleIncomingConnection(_ connection: TLSConnection) async {
+        do {
+            let channel = try await connection.receiveChannel(timeout: 10)
+            switch channel {
+            case .control:
+                await handleControlConnection(connection)
+            case .bulkFile:
+                await handleBulkConnection(connection)
+            }
+        } catch {
+            connection.close()
+        }
+    }
+
+    private func handleControlConnection(_ connection: TLSConnection) async {
+        do {
+            let first = try await connection.receiveEnvelope(timeout: 15)
+            if case .pairRequest(let request) = first.payload {
+                await handlePairRequest(request, connection: connection)
+                return
+            }
+            guard let peer = authenticateTrusted(connection) else {
+                connection.close()
+                return
+            }
+            let candidate = ControlSession(
+                connection: connection,
+                peer: peer,
+                initiatorId: peer.deviceId
+            )
+            guard install(candidate) === candidate else { return }
+            try await dispatch(first, on: candidate)
+            await runControlLoop(candidate)
+        } catch {
+            connection.close()
+        }
+    }
+
+    private func authenticateTrusted(_ connection: TLSConnection) -> TrustedPeer? {
+        guard let presented = connection.peerCertificateFingerprint else { return nil }
+        guard let peer = try? trustStore.peer(certificateSha256: presented) else { return nil }
+        try? trustStore.updateLastSeen(deviceId: peer.deviceId, at: Self.nowMillis())
+        return peer
+    }
+
+    /// Keeps the control channel whose initiator has the smaller device UUID (PROTOCOL §5.4).
+    @discardableResult
+    private func install(_ candidate: ControlSession) -> ControlSession {
+        if let existing = activeControlSession {
+            if candidate.initiatorId.uuidString < existing.initiatorId.uuidString {
+                existing.connection.close()
+                activeControlSession = candidate
+            } else {
+                candidate.connection.close()
+                return existing
+            }
+        } else {
+            activeControlSession = candidate
+        }
+        connectionDidChange()
+        return candidate
+    }
+
+    private func connectionDidChange() {
+        if let session = activeControlSession {
+            status = .connected
+            peerName = session.peer.name
+        } else if started {
+            status = .searching
+            peerName = nil
+            deviceStatus = DeviceStatusState()
+            callState.clear()
+            callHUD.hide()
+        } else {
+            status = .stopped
+        }
+    }
+
+    private func runControlLoop(_ session: ControlSession) async {
+        do {
+            while !Task.isCancelled {
+                let envelope = try await session.connection.receiveEnvelope(timeout: 120)
+                session.lastActivity = Date()
+                try await dispatch(envelope, on: session)
+            }
+        } catch {
+            // The peer closed the channel or stopped answering.
+        }
+        session.connection.close()
+        if activeControlSession === session {
+            activeControlSession = nil
+            connectionDidChange()
+        }
+    }
+
+    // MARK: Outgoing connections
+
+    private func ensureControlSession() async throws -> ControlSession {
+        if let existing = activeControlSession {
+            return existing
+        }
+        let trustedIds = Set(trustedPeers.map(\.deviceId))
+        guard let service = discoveredDevices.first(where: {
+            guard let txt = $0.txt else { return false }
+            return trustedIds.contains(txt.deviceId)
+        }), let txt = service.txt else {
+            throw AppError.peerUnavailable
+        }
+        return try await openControlSession(to: txt.deviceId)
+    }
+
+    private func openControlSession(to deviceId: UUID) async throws -> ControlSession {
+        guard let tlsIdentity else { throw AppError.untrustedPeer }
+        guard let peer = try trustStore.peer(deviceId: deviceId) else {
+            throw AppError.peerUnavailable
+        }
+        let endpoint = try await endpoint(for: deviceId)
+        let connection = try await TLSClient.connect(
+            host: endpoint.host,
+            port: endpoint.port,
+            identity: tlsIdentity,
+            verification: .trusted(trustStore)
+        )
+        try await connection.sendChannel(.control)
+
+        let candidate = ControlSession(
+            connection: connection,
+            peer: peer,
+            initiatorId: identity.deviceId
+        )
+        let session = install(candidate)
+        if session === candidate {
+            Task { await self.runControlLoop(candidate) }
+            try await connection.send(ControlEnvelope(
+                payload: .ping(PingPayload(nonce: SecureRandom.hexToken(byteCount: 4)))
+            ))
+        }
+        return session
+    }
+
+    // MARK: Dispatch
+
+    private func dispatch(_ envelope: ControlEnvelope, on session: ControlSession) async throws {
+        guard seenEnvelopeIds.insert(envelope.id).inserted else { return }
+        if seenEnvelopeIds.count > 512 {
+            seenEnvelopeIds.removeAll(keepingCapacity: true)
+        }
+
+        switch envelope.payload {
+        case .ping(let ping):
+            try await session.connection.send(
+                ControlEnvelope(payload: .pong(PongPayload(nonce: ping.nonce)))
+            )
+        case .pong:
+            break
+        case .deviceStatus(let payload):
+            deviceStatus.apply(payload)
+        case .clipboardSet(let payload):
+            handleRemoteClipboard(payload)
+        case .notificationPost(let payload):
+            notifications.apply(payload)
+            notificationBridge.post(payload)
+        case .notificationDismiss(let payload):
+            handleRemoteDismiss(key: payload.key)
+        case .notificationReply:
+            break
+        case .callState(let payload):
+            handleCallState(payload)
+        case .callAction:
+            break
+        case .fileOffer(let offer):
+            try await handleFileOffer(offer)
+        case .fileAccept(let accept):
+            outgoingResponses[accept.transferId] = .accepted(accept)
+        case .fileReject(let reject):
+            outgoingResponses[reject.transferId] = .rejected(reject)
+        case .fileComplete(let complete):
+            handleFileComplete(complete)
+        case .pairRequest:
+            try await session.connection.send(
+                ControlEnvelope(payload: .pairReject(PairRejectPayload(reason: .busy)))
+            )
+        case .pairAccept, .pairReject:
+            break
+        }
+    }
+
+    private func send(_ payload: PacketPayload) async throws {
+        guard let session = activeControlSession else { throw AppError.notConnected }
+        try await session.connection.send(ControlEnvelope(payload: payload))
+    }
+
+    // MARK: Clipboard
+
+    private func configureCallbacks() {
+        clipboardMonitor.onChange = { [weak self] text in
+            guard let self, self.clipboardSyncEnabled else { return }
+            Task { try? await self.send(.clipboardSet(ClipboardSetPayload(text: text))) }
+        }
+
+        notificationBridge.onReply = { [weak self] key, text in
+            guard let self else { return }
+            Task {
+                try? await self.send(.notificationReply(NotificationReplyPayload(key: key, text: text)))
+            }
+        }
+
+        notificationBridge.onDismiss = { [weak self] key in
+            self?.forwardDismiss(key: key)
+        }
+    }
+
+    private func handleRemoteClipboard(_ payload: ClipboardSetPayload) {
+        guard clipboardSyncEnabled, payload.hasValidHash() else { return }
+        clipboardMonitor.applyRemote(payload.text)
+
+        if autoCopyOtp, let otp = OtpExtractor.extract(from: payload.text) {
+            let pasteboard = SystemClipboardPasteboard()
+            pasteboard.writeString(otp)
+            clipboardMonitor.echoGuard.record(otp)
+        }
+    }
+
+    func sendClipboard() {
+        let pasteboard = SystemClipboardPasteboard()
+        guard let text = pasteboard.readString(), !text.isEmpty else {
+            lastError = "The clipboard does not contain text"
+            return
+        }
+        clipboardMonitor.echoGuard.record(text)
+        Task { try? await self.send(.clipboardSet(ClipboardSetPayload(text: text))) }
+    }
+
+    // MARK: Notifications
+
+    private func handleRemoteDismiss(key: String) {
+        notifications.dismiss(key: key)
+        notificationBridge.removeDelivered(key: key)
+    }
+
+    func dismissNotification(_ notification: MirroredNotification) {
+        notifications.dismiss(key: notification.key)
+        notificationBridge.removeDelivered(key: notification.key)
+        forwardDismiss(key: notification.key)
+    }
+
+    private func forwardDismiss(key: String) {
+        Task { try? await self.send(.notificationDismiss(NotificationDismissPayload(key: key))) }
+    }
+
+    func reply(to notification: MirroredNotification, text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, notification.replyable else { return }
+        Task {
+            try? await self.send(
+                .notificationReply(NotificationReplyPayload(key: notification.key, text: trimmed))
+            )
+        }
+    }
+
+    // MARK: Calls
+
+    private func handleCallState(_ payload: CallStatePayload) {
+        callState.apply(payload)
+        switch callState.state {
+        case .ringing:
+            callHUD.show(
+                callerName: callState.displayName ?? "Unknown caller",
+                number: callState.number
+            ) { [weak self] action in
+                self?.sendCallAction(action)
+            }
+        case .active, .ended, .none:
+            callHUD.hide()
+        }
+    }
+
+    func sendCallAction(_ action: CallAction) {
+        callHUD.hide()
+        Task { try? await self.send(.callAction(CallActionPayload(action: action))) }
+    }
+
+    // MARK: Pairing
+
+    func beginPairing() {
+        if pairingSession?.isActive != true {
+            refreshPairing()
+        }
+        isPairingSheetPresented = true
+    }
+
+    func refreshPairing() {
+        guard pendingPairRequest == nil else { return }
+        pairingSession?.invalidate()
+        pairingSession = nil
+        pairingURI = nil
+        pairingExpiresAt = nil
+
+        guard let port = listenerPort, port > 0 else {
+            lastError = AppError.listenerUnavailable.localizedDescription
+            return
+        }
+        guard let host = LocalNetworkAddress.primaryIPv4() else {
+            lastError = "No local network address was found"
+            return
+        }
+        do {
+            let session = PairingSession(deviceId: identity.deviceId)
+            let uri = try PairingURI(
+                id: identity.deviceId,
+                name: deviceName,
+                host: host,
+                port: port,
+                fp: identity.fingerprint,
+                token: session.token
+            )
+            pairingSession = session
+            pairingURI = uri.string
+            pairingExpiresAt = session.expiresAt
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func endPairing() {
+        isPairingSheetPresented = false
+        if let connection = pendingPairConnection {
+            Task {
+                try? await connection.send(
+                    ControlEnvelope(payload: .pairReject(PairRejectPayload(reason: .declined)))
+                )
+                connection.close()
+            }
+        }
+        clearPendingPairRequest()
+        pairingSession?.invalidate()
+        pairingSession = nil
+        pairingURI = nil
+        pairingExpiresAt = nil
+    }
+
+    func copyPairingURI() {
+        guard let pairingURI else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(pairingURI, forType: .string)
+    }
+
+    private func handlePairRequest(
+        _ request: PairRequestPayload,
+        connection: TLSConnection
+    ) async {
+        guard pendingPairRequest == nil else {
+            try? await connection.send(
+                ControlEnvelope(payload: .pairReject(PairRejectPayload(reason: .busy)))
+            )
+            connection.close()
+            return
+        }
+        guard let session = pairingSession, session.isActive else {
+            try? await connection.send(
+                ControlEnvelope(payload: .pairReject(PairRejectPayload(reason: .busy)))
+            )
+            connection.close()
+            return
+        }
+
+        let presented = connection.peerCertificateFingerprint ?? ""
+        do {
+            try session.validate(
+                token: request.token,
+                claimedFingerprint: request.fp,
+                presentedFingerprint: presented
+            )
+        } catch {
+            let reason = (error as? PairingError)?.rejectReason ?? .badToken
+            try? await connection.send(
+                ControlEnvelope(payload: .pairReject(PairRejectPayload(reason: reason)))
+            )
+            connection.close()
+            return
+        }
+
+        pendingPairToken = request.token
+        pendingPairConnection = connection
+        pendingPairRequest = PendingPairRequest(
+            deviceId: request.deviceId,
+            name: request.name,
+            os: request.os,
+            fingerprint: request.fp
+        )
+        isPairingSheetPresented = true
+    }
+
+    func acceptPendingPairing() {
+        Task { await acceptPendingPairingTask() }
+    }
+
+    private func acceptPendingPairingTask() async {
+        guard let request = pendingPairRequest,
+              let connection = pendingPairConnection,
+              let token = pendingPairToken,
+              let session = pairingSession
+        else { return }
+
+        let presented = connection.peerCertificateFingerprint ?? ""
+        let now = Self.nowMillis()
+        let peer = TrustedPeer(
+            deviceId: request.deviceId,
+            certificateSha256: request.fingerprint,
+            name: request.name,
+            os: request.os,
+            pairedAt: now,
+            lastSeenAt: now
+        )
+
+        do {
+            try session.completePairing(
+                peer: peer,
+                token: token,
+                claimedFingerprint: request.fingerprint,
+                presentedFingerprint: presented,
+                trustStore: trustStore
+            )
+        } catch {
+            let reason = (error as? PairingError)?.rejectReason ?? .badToken
+            try? await connection.send(
+                ControlEnvelope(payload: .pairReject(PairRejectPayload(reason: reason)))
+            )
+            connection.close()
+            clearPendingPairRequest()
+            pairingSession = nil
+            pairingURI = nil
+            pairingExpiresAt = Date()
+            lastError = error.localizedDescription
+            return
+        }
+
+        do {
+            try await connection.send(
+                ControlEnvelope(payload: .pairAccept(PairAcceptPayload(
+                    deviceId: identity.deviceId,
+                    name: deviceName,
+                    os: .macos,
+                    fp: identity.fingerprint
+                )))
+            )
+        } catch {
+            // The phone never learned it is paired: do not trust it either.
+            try? trustStore.remove(deviceId: peer.deviceId)
+            connection.close()
+            clearPendingPairRequest()
+            pairingSession = nil
+            pairingURI = nil
+            pairingExpiresAt = Date()
+            lastError = "The phone did not confirm pairing"
+            return
+        }
+
+        clearPendingPairRequest()
+        pairingSession = nil
+        pairingURI = nil
+        pairingExpiresAt = nil
+        isPairingSheetPresented = false
+        refreshTrustedPeers()
+
+        let candidate = ControlSession(
+            connection: connection,
+            peer: peer,
+            initiatorId: peer.deviceId
+        )
+        guard install(candidate) === candidate else { return }
+        Task { await self.runControlLoop(candidate) }
+    }
+
+    func declinePendingPairing() {
+        guard let connection = pendingPairConnection else { return }
+        clearPendingPairRequest()
+        pairingSession?.invalidate()
+        Task {
+            try? await connection.send(
+                ControlEnvelope(payload: .pairReject(PairRejectPayload(reason: .declined)))
+            )
+            connection.close()
+            self.refreshPairing()
+        }
+    }
+
+    private func clearPendingPairRequest() {
+        pendingPairRequest = nil
+        pendingPairConnection = nil
+        pendingPairToken = nil
+    }
+
+    private func refreshTrustedPeers() {
+        trustedPeers = ((try? trustStore.allPeers()) ?? []).sorted {
+            $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+
+    func unpair(_ peer: TrustedPeer) {
+        do {
+            try trustStore.remove(deviceId: peer.deviceId)
+        } catch {
+            lastError = error.localizedDescription
+        }
+        refreshTrustedPeers()
+        resolvedEndpoints[peer.deviceId] = nil
+        if activeControlSession?.peer.deviceId == peer.deviceId {
+            activeControlSession?.connection.close()
+        }
+    }
+
+    // MARK: Files
+
+    func pickFilesToSend() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.message = "Choose files to send to your phone"
+        panel.prompt = "Send"
+        if panel.runModal() == .OK {
+            sendFiles(panel.urls)
+        }
+    }
+
+    func handleDroppedFiles(_ providers: [NSItemProvider]) -> Bool {
+        let fileProviders = providers.filter {
+            $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+        }
+        guard !fileProviders.isEmpty else { return false }
+
+        let collector = DroppedURLCollector(expected: fileProviders.count) { [weak self] urls in
+            Task { @MainActor in self?.sendFiles(urls) }
+        }
+        for provider in fileProviders {
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) {
+                item, _ in
+                collector.append(Self.fileURL(from: item))
+            }
+        }
+        return true
+    }
+
+    nonisolated private static func fileURL(from item: NSSecureCoding?) -> URL? {
+        if let url = item as? URL { return url }
+        if let url = item as? NSURL { return url as URL }
+        if let data = item as? Data {
+            if let url = URL(dataRepresentation: data, relativeTo: nil) { return url }
+            if let string = String(data: data, encoding: .utf8) { return URL(string: string) }
+        }
+        if let string = item as? String { return URL(string: string) }
+        return nil
+    }
+
+    func sendFiles(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        Task { await self.sendFilesTask(urls) }
+    }
+
+    private func sendFilesTask(_ urls: [URL]) async {
+        var files: [OfferedFile] = []
+        var urlByFileId: [UUID: URL] = [:]
+
+        for url in urls {
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true
+            else { continue }
+            let size = Int64(values.fileSize ?? 0)
+            let hash = await Task.detached(priority: .userInitiated) {
+                FileTransferService.hashFile(at: url)
+            }.value
+            guard !hash.isEmpty else { continue }
+            let fileId = UUID()
+            files.append(
+                OfferedFile(fileId: fileId, name: url.lastPathComponent, size: size, sha256: hash)
+            )
+            urlByFileId[fileId] = url
+        }
+
+        guard !files.isEmpty else {
+            lastError = "No readable files were selected"
+            return
+        }
+
+        let transferId = UUID()
+        let title = files.count == 1 ? files[0].name : "\(files.count) files"
+        upsertTransfer(
+            TransferItem(
+                id: transferId,
+                direction: .outgoing,
+                title: title,
+                state: .accepted,
+                filesTotal: files.count
+            )
+        )
+
+        do {
+            let session = try await ensureControlSession()
+            let bulkEndpoint = try await endpoint(for: session.peer.deviceId)
+            try await session.connection.send(
+                ControlEnvelope(payload: .fileOffer(FileOfferPayload(
+                    transferId: transferId,
+                    files: files
+                )))
+            )
+            updateTransfer(transferId) { $0.state = .awaitingConfirmation }
+
+            let response = try await waitForOutgoingResponse(transferId)
+            let accepted: FileAcceptPayload
+            switch response {
+            case .accepted(let payload):
+                accepted = payload
+            case .rejected(let payload):
+                throw AppError.transferRejected(payload.reason.rawValue)
+            }
+
+            updateTransfer(transferId) {
+                $0.state = .transferring
+                $0.filesTotal = accepted.files.count
+            }
+            outgoingPendingFiles[transferId] = Set(accepted.files.map(\.fileId))
+
+            for acceptedFile in accepted.files {
+                guard let url = urlByFileId[acceptedFile.fileId] else { continue }
+                guard let tlsIdentity else { throw AppError.untrustedPeer }
+                let connection = try await TLSClient.connect(
+                    host: bulkEndpoint.host,
+                    port: bulkEndpoint.port,
+                    identity: tlsIdentity,
+                    verification: .trusted(trustStore)
+                )
+                do {
+                    try await connection.sendChannel(.bulkFile)
+                    let service = fileTransferService
+                    _ = try await Task.detached(priority: .userInitiated) {
+                        try await service.sendFile(
+                            at: url,
+                            transferId: transferId,
+                            fileId: acceptedFile.fileId,
+                            transferToken: acceptedFile.transferToken,
+                            over: connection
+                        )
+                    }.value
+                } catch {
+                    connection.close()
+                    throw error
+                }
+                connection.close()
+                updateTransfer(transferId) {
+                    $0.filesDone += 1
+                    if $0.filesDone >= $0.filesTotal, $0.state != .completed {
+                        $0.state = .awaitingConfirmation
+                    }
+                }
+            }
+        } catch {
+            outgoingPendingFiles[transferId] = nil
+            updateTransfer(transferId) { $0.state = .failed(error.localizedDescription) }
+            lastError = error.localizedDescription
+        }
+    }
+
+    private func waitForOutgoingResponse(_ id: UUID) async throws -> OutgoingResponse {
+        let deadline = Date().addingTimeInterval(30)
+        while Date() < deadline {
+            if let response = outgoingResponses.removeValue(forKey: id) {
+                return response
+            }
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        throw AppError.timeout
+    }
+
+    private func handleFileOffer(_ offer: FileOfferPayload) async throws {
+        pendingOffers[offer.transferId] = offer
+        fileTransferService.registerOffer(offer)
+
+        let title = offer.files.count == 1 ? offer.files[0].name : "\(offer.files.count) files"
+        upsertTransfer(
+            TransferItem(
+                id: offer.transferId,
+                direction: .incoming,
+                title: title,
+                state: .offered,
+                filesTotal: offer.files.count
+            )
+        )
+
+        if autoAcceptTrustedFiles {
+            try await acceptTransferTask(offer.transferId)
+        }
+    }
+
+    func acceptTransfer(_ id: UUID) {
+        Task {
+            do {
+                try await self.acceptTransferTask(id)
+            } catch {
+                self.updateTransfer(id) { $0.state = .failed(error.localizedDescription) }
+                self.lastError = error.localizedDescription
+            }
+        }
+    }
+
+    private func acceptTransferTask(_ id: UUID) async throws {
+        guard let offer = pendingOffers[id] else { return }
+        let accepted = offer.files.map { file in
+            let token = fileTransferService.tokenStore.issue(transferId: id, fileId: file.fileId)
+            return AcceptedFile(fileId: file.fileId, transferToken: token.token)
+        }
+        try await send(.fileAccept(FileAcceptPayload(transferId: id, files: accepted)))
+        updateTransfer(id) {
+            $0.state = .accepted
+            $0.filesTotal = accepted.count
+        }
+    }
+
+    func declineTransfer(_ id: UUID) {
+        Task {
+            try? await self.send(.fileReject(FileRejectPayload(transferId: id, reason: .declined)))
+            self.fileTransferService.unregisterOffer(transferId: id)
+            self.pendingOffers[id] = nil
+            self.updateTransfer(id) { $0.state = .failed("Declined") }
+        }
+    }
+
+    private func handleBulkConnection(_ connection: TLSConnection) async {
+        guard let presented = connection.peerCertificateFingerprint,
+              (try? trustStore.isTrusted(certificateSha256: presented)) == true
+        else {
+            connection.close()
+            return
+        }
+        let service = fileTransferService
+        do {
+            let received = try await Task.detached(priority: .userInitiated) {
+                try await service.receiveFile(from: connection)
+            }.value
+            connection.close()
+
+            updateTransfer(received.transferId) { item in
+                item.filesDone += 1
+                item.localURL = received.url
+                item.state = item.filesDone >= item.filesTotal ? .completed : .transferring
+            }
+            try? await send(.fileComplete(FileCompletePayload(
+                transferId: received.transferId,
+                fileId: received.fileId,
+                ok: true,
+                sha256: received.sha256
+            )))
+
+            if let offer = pendingOffers[received.transferId],
+               (transfers.first(where: { $0.id == received.transferId })?.filesDone ?? 0)
+                   >= offer.files.count {
+                pendingOffers[received.transferId] = nil
+                fileTransferService.unregisterOffer(transferId: received.transferId)
+            }
+        } catch {
+            connection.close()
+            lastError = error.localizedDescription
+            if let index = transfers.firstIndex(where: { $0.direction == .incoming && $0.isActive }) {
+                transfers[index].state = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func handleFileComplete(_ complete: FileCompletePayload) {
+        if !complete.ok {
+            outgoingPendingFiles[complete.transferId] = nil
+            updateTransfer(complete.transferId) {
+                $0.state = .failed(complete.error ?? "Transfer failed")
+            }
+            return
+        }
+
+        guard var pending = outgoingPendingFiles[complete.transferId] else { return }
+        pending.remove(complete.fileId)
+        outgoingPendingFiles[complete.transferId] = pending
+        if pending.isEmpty {
+            updateTransfer(complete.transferId) { $0.state = .completed }
+        }
+    }
+
+    func revealTransfer(_ item: TransferItem) {
+        guard let url = item.localURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    private func upsertTransfer(_ item: TransferItem) {
+        if let index = transfers.firstIndex(where: { $0.id == item.id }) {
+            transfers[index] = item
+        } else {
+            transfers.insert(item, at: 0)
+            if transfers.count > 20 {
+                transfers.removeLast(transfers.count - 20)
+            }
+        }
+    }
+
+    private func updateTransfer(_ id: UUID, _ mutate: (inout TransferItem) -> Void) {
+        guard let index = transfers.firstIndex(where: { $0.id == id }) else { return }
+        var item = transfers[index]
+        mutate(&item)
+        item.updatedAt = Date()
+        transfers[index] = item
+        maybeApplyPendingDownloadsDirectory()
+    }
+
+    private func applyDownloadsDirectory() {
+        guard !transfers.contains(where: { $0.isActive }) else {
+            pendingDownloadsDirectory = downloadsDirectory
+            return
+        }
+        fileTransferService = FileTransferService(
+            destinationDirectory: downloadsDirectory,
+            tokenStore: fileTransferService.tokenStore
+        )
+        for offer in pendingOffers.values {
+            fileTransferService.registerOffer(offer)
+        }
+        pendingDownloadsDirectory = nil
+    }
+
+    private func maybeApplyPendingDownloadsDirectory() {
+        guard pendingDownloadsDirectory != nil,
+              !transfers.contains(where: { $0.isActive })
+        else { return }
+        applyDownloadsDirectory()
+    }
+
+    func chooseDownloadsDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.directoryURL = downloadsDirectory
+        panel.message = "Choose where received files are saved"
+        panel.prompt = "Choose"
+        if panel.runModal() == .OK, let url = panel.url {
+            downloadsDirectory = url
+        }
+    }
+
+    // MARK: Keepalive
+
+    private func startKeepalive() {
+        keepaliveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard let self else { return }
+                await self.keepaliveTick()
+            }
+        }
+    }
+
+    private func keepaliveTick() async {
+        guard let session = activeControlSession else { return }
+        if Date().timeIntervalSince(session.lastActivity) > 90 {
+            session.connection.close()
+            return
+        }
+        try? await session.connection.send(
+            ControlEnvelope(payload: .ping(PingPayload(nonce: SecureRandom.hexToken(byteCount: 4))))
+        )
+    }
+
+    // MARK: Helpers
+
+    private static func nowMillis() -> Int64 {
+        Int64((Date().timeIntervalSince1970 * 1000).rounded(.down))
+    }
+
+    private static func loadOrCreateIdentity(deviceName: String) -> DeviceIdentity {
+        let store = IdentityStore()
+        if let existing = try? store.load() {
+            return existing
+        }
+        do {
+            let created = try DeviceIdentity(commonName: deviceName)
+            try? store.save(created)
+            return created
+        } catch {
+            do {
+                return try DeviceIdentity()
+            } catch {
+                fatalError("AirBridge could not create a device identity: \(error)")
+            }
+        }
+    }
+}

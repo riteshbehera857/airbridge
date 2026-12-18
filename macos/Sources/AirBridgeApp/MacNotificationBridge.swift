@@ -1,0 +1,140 @@
+import Foundation
+import UserNotifications
+import AirBridgeCore
+
+/// Mirrors Android notifications into Notification Center and forwards quick replies
+/// and dismissals back to the phone.
+///
+/// `UNUserNotificationCenter` requires a real app bundle. When the executable runs
+/// unpackaged (`swift run`, or a bare binary), every entry point degrades to a no-op
+/// instead of trapping in `UNUserNotificationCenter.current()`.
+@MainActor
+final class MacNotificationBridge: NSObject, UNUserNotificationCenterDelegate {
+    private enum Category {
+        static let plain = "AIRBRIDGE_NOTIFICATION"
+        static let replyable = "AIRBRIDGE_NOTIFICATION_REPLYABLE"
+        static let replyAction = "AIRBRIDGE_REPLY"
+        static let dismissAction = "AIRBRIDGE_DISMISS"
+        static let keyField = "airbridge.notification.key"
+    }
+
+    /// Called with `(notification key, reply text)` after an inline reply.
+    var onReply: (@MainActor (String, String) -> Void)?
+    /// Called with the notification key when the user dismisses a banner.
+    var onDismiss: (@MainActor (String) -> Void)?
+
+    private(set) var isAvailable: Bool
+    private var started = false
+
+    override init() {
+        isAvailable = Self.isRunningInAppBundle
+        super.init()
+    }
+
+    /// True only when the process is a `.app` with a bundle identifier, which is
+    /// what `UNUserNotificationCenter` needs to exist at all.
+    static var isRunningInAppBundle: Bool {
+        guard Bundle.main.bundleIdentifier != nil else { return false }
+        return Bundle.main.bundleURL.pathExtension == "app"
+    }
+
+    func start() {
+        guard isAvailable, !started else { return }
+        started = true
+
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+
+        let dismiss = UNNotificationAction(
+            identifier: Category.dismissAction,
+            title: "Dismiss",
+            options: []
+        )
+        let reply = UNTextInputNotificationAction(
+            identifier: Category.replyAction,
+            title: "Reply",
+            options: [],
+            textInputButtonTitle: "Send",
+            textInputPlaceholder: "Reply…"
+        )
+        center.setNotificationCategories([
+            UNNotificationCategory(
+                identifier: Category.replyable,
+                actions: [reply, dismiss],
+                intentIdentifiers: [],
+                options: []
+            ),
+            UNNotificationCategory(
+                identifier: Category.plain,
+                actions: [dismiss],
+                intentIdentifiers: [],
+                options: []
+            )
+        ])
+
+        Task {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+        }
+    }
+
+    /// Posts (or updates, by identifier) the mirrored notification.
+    func post(_ payload: NotificationPostPayload) {
+        guard isAvailable, started else { return }
+
+        let content = UNMutableNotificationContent()
+        if payload.title.isEmpty {
+            content.title = payload.app
+        } else {
+            content.title = payload.title
+            content.subtitle = payload.app
+        }
+        content.body = payload.text
+        content.sound = .default
+        content.threadIdentifier = payload.app
+        content.userInfo = [Category.keyField: payload.key]
+        content.categoryIdentifier = payload.replyable ? Category.replyable : Category.plain
+
+        let request = UNNotificationRequest(
+            identifier: payload.key,
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request) { _ in }
+    }
+
+    func removeDelivered(key: String) {
+        guard isAvailable, started else { return }
+        let center = UNUserNotificationCenter.current()
+        center.removeDeliveredNotifications(withIdentifiers: [key])
+        center.removePendingNotificationRequests(withIdentifiers: [key])
+    }
+
+    // MARK: UNUserNotificationCenterDelegate
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        let key = response.notification.request.content.userInfo[Category.keyField] as? String
+        let action = response.actionIdentifier
+        let replyText = (response as? UNTextInputNotificationResponse)?.userText
+
+        if let key {
+            if action == Category.replyAction, let replyText, !replyText.isEmpty {
+                Task { @MainActor in self.onReply?(key, replyText) }
+            } else if action == Category.dismissAction || action == UNNotificationDismissActionIdentifier {
+                Task { @MainActor in self.onDismiss?(key) }
+            }
+        }
+        completionHandler()
+    }
+}

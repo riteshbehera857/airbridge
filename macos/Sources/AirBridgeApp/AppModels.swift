@@ -1,0 +1,152 @@
+import Foundation
+import AirBridgeCore
+
+// MARK: - Connection
+
+/// Coarse connection state used by the menu bar and popover.
+enum ConnectionStatus: Equatable, Sendable {
+    case stopped
+    case searching
+    case connected
+
+    var isConnected: Bool { self == .connected }
+
+    var menuBarSymbol: String {
+        switch self {
+        case .stopped: return "wifi.slash"
+        case .searching: return "antenna.radiowaves.left.and.right"
+        case .connected: return "iphone"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .stopped: return "Offline"
+        case .searching: return "Searching for phone"
+        case .connected: return "Connected"
+        }
+    }
+}
+
+// MARK: - File transfers
+
+struct TransferItem: Identifiable, Equatable, Sendable {
+    enum Direction: Equatable, Sendable {
+        case incoming
+        case outgoing
+    }
+
+    enum State: Equatable, Sendable {
+        case offered
+        case accepted
+        case transferring
+        case awaitingConfirmation
+        case completed
+        case failed(String)
+    }
+
+    let id: UUID
+    var direction: Direction
+    var title: String
+    var state: State
+    var filesDone: Int
+    var filesTotal: Int
+    var localURL: URL?
+    var updatedAt: Date
+
+    init(
+        id: UUID,
+        direction: Direction,
+        title: String,
+        state: State,
+        filesDone: Int = 0,
+        filesTotal: Int,
+        localURL: URL? = nil
+    ) {
+        self.id = id
+        self.direction = direction
+        self.title = title
+        self.state = state
+        self.filesDone = filesDone
+        self.filesTotal = filesTotal
+        self.localURL = localURL
+        self.updatedAt = Date()
+    }
+
+    var isActive: Bool {
+        switch state {
+        case .offered, .accepted, .transferring, .awaitingConfirmation: return true
+        case .completed, .failed: return false
+        }
+    }
+
+    var progress: Double? {
+        switch state {
+        case .transferring, .awaitingConfirmation, .completed:
+            guard filesTotal > 0 else { return nil }
+            return min(1, Double(filesDone) / Double(filesTotal))
+        default:
+            return nil
+        }
+    }
+
+    var statusText: String {
+        switch state {
+        case .offered:
+            return "Waiting for your approval"
+        case .accepted:
+            return "Starting…"
+        case .transferring:
+            let verb = direction == .incoming ? "Receiving" : "Sending"
+            return filesTotal > 1 ? "\(verb) \(filesDone + 1) of \(filesTotal)" : "\(verb)…"
+        case .awaitingConfirmation:
+            return "Waiting for phone…"
+        case .completed:
+            return direction == .incoming ? "Received" : "Sent"
+        case .failed(let message):
+            return message
+        }
+    }
+}
+
+// MARK: - Pairing
+
+struct PendingPairRequest: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let deviceId: UUID
+    let name: String
+    let os: DeviceOS
+    let fingerprint: String
+
+    init(deviceId: UUID, name: String, os: DeviceOS, fingerprint: String) {
+        id = UUID()
+        self.deviceId = deviceId
+        self.name = name
+        self.os = os
+        self.fingerprint = fingerprint
+    }
+}
+
+// MARK: - Errors
+
+enum AppError: Error, LocalizedError, Equatable {
+    case notConnected
+    case peerUnavailable
+    case untrustedPeer
+    case listenerUnavailable
+    case timeout
+    case transferRejected(String?)
+    case notificationUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .notConnected: return "No phone is connected"
+        case .peerUnavailable: return "No paired phone is nearby"
+        case .untrustedPeer: return "The phone's certificate is not trusted"
+        case .listenerUnavailable: return "The local listener is not ready"
+        case .timeout: return "The phone did not respond in time"
+        case .transferRejected(let reason): return "Transfer declined: \(reason ?? "declined")"
+        case .notificationUnavailable: return "Notifications are unavailable in this build"
+        }
+    }
+}
