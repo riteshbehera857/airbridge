@@ -1,0 +1,332 @@
+import Foundation
+import Network
+import Testing
+@testable import AirBridgeCore
+
+// MARK: - Server-side probe
+
+actor ServerProbe {
+    private(set) var channel: ChannelDiscriminator?
+    private(set) var peerFingerprint: String?
+    private(set) var received: [ControlEnvelope] = []
+    private(set) var clipboardTexts: [String] = []
+    private(set) var error: String?
+
+    func setChannel(_ channel: ChannelDiscriminator) { self.channel = channel }
+    func setPeerFingerprint(_ fingerprint: String?) { peerFingerprint = fingerprint }
+    func append(_ envelope: ControlEnvelope) { received.append(envelope) }
+    func appendClipboard(_ text: String) { clipboardTexts.append(text) }
+    func setError(_ error: String) { self.error = error }
+}
+
+// MARK: - Loopback tests
+
+@Suite("Loopback integration", .timeLimit(.minutes(2)))
+struct LoopbackIntegrationTests {
+    @Test("Pairing handshake, ping/pong and clipboard_set over real TLS")
+    func pairingPingClipboard() async throws {
+        let hostIdentity = try DeviceIdentity()
+        let clientIdentity = try DeviceIdentity()
+        let hostTLS = try hostIdentity.tlsIdentity()
+        let clientTLS = try clientIdentity.tlsIdentity()
+
+        let trustStore = InMemoryTrustStore()
+        let session = PairingSession(deviceId: hostIdentity.deviceId)
+        let probe = ServerProbe()
+
+        let listener = try TLSListener(
+            port: 0,
+            identity: hostTLS,
+            verification: .pairing(expectedFingerprint: nil),
+            requiredLocalEndpoint: .hostPort(host: "127.0.0.1", port: .any)
+        ) { connection in
+            Task {
+                do {
+                    let channel = try await connection.receiveChannel()
+                    await probe.setChannel(channel)
+                    await probe.setPeerFingerprint(connection.peerCertificateFingerprint)
+
+                    let requestEnvelope = try await connection.receiveEnvelope(timeout: 10)
+                    guard case let .pairRequest(request) = requestEnvelope.payload else {
+                        throw ProtocolError.invalidPayload("expected pair_request")
+                    }
+                    let presented = try #require(connection.peerCertificateFingerprint)
+                    let peer = TrustedPeer(
+                        deviceId: request.deviceId,
+                        certificateSha256: request.fp,
+                        name: request.name,
+                        os: request.os,
+                        pairedAt: 1,
+                        lastSeenAt: 1
+                    )
+                    try session.completePairing(
+                        peer: peer,
+                        token: request.token,
+                        claimedFingerprint: request.fp,
+                        presentedFingerprint: presented,
+                        trustStore: trustStore
+                    )
+                    try await connection.send(ControlEnvelope(
+                        payload: .pairAccept(PairAcceptPayload(
+                            deviceId: hostIdentity.deviceId,
+                            name: "Test Host",
+                            os: .macos,
+                            fp: hostIdentity.fingerprint
+                        ))
+                    ))
+
+                    while true {
+                        let envelope = try await connection.receiveEnvelope()
+                        await probe.append(envelope)
+                        switch envelope.payload {
+                        case .ping(let ping):
+                            try await connection.send(ControlEnvelope(
+                                payload: .pong(PongPayload(nonce: ping.nonce))
+                            ))
+                        case .clipboardSet(let clipboard):
+                            guard clipboard.hasValidHash() else {
+                                throw ProtocolError.invalidPayload("clipboard hash mismatch")
+                            }
+                            await probe.appendClipboard(clipboard.text)
+                        default:
+                            break
+                        }
+                    }
+                } catch {
+                    await probe.setError(String(describing: error))
+                }
+            }
+        }
+
+        let port = try await listener.start()
+        defer { listener.stop() }
+
+        let client = try await TLSClient.connect(
+            host: "127.0.0.1",
+            port: port,
+            identity: clientTLS,
+            verification: .pairing(expectedFingerprint: hostIdentity.fingerprint)
+        )
+        defer { client.close() }
+
+        try await client.sendChannel(.control)
+        try await client.send(ControlEnvelope(
+            payload: .pairRequest(PairRequestPayload(
+                deviceId: clientIdentity.deviceId,
+                name: "Test Client",
+                os: .android,
+                fp: clientIdentity.fingerprint,
+                token: session.token
+            ))
+        ))
+
+        let accept = try await client.receiveEnvelope(timeout: 10)
+        guard case let .pairAccept(accepted) = accept.payload else {
+            Issue.record("expected pair_accept, got \(accept.payload)")
+            return
+        }
+        #expect(accepted.deviceId == hostIdentity.deviceId)
+        #expect(accepted.fp == hostIdentity.fingerprint)
+        #expect(try trustStore.peer(deviceId: clientIdentity.deviceId)?.certificateSha256 == clientIdentity.fingerprint)
+
+        let nonce = "loopback-nonce"
+        try await client.send(ControlEnvelope(payload: .ping(PingPayload(nonce: nonce))))
+        let pong = try await client.receiveEnvelope(timeout: 10)
+        guard case let .pong(pongPayload) = pong.payload else {
+            Issue.record("expected pong, got \(pong.payload)")
+            return
+        }
+        #expect(pongPayload.nonce == nonce)
+
+        let clipboardText = "clipboard from loopback"
+        try await client.send(ControlEnvelope(
+            payload: .clipboardSet(ClipboardSetPayload(text: clipboardText))
+        ))
+        // Round-trip a ping to know the server processed the clipboard frame.
+        try await client.send(ControlEnvelope(payload: .ping(PingPayload(nonce: "sync"))))
+        _ = try await client.receiveEnvelope(timeout: 10)
+
+        let probeError = await probe.error
+        #expect(probeError == nil, "server error: \(probeError ?? "")")
+        #expect(await probe.channel == .control)
+        #expect(await probe.peerFingerprint == clientIdentity.fingerprint)
+        #expect(await probe.clipboardTexts == [clipboardText])
+        #expect(await probe.received.count == 3)
+    }
+
+    @Test("Bulk 0x02 file transfer streams, verifies SHA-256 and sanitizes the name")
+    func bulkFileTransfer() async throws {
+        let hostIdentity = try DeviceIdentity()
+        let clientIdentity = try DeviceIdentity()
+        let hostTLS = try hostIdentity.tlsIdentity()
+        let clientTLS = try clientIdentity.tlsIdentity()
+
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("airbridge-bulk-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: destination) }
+
+        let source = FileManager.default.temporaryDirectory
+            .appendingPathComponent("airbridge-source-\(UUID().uuidString).bin")
+        let contents = Data((0..<300_000).map { UInt8($0 % 251) })
+        try contents.write(to: source)
+        defer { try? FileManager.default.removeItem(at: source) }
+        let sourceHash = SHA256Hash.hex(contents)
+
+        // An existing file forces the collision suffix.
+        try Data("existing".utf8).write(to: destination.appendingPathComponent("My File.txt"))
+
+        let transferId = UUID()
+        let fileId = UUID()
+        let offered = OfferedFile(
+            fileId: fileId,
+            name: "../../My File.txt",
+            size: Int64(contents.count),
+            sha256: sourceHash
+        )
+        let service = FileTransferService(destinationDirectory: destination)
+        service.registerOffer(FileOfferPayload(transferId: transferId, files: [offered]))
+        let token = service.tokenStore.issue(transferId: transferId, fileId: fileId)
+
+        let gate = AsyncGate<ReceivedFile>()
+        let listener = try TLSListener(
+            port: 0,
+            identity: hostTLS,
+            verification: .pairing(expectedFingerprint: clientIdentity.fingerprint),
+            requiredLocalEndpoint: .hostPort(host: "127.0.0.1", port: .any)
+        ) { connection in
+            Task {
+                defer { connection.close() }
+                do {
+                    let channel = try await connection.receiveChannel()
+                    guard channel == .bulkFile else {
+                        throw TLSTransportError.invalidChannel(channel.rawValue)
+                    }
+                    let received = try await service.receiveFile(from: connection)
+                    gate.resolve(.success(received))
+                } catch {
+                    gate.resolve(.failure(error))
+                }
+            }
+        }
+
+        let port = try await listener.start()
+        defer { listener.stop() }
+
+        let client = try await TLSClient.connect(
+            host: "127.0.0.1",
+            port: port,
+            identity: clientTLS,
+            verification: .pairing(expectedFingerprint: hostIdentity.fingerprint)
+        )
+        defer { client.close() }
+
+        try await client.sendChannel(.bulkFile)
+        let ack = try await service.sendFile(
+            at: source,
+            transferId: transferId,
+            fileId: fileId,
+            transferToken: token.token,
+            over: client
+        )
+        #expect(ack.ok)
+        #expect(ack.sha256 == sourceHash)
+
+        let received = try await gate.wait(timeout: 30)
+        #expect(received.sha256 == sourceHash)
+        #expect(received.size == Int64(contents.count))
+        #expect(received.url.lastPathComponent == "My File (1).txt")
+        #expect(received.url.deletingLastPathComponent().path == destination.path)
+        #expect(try Data(contentsOf: received.url) == contents)
+
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: destination.path)
+            .filter { $0.hasSuffix(".part") }
+        #expect(leftovers.isEmpty)
+    }
+
+    @Test("Bulk transfer with a mismatched hash deletes the partial file")
+    func bulkHashMismatch() async throws {
+        let hostIdentity = try DeviceIdentity()
+        let clientIdentity = try DeviceIdentity()
+        let hostTLS = try hostIdentity.tlsIdentity()
+        let clientTLS = try clientIdentity.tlsIdentity()
+
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("airbridge-bulk-bad-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: destination) }
+
+        let source = FileManager.default.temporaryDirectory
+            .appendingPathComponent("airbridge-source-bad-\(UUID().uuidString).bin")
+        let contents = Data("hash mismatch contents".utf8)
+        try contents.write(to: source)
+        defer { try? FileManager.default.removeItem(at: source) }
+
+        let transferId = UUID()
+        let fileId = UUID()
+        let offered = OfferedFile(
+            fileId: fileId,
+            name: "bad.bin",
+            size: Int64(contents.count),
+            sha256: SHA256Hash.hex(contents)
+        )
+        let service = FileTransferService(destinationDirectory: destination)
+        service.registerOffer(FileOfferPayload(transferId: transferId, files: [offered]))
+        let token = service.tokenStore.issue(transferId: transferId, fileId: fileId)
+
+        let gate = AsyncGate<ReceivedFile>()
+        let listener = try TLSListener(
+            port: 0,
+            identity: hostTLS,
+            verification: .pairing(expectedFingerprint: clientIdentity.fingerprint),
+            requiredLocalEndpoint: .hostPort(host: "127.0.0.1", port: .any)
+        ) { connection in
+            Task {
+                defer { connection.close() }
+                do {
+                    _ = try await connection.receiveChannel()
+                    let received = try await service.receiveFile(from: connection)
+                    gate.resolve(.success(received))
+                } catch {
+                    gate.resolve(.failure(error))
+                }
+            }
+        }
+
+        let port = try await listener.start()
+        defer { listener.stop() }
+
+        let client = try await TLSClient.connect(
+            host: "127.0.0.1",
+            port: port,
+            identity: clientTLS,
+            verification: .pairing(expectedFingerprint: hostIdentity.fingerprint)
+        )
+        defer { client.close() }
+
+        try await client.sendChannel(.bulkFile)
+        do {
+            _ = try await service.sendFile(
+                at: source,
+                transferId: transferId,
+                fileId: fileId,
+                transferToken: token.token,
+                sha256: String(repeating: "00", count: 32),
+                over: client
+            )
+            Issue.record("expected the sender to observe the rejection")
+        } catch {
+            // Expected: the peer ack reports the hash mismatch.
+        }
+
+        // The receiver rejects the header hash against the offer and writes nothing.
+        do {
+            _ = try await gate.wait(timeout: 30)
+            Issue.record("expected the receiver to fail")
+        } catch {
+            #expect(error is FileTransferError)
+        }
+        let files = try FileManager.default.contentsOfDirectory(atPath: destination.path)
+        #expect(files.isEmpty, "partial files must be deleted, found \(files)")
+    }
+}

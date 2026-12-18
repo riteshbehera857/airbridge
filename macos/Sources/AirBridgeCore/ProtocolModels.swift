@@ -1,0 +1,983 @@
+import Foundation
+
+// MARK: - Canonical JSON
+
+/// RFC 8785-style canonical JSON for the ASCII, integer-only values used by AirBridge v1.
+///
+/// Foundation's `.sortedKeys` orders ASCII keys deterministically and `.withoutEscapingSlashes`
+/// matches JCS string escaping for the characters that occur in protocol values.
+public enum CanonicalJSON {
+    public static func encoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return encoder
+    }
+
+    public static func encode<T: Encodable>(_ value: T) throws -> Data {
+        try encoder().encode(value)
+    }
+
+    public static func string<T: Encodable>(_ value: T) throws -> String {
+        String(decoding: try encode(value), as: UTF8.self)
+    }
+}
+
+// MARK: - Errors
+
+public enum ProtocolError: Error, Equatable, Sendable, CustomStringConvertible {
+    case unsupportedVersion(Int)
+    case unknownPacketType(String)
+    case extraField(String)
+    case invalidField(String)
+    case invalidPayload(String)
+
+    public var description: String {
+        switch self {
+        case .unsupportedVersion(let version):
+            return "unsupported protocol version \(version)"
+        case .unknownPacketType(let type):
+            return "unknown packet type \(type)"
+        case .extraField(let field):
+            return "unexpected field \(field)"
+        case .invalidField(let field):
+            return "invalid field \(field)"
+        case .invalidPayload(let reason):
+            return "invalid payload: \(reason)"
+        }
+    }
+}
+
+// MARK: - Coding helpers
+
+enum StrictCoding {
+    static func ensureOnly<K: CodingKey>(
+        _ container: KeyedDecodingContainer<K>,
+        allowed: Set<String>
+    ) throws {
+        for key in container.allKeys where !allowed.contains(key.stringValue) {
+            throw ProtocolError.extraField(key.stringValue)
+        }
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decodeCanonicalUUID(forKey key: Key) throws -> UUID {
+        let raw = try decode(String.self, forKey: key)
+        guard let uuid = UUID(uuidString: raw), raw == uuid.uuidString.lowercased() else {
+            throw ProtocolError.invalidField(key.stringValue)
+        }
+        return uuid
+    }
+}
+
+extension KeyedEncodingContainer {
+    mutating func encodeCanonicalUUID(_ uuid: UUID, forKey key: Key) throws {
+        try encode(uuid.uuidString.lowercased(), forKey: key)
+    }
+}
+
+enum ProtocolValidation {
+    static func byteCount(in range: ClosedRange<Int>, _ value: String) -> Bool {
+        range.contains(value.utf8.count)
+    }
+
+    static func isLowercaseHex(_ value: String, count: Int) -> Bool {
+        guard value.utf8.count == count else { return false }
+        for scalar in value.unicodeScalars {
+            switch scalar.value {
+            case 0x30...0x39, 0x61...0x66:
+                continue
+            default:
+                return false
+            }
+        }
+        return true
+    }
+
+    static func requireText(
+        _ value: String,
+        in range: ClosedRange<Int>,
+        field: String
+    ) throws {
+        guard byteCount(in: range, value) else {
+            throw ProtocolError.invalidField(field)
+        }
+    }
+
+    static func requireHex(_ value: String, count: Int, field: String) throws {
+        guard isLowercaseHex(value, count: count) else {
+            throw ProtocolError.invalidField(field)
+        }
+    }
+}
+
+// MARK: - Shared enums
+
+public enum DeviceOS: String, Codable, CaseIterable, Sendable {
+    case macos
+    case android
+}
+
+public enum PairRejectReason: String, Codable, Sendable {
+    case declined
+    case badToken = "bad_token"
+    case busy
+    case timeout
+}
+
+public enum CallState: String, Codable, Sendable {
+    case ringing
+    case active
+    case ended
+}
+
+public enum CallAction: String, Codable, Sendable {
+    case silence
+    case reject
+}
+
+public enum FileRejectReason: String, Codable, Sendable {
+    case declined
+    case busy
+    case tooLarge = "too_large"
+    case error
+}
+
+// MARK: - Packet type
+
+public enum PacketType: String, Codable, CaseIterable, Sendable {
+    case ping
+    case pong
+    case pairRequest = "pair_request"
+    case pairAccept = "pair_accept"
+    case pairReject = "pair_reject"
+    case deviceStatus = "device_status"
+    case clipboardSet = "clipboard_set"
+    case notificationPost = "notification_post"
+    case notificationDismiss = "notification_dismiss"
+    case notificationReply = "notification_reply"
+    case callState = "call_state"
+    case callAction = "call_action"
+    case fileOffer = "file_offer"
+    case fileAccept = "file_accept"
+    case fileReject = "file_reject"
+    case fileComplete = "file_complete"
+}
+
+// MARK: - Payload: ping / pong
+
+public struct PingPayload: Codable, Equatable, Sendable {
+    public var nonce: String
+
+    public init(nonce: String) {
+        self.nonce = nonce
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case nonce
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["nonce"])
+        nonce = try container.decode(String.self, forKey: .nonce)
+        try ProtocolValidation.requireText(nonce, in: 1...64, field: "nonce")
+    }
+}
+
+public struct PongPayload: Codable, Equatable, Sendable {
+    public var nonce: String
+
+    public init(nonce: String) {
+        self.nonce = nonce
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case nonce
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["nonce"])
+        nonce = try container.decode(String.self, forKey: .nonce)
+        try ProtocolValidation.requireText(nonce, in: 1...64, field: "nonce")
+    }
+}
+
+// MARK: - Payload: pairing
+
+public struct PairRequestPayload: Equatable, Sendable {
+    public var deviceId: UUID
+    public var name: String
+    public var os: DeviceOS
+    public var fp: String
+    public var token: String
+
+    public init(deviceId: UUID, name: String, os: DeviceOS, fp: String, token: String) {
+        self.deviceId = deviceId
+        self.name = name
+        self.os = os
+        self.fp = fp
+        self.token = token
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case deviceId, name, os, fp, token
+    }
+}
+
+extension PairRequestPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["deviceId", "name", "os", "fp", "token"])
+        deviceId = try container.decodeCanonicalUUID(forKey: .deviceId)
+        name = try container.decode(String.self, forKey: .name)
+        os = try container.decode(DeviceOS.self, forKey: .os)
+        fp = try container.decode(String.self, forKey: .fp)
+        token = try container.decode(String.self, forKey: .token)
+        try ProtocolValidation.requireText(name, in: 1...64, field: "name")
+        try ProtocolValidation.requireHex(fp, count: 64, field: "fp")
+        try ProtocolValidation.requireHex(token, count: 32, field: "token")
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(deviceId, forKey: .deviceId)
+        try container.encode(name, forKey: .name)
+        try container.encode(os, forKey: .os)
+        try container.encode(fp, forKey: .fp)
+        try container.encode(token, forKey: .token)
+    }
+}
+
+public struct PairAcceptPayload: Equatable, Sendable {
+    public var deviceId: UUID
+    public var name: String
+    public var os: DeviceOS
+    public var fp: String
+
+    public init(deviceId: UUID, name: String, os: DeviceOS, fp: String) {
+        self.deviceId = deviceId
+        self.name = name
+        self.os = os
+        self.fp = fp
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case deviceId, name, os, fp
+    }
+}
+
+extension PairAcceptPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["deviceId", "name", "os", "fp"])
+        deviceId = try container.decodeCanonicalUUID(forKey: .deviceId)
+        name = try container.decode(String.self, forKey: .name)
+        os = try container.decode(DeviceOS.self, forKey: .os)
+        fp = try container.decode(String.self, forKey: .fp)
+        try ProtocolValidation.requireText(name, in: 1...64, field: "name")
+        try ProtocolValidation.requireHex(fp, count: 64, field: "fp")
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(deviceId, forKey: .deviceId)
+        try container.encode(name, forKey: .name)
+        try container.encode(os, forKey: .os)
+        try container.encode(fp, forKey: .fp)
+    }
+}
+
+public struct PairRejectPayload: Codable, Equatable, Sendable {
+    public var reason: PairRejectReason
+
+    public init(reason: PairRejectReason) {
+        self.reason = reason
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case reason
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["reason"])
+        reason = try container.decode(PairRejectReason.self, forKey: .reason)
+    }
+}
+
+// MARK: - Payload: device status
+
+public struct BatteryStatus: Codable, Equatable, Sendable {
+    public var level: Int
+    public var charging: Bool
+
+    public init(level: Int, charging: Bool) {
+        self.level = level
+        self.charging = charging
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case level, charging
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["level", "charging"])
+        level = try container.decode(Int.self, forKey: .level)
+        charging = try container.decode(Bool.self, forKey: .charging)
+        guard (0...100).contains(level) else {
+            throw ProtocolError.invalidField("battery.level")
+        }
+    }
+}
+
+public struct DeviceStatusPayload: Codable, Equatable, Sendable {
+    public var battery: BatteryStatus
+    public var clipboardSync: Bool
+    public var notificationSync: Bool
+
+    public init(battery: BatteryStatus, clipboardSync: Bool, notificationSync: Bool) {
+        self.battery = battery
+        self.clipboardSync = clipboardSync
+        self.notificationSync = notificationSync
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case battery, clipboardSync, notificationSync
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(
+            container,
+            allowed: ["battery", "clipboardSync", "notificationSync"]
+        )
+        battery = try container.decode(BatteryStatus.self, forKey: .battery)
+        clipboardSync = try container.decode(Bool.self, forKey: .clipboardSync)
+        notificationSync = try container.decode(Bool.self, forKey: .notificationSync)
+    }
+}
+
+// MARK: - Payload: clipboard
+
+public struct ClipboardSetPayload: Codable, Equatable, Sendable {
+    public var text: String
+    public var sha256: String
+
+    public init(text: String, sha256: String) {
+        self.text = text
+        self.sha256 = sha256
+    }
+
+    /// Creates a payload with the SHA-256 of the UTF-8 text filled in.
+    public init(text: String) {
+        self.text = text
+        sha256 = SHA256Hash.hex(text)
+    }
+
+    public func hasValidHash() -> Bool {
+        sha256 == SHA256Hash.hex(text)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case text, sha256
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["text", "sha256"])
+        text = try container.decode(String.self, forKey: .text)
+        sha256 = try container.decode(String.self, forKey: .sha256)
+        guard text.utf8.count <= FrameCodec.maxControlFrameSize else {
+            throw ProtocolError.invalidField("text")
+        }
+        try ProtocolValidation.requireHex(sha256, count: 64, field: "sha256")
+    }
+}
+
+// MARK: - Payload: notifications
+
+public struct NotificationPostPayload: Codable, Equatable, Sendable {
+    public var key: String
+    public var app: String
+    public var title: String
+    public var text: String
+    public var postedAt: Int64
+    public var replyable: Bool
+
+    public init(
+        key: String,
+        app: String,
+        title: String,
+        text: String,
+        postedAt: Int64,
+        replyable: Bool
+    ) {
+        self.key = key
+        self.app = app
+        self.title = title
+        self.text = text
+        self.postedAt = postedAt
+        self.replyable = replyable
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case key, app, title, text, postedAt, replyable
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(
+            container,
+            allowed: ["key", "app", "title", "text", "postedAt", "replyable"]
+        )
+        key = try container.decode(String.self, forKey: .key)
+        app = try container.decode(String.self, forKey: .app)
+        title = try container.decode(String.self, forKey: .title)
+        text = try container.decode(String.self, forKey: .text)
+        postedAt = try container.decode(Int64.self, forKey: .postedAt)
+        replyable = try container.decode(Bool.self, forKey: .replyable)
+        try ProtocolValidation.requireText(key, in: 1...256, field: "key")
+        try ProtocolValidation.requireText(app, in: 1...128, field: "app")
+        try ProtocolValidation.requireText(title, in: 0...512, field: "title")
+        try ProtocolValidation.requireText(text, in: 0...4096, field: "text")
+        guard postedAt >= 0, postedAt <= ProtocolLimits.maxSafeInteger else {
+            throw ProtocolError.invalidField("postedAt")
+        }
+    }
+}
+
+public struct NotificationDismissPayload: Codable, Equatable, Sendable {
+    public var key: String
+
+    public init(key: String) {
+        self.key = key
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case key
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["key"])
+        key = try container.decode(String.self, forKey: .key)
+        try ProtocolValidation.requireText(key, in: 1...256, field: "key")
+    }
+}
+
+public struct NotificationReplyPayload: Codable, Equatable, Sendable {
+    public var key: String
+    public var text: String
+
+    public init(key: String, text: String) {
+        self.key = key
+        self.text = text
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case key, text
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["key", "text"])
+        key = try container.decode(String.self, forKey: .key)
+        text = try container.decode(String.self, forKey: .text)
+        try ProtocolValidation.requireText(key, in: 1...256, field: "key")
+        try ProtocolValidation.requireText(text, in: 1...4096, field: "text")
+    }
+}
+
+// MARK: - Payload: calls
+
+public struct CallStatePayload: Codable, Equatable, Sendable {
+    public var state: CallState
+    public var number: String?
+    public var contact: String?
+
+    public init(state: CallState, number: String? = nil, contact: String? = nil) {
+        self.state = state
+        self.number = number
+        self.contact = contact
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case state, number, contact
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["state", "number", "contact"])
+        state = try container.decode(CallState.self, forKey: .state)
+        number = try container.decodeIfPresent(String.self, forKey: .number)
+        contact = try container.decodeIfPresent(String.self, forKey: .contact)
+        if let number {
+            try ProtocolValidation.requireText(number, in: 1...32, field: "number")
+        }
+        if let contact {
+            try ProtocolValidation.requireText(contact, in: 1...128, field: "contact")
+        }
+    }
+}
+
+public struct CallActionPayload: Codable, Equatable, Sendable {
+    public var action: CallAction
+
+    public init(action: CallAction) {
+        self.action = action
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case action
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["action"])
+        action = try container.decode(CallAction.self, forKey: .action)
+    }
+}
+
+// MARK: - Payload: files
+
+public struct OfferedFile: Equatable, Sendable {
+    public var fileId: UUID
+    public var name: String
+    public var size: Int64
+    public var sha256: String
+
+    public init(fileId: UUID, name: String, size: Int64, sha256: String) {
+        self.fileId = fileId
+        self.name = name
+        self.size = size
+        self.sha256 = sha256
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case fileId, name, size, sha256
+    }
+}
+
+extension OfferedFile: Codable {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["fileId", "name", "size", "sha256"])
+        fileId = try container.decodeCanonicalUUID(forKey: .fileId)
+        name = try container.decode(String.self, forKey: .name)
+        size = try container.decode(Int64.self, forKey: .size)
+        sha256 = try container.decode(String.self, forKey: .sha256)
+        try ProtocolValidation.requireText(name, in: 1...255, field: "name")
+        guard (0...ProtocolLimits.maxSafeInteger).contains(size) else {
+            throw ProtocolError.invalidField("size")
+        }
+        try ProtocolValidation.requireHex(sha256, count: 64, field: "sha256")
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(fileId, forKey: .fileId)
+        try container.encode(name, forKey: .name)
+        try container.encode(size, forKey: .size)
+        try container.encode(sha256, forKey: .sha256)
+    }
+}
+
+public struct FileOfferPayload: Equatable, Sendable {
+    public var transferId: UUID
+    public var files: [OfferedFile]
+
+    public init(transferId: UUID, files: [OfferedFile]) {
+        self.transferId = transferId
+        self.files = files
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case transferId, files
+    }
+}
+
+extension FileOfferPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["transferId", "files"])
+        transferId = try container.decodeCanonicalUUID(forKey: .transferId)
+        files = try container.decode([OfferedFile].self, forKey: .files)
+        guard (1...256).contains(files.count) else {
+            throw ProtocolError.invalidField("files")
+        }
+        guard Set(files.map(\.fileId)).count == files.count else {
+            throw ProtocolError.invalidField("files.fileId")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(transferId, forKey: .transferId)
+        try container.encode(files, forKey: .files)
+    }
+}
+
+public struct AcceptedFile: Equatable, Sendable {
+    public var fileId: UUID
+    public var transferToken: String
+
+    public init(fileId: UUID, transferToken: String) {
+        self.fileId = fileId
+        self.transferToken = transferToken
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case fileId, transferToken
+    }
+}
+
+extension AcceptedFile: Codable {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["fileId", "transferToken"])
+        fileId = try container.decodeCanonicalUUID(forKey: .fileId)
+        transferToken = try container.decode(String.self, forKey: .transferToken)
+        try ProtocolValidation.requireHex(transferToken, count: 32, field: "transferToken")
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(fileId, forKey: .fileId)
+        try container.encode(transferToken, forKey: .transferToken)
+    }
+}
+
+public struct FileAcceptPayload: Equatable, Sendable {
+    public var transferId: UUID
+    public var files: [AcceptedFile]
+
+    public init(transferId: UUID, files: [AcceptedFile]) {
+        self.transferId = transferId
+        self.files = files
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case transferId, files
+    }
+}
+
+extension FileAcceptPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["transferId", "files"])
+        transferId = try container.decodeCanonicalUUID(forKey: .transferId)
+        files = try container.decode([AcceptedFile].self, forKey: .files)
+        guard (1...256).contains(files.count) else {
+            throw ProtocolError.invalidField("files")
+        }
+        guard Set(files.map(\.fileId)).count == files.count else {
+            throw ProtocolError.invalidField("files.fileId")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(transferId, forKey: .transferId)
+        try container.encode(files, forKey: .files)
+    }
+}
+
+public struct FileRejectPayload: Equatable, Sendable {
+    public var transferId: UUID
+    public var reason: FileRejectReason
+
+    public init(transferId: UUID, reason: FileRejectReason) {
+        self.transferId = transferId
+        self.reason = reason
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case transferId, reason
+    }
+}
+
+extension FileRejectPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["transferId", "reason"])
+        transferId = try container.decodeCanonicalUUID(forKey: .transferId)
+        reason = try container.decode(FileRejectReason.self, forKey: .reason)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(transferId, forKey: .transferId)
+        try container.encode(reason, forKey: .reason)
+    }
+}
+
+public struct FileCompletePayload: Equatable, Sendable {
+    public var transferId: UUID
+    public var fileId: UUID
+    public var ok: Bool
+    public var sha256: String?
+    public var error: String?
+
+    public init(
+        transferId: UUID,
+        fileId: UUID,
+        ok: Bool,
+        sha256: String? = nil,
+        error: String? = nil
+    ) {
+        self.transferId = transferId
+        self.fileId = fileId
+        self.ok = ok
+        self.sha256 = sha256
+        self.error = error
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case transferId, fileId, ok, sha256, error
+    }
+}
+
+extension FileCompletePayload: Codable {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(
+            container,
+            allowed: ["transferId", "fileId", "ok", "sha256", "error"]
+        )
+        transferId = try container.decodeCanonicalUUID(forKey: .transferId)
+        fileId = try container.decodeCanonicalUUID(forKey: .fileId)
+        ok = try container.decode(Bool.self, forKey: .ok)
+        sha256 = try container.decodeIfPresent(String.self, forKey: .sha256)
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+        if let sha256 {
+            try ProtocolValidation.requireHex(sha256, count: 64, field: "sha256")
+        }
+        if let error {
+            try ProtocolValidation.requireText(error, in: 1...256, field: "error")
+        }
+        if ok {
+            guard sha256 != nil else {
+                throw ProtocolError.invalidPayload("file_complete ok requires sha256")
+            }
+        } else {
+            guard error != nil else {
+                throw ProtocolError.invalidPayload("file_complete failure requires error")
+            }
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(transferId, forKey: .transferId)
+        try container.encodeCanonicalUUID(fileId, forKey: .fileId)
+        try container.encode(ok, forKey: .ok)
+        try container.encodeIfPresent(sha256, forKey: .sha256)
+        try container.encodeIfPresent(error, forKey: .error)
+    }
+}
+
+// MARK: - Payload union
+
+public enum PacketPayload: Equatable, Sendable {
+    case ping(PingPayload)
+    case pong(PongPayload)
+    case pairRequest(PairRequestPayload)
+    case pairAccept(PairAcceptPayload)
+    case pairReject(PairRejectPayload)
+    case deviceStatus(DeviceStatusPayload)
+    case clipboardSet(ClipboardSetPayload)
+    case notificationPost(NotificationPostPayload)
+    case notificationDismiss(NotificationDismissPayload)
+    case notificationReply(NotificationReplyPayload)
+    case callState(CallStatePayload)
+    case callAction(CallActionPayload)
+    case fileOffer(FileOfferPayload)
+    case fileAccept(FileAcceptPayload)
+    case fileReject(FileRejectPayload)
+    case fileComplete(FileCompletePayload)
+
+    public var type: PacketType {
+        switch self {
+        case .ping: return .ping
+        case .pong: return .pong
+        case .pairRequest: return .pairRequest
+        case .pairAccept: return .pairAccept
+        case .pairReject: return .pairReject
+        case .deviceStatus: return .deviceStatus
+        case .clipboardSet: return .clipboardSet
+        case .notificationPost: return .notificationPost
+        case .notificationDismiss: return .notificationDismiss
+        case .notificationReply: return .notificationReply
+        case .callState: return .callState
+        case .callAction: return .callAction
+        case .fileOffer: return .fileOffer
+        case .fileAccept: return .fileAccept
+        case .fileReject: return .fileReject
+        case .fileComplete: return .fileComplete
+        }
+    }
+}
+
+// MARK: - Envelope
+
+public struct ControlEnvelope: Equatable, Sendable {
+    public static let protocolVersion = 1
+
+    public var v: Int
+    public var id: UUID
+    public var ts: Int64
+    public var payload: PacketPayload
+
+    public var type: PacketType { payload.type }
+
+    public init(
+        id: UUID = UUID(),
+        ts: Int64 = Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)),
+        payload: PacketPayload
+    ) {
+        v = Self.protocolVersion
+        self.id = id
+        self.ts = ts
+        self.payload = payload
+    }
+
+    public func canonicalJSON() throws -> Data {
+        try CanonicalJSON.encode(self)
+    }
+
+    public func canonicalJSONString() throws -> String {
+        String(decoding: try canonicalJSON(), as: UTF8.self)
+    }
+}
+
+extension ControlEnvelope: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case v, id, ts, type, payload
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        try StrictCoding.ensureOnly(container, allowed: ["v", "id", "ts", "type", "payload"])
+        v = try container.decode(Int.self, forKey: .v)
+        guard v == Self.protocolVersion else {
+            throw ProtocolError.unsupportedVersion(v)
+        }
+        id = try container.decodeCanonicalUUID(forKey: .id)
+        ts = try container.decode(Int64.self, forKey: .ts)
+        guard ts >= 0, ts <= ProtocolLimits.maxSafeInteger else {
+            throw ProtocolError.invalidField("ts")
+        }
+        let rawType = try container.decode(String.self, forKey: .type)
+        guard let type = PacketType(rawValue: rawType) else {
+            throw ProtocolError.unknownPacketType(rawType)
+        }
+        switch type {
+        case .ping:
+            payload = .ping(try container.decode(PingPayload.self, forKey: .payload))
+        case .pong:
+            payload = .pong(try container.decode(PongPayload.self, forKey: .payload))
+        case .pairRequest:
+            payload = .pairRequest(try container.decode(PairRequestPayload.self, forKey: .payload))
+        case .pairAccept:
+            payload = .pairAccept(try container.decode(PairAcceptPayload.self, forKey: .payload))
+        case .pairReject:
+            payload = .pairReject(try container.decode(PairRejectPayload.self, forKey: .payload))
+        case .deviceStatus:
+            payload = .deviceStatus(try container.decode(DeviceStatusPayload.self, forKey: .payload))
+        case .clipboardSet:
+            payload = .clipboardSet(try container.decode(ClipboardSetPayload.self, forKey: .payload))
+        case .notificationPost:
+            payload = .notificationPost(
+                try container.decode(NotificationPostPayload.self, forKey: .payload)
+            )
+        case .notificationDismiss:
+            payload = .notificationDismiss(
+                try container.decode(NotificationDismissPayload.self, forKey: .payload)
+            )
+        case .notificationReply:
+            payload = .notificationReply(
+                try container.decode(NotificationReplyPayload.self, forKey: .payload)
+            )
+        case .callState:
+            payload = .callState(try container.decode(CallStatePayload.self, forKey: .payload))
+        case .callAction:
+            payload = .callAction(try container.decode(CallActionPayload.self, forKey: .payload))
+        case .fileOffer:
+            payload = .fileOffer(try container.decode(FileOfferPayload.self, forKey: .payload))
+        case .fileAccept:
+            payload = .fileAccept(try container.decode(FileAcceptPayload.self, forKey: .payload))
+        case .fileReject:
+            payload = .fileReject(try container.decode(FileRejectPayload.self, forKey: .payload))
+        case .fileComplete:
+            payload = .fileComplete(try container.decode(FileCompletePayload.self, forKey: .payload))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(v, forKey: .v)
+        try container.encodeCanonicalUUID(id, forKey: .id)
+        try container.encode(ts, forKey: .ts)
+        try container.encode(type.rawValue, forKey: .type)
+        switch payload {
+        case .ping(let value):
+            try container.encode(value, forKey: .payload)
+        case .pong(let value):
+            try container.encode(value, forKey: .payload)
+        case .pairRequest(let value):
+            try container.encode(value, forKey: .payload)
+        case .pairAccept(let value):
+            try container.encode(value, forKey: .payload)
+        case .pairReject(let value):
+            try container.encode(value, forKey: .payload)
+        case .deviceStatus(let value):
+            try container.encode(value, forKey: .payload)
+        case .clipboardSet(let value):
+            try container.encode(value, forKey: .payload)
+        case .notificationPost(let value):
+            try container.encode(value, forKey: .payload)
+        case .notificationDismiss(let value):
+            try container.encode(value, forKey: .payload)
+        case .notificationReply(let value):
+            try container.encode(value, forKey: .payload)
+        case .callState(let value):
+            try container.encode(value, forKey: .payload)
+        case .callAction(let value):
+            try container.encode(value, forKey: .payload)
+        case .fileOffer(let value):
+            try container.encode(value, forKey: .payload)
+        case .fileAccept(let value):
+            try container.encode(value, forKey: .payload)
+        case .fileReject(let value):
+            try container.encode(value, forKey: .payload)
+        case .fileComplete(let value):
+            try container.encode(value, forKey: .payload)
+        }
+    }
+}
+
+public extension ControlEnvelope {
+    static func decode(from data: Data) throws -> ControlEnvelope {
+        try JSONDecoder().decode(ControlEnvelope.self, from: data)
+    }
+
+    /// Decodes an envelope. Unknown packet types return `nil` (forward compatibility, PROTOCOL §4);
+    /// a known type with an invalid payload still throws.
+    static func decodeIfKnown(from data: Data) throws -> ControlEnvelope? {
+        do {
+            return try decode(from: data)
+        } catch ProtocolError.unknownPacketType {
+            return nil
+        }
+    }
+}
+
+// MARK: - Protocol limits
+
+public enum ProtocolLimits {
+    /// Largest integer exactly representable in IEEE-754 double (2^53 - 1).
+    public static let maxSafeInteger: Int64 = 9_007_199_254_740_991
+}
