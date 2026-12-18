@@ -17,4 +17,4 @@ dependencyResolutionManagement {
 rootProject.name = "airbridge-android"
 
 include(":protocol-core")
-// include(":app") // added in a later step
+include(":app")

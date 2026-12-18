@@ -1,0 +1,19 @@
+package dev.airbridge.app
+
+import android.net.Uri
+import dev.airbridge.core.PacketPayload
+
+/** Work submitted by the UI, relays or share sheet and executed by [service.AirBridgeService]. */
+sealed interface ServiceCommand {
+    data class Send(val payload: PacketPayload) : ServiceCommand
+
+    data class SendFiles(val uris: List<Uri>) : ServiceCommand
+
+    data class AcceptFileOffer(val transferId: String) : ServiceCommand
+
+    data class DeclineFileOffer(val transferId: String) : ServiceCommand
+
+    data class Connect(val deviceId: String) : ServiceCommand
+
+    data class Disconnect(val deviceId: String) : ServiceCommand
+}

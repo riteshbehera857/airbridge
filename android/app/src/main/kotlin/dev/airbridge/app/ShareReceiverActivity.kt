@@ -1,0 +1,86 @@
+package dev.airbridge.app
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import dev.airbridge.app.service.AirBridgeService
+import dev.airbridge.core.ClipboardSetPayload
+import dev.airbridge.app.util.truncateUtf8
+
+/** Receives Android's share sheet and hands files or text to the relay service. */
+class ShareReceiverActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val container = (application as AirBridgeApplication).container
+        runCatching { AirBridgeService.start(this) }
+
+        val intent = intent
+        if (intent == null) {
+            finish()
+            return
+        }
+        when (intent.action) {
+            Intent.ACTION_SEND -> handleSend(intent, container)
+            Intent.ACTION_SEND_MULTIPLE -> handleMultiple(intent, container)
+        }
+        finish()
+    }
+
+    private fun handleSend(intent: Intent, container: AppContainer) {
+        val stream = intent.streamUri()
+        if (stream != null) {
+            container.submit(ServiceCommand.SendFiles(listOf(stream)))
+            return
+        }
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        if (text.isNullOrBlank()) {
+            Toast.makeText(this, R.string.share_no_content, Toast.LENGTH_SHORT).show()
+            return
+        }
+        sendText(container, text)
+    }
+
+    private fun handleMultiple(intent: Intent, container: AppContainer) {
+        val uris = ArrayList<Uri>()
+        val streams = if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+        }
+        streams?.let { uris.addAll(it) }
+        if (uris.isEmpty()) {
+            val clip = intent.clipData
+            if (clip != null) {
+                for (index in 0 until clip.itemCount) {
+                    clip.getItemAt(index).uri?.let { uris.add(it) }
+                }
+            }
+        }
+        if (uris.isEmpty()) {
+            val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+            if (!text.isNullOrBlank()) sendText(container, text)
+            else Toast.makeText(this, R.string.share_no_content, Toast.LENGTH_SHORT).show()
+            return
+        }
+        container.submit(ServiceCommand.SendFiles(uris))
+    }
+
+    private fun sendText(container: AppContainer, text: String) {
+        val payload = runCatching {
+            ClipboardSetPayload(truncateUtf8(text, 1_000_000))
+        }.getOrNull() ?: return
+        container.echoGuard.record(payload.text)
+        container.submit(ServiceCommand.Send(payload))
+    }
+
+    private fun Intent.streamUri(): Uri? = if (Build.VERSION.SDK_INT >= 33) {
+        getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+    } else {
+        @Suppress("DEPRECATION")
+        getParcelableExtra(Intent.EXTRA_STREAM)
+    }
+}

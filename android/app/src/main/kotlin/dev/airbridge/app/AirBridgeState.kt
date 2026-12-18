@@ -1,0 +1,151 @@
+package dev.airbridge.app
+
+import dev.airbridge.core.BatteryStatus
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+/** A Mac seen on the local network through mDNS. TXT data is untrusted UI hint material. */
+data class DiscoveredDevice(
+    val deviceId: String,
+    val name: String,
+    val host: String,
+    val port: Int,
+    val fingerprintPrefix: String
+)
+
+sealed interface ConnectionState {
+    data object Stopped : ConnectionState
+    data object Searching : ConnectionState
+    data class Connected(val peerName: String, val peerDeviceId: String) : ConnectionState
+}
+
+sealed interface PairingState {
+    data object Idle : PairingState
+    data object InProgress : PairingState
+    data class Succeeded(val peerName: String) : PairingState
+    data class Failed(val message: String) : PairingState
+}
+
+enum class TransferDirection { INCOMING, OUTGOING }
+
+enum class TransferState { OFFERED, WAITING, TRANSFERRING, COMPLETED, FAILED }
+
+data class TransferItem(
+    val id: String,
+    val direction: TransferDirection,
+    val title: String,
+    val state: TransferState,
+    val filesDone: Int = 0,
+    val filesTotal: Int = 1,
+    val detail: String? = null,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+data class PeerStatus(
+    val battery: BatteryStatus? = null,
+    val clipboardSync: Boolean = false,
+    val notificationSync: Boolean = false
+)
+
+/**
+ * Single source of truth shared by the UI, the foreground service and the relay bridges.
+ * Everything is exposed as a [StateFlow] so Compose and the service observe the same values.
+ */
+class AirBridgeState {
+    private val _connection = MutableStateFlow<ConnectionState>(ConnectionState.Stopped)
+    val connection: StateFlow<ConnectionState> = _connection.asStateFlow()
+
+    private val _discoveredDevices = MutableStateFlow<List<DiscoveredDevice>>(emptyList())
+    val discoveredDevices: StateFlow<List<DiscoveredDevice>> = _discoveredDevices.asStateFlow()
+
+    private val _trustedPeers = MutableStateFlow<List<dev.airbridge.core.TrustedPeer>>(emptyList())
+    val trustedPeers: StateFlow<List<dev.airbridge.core.TrustedPeer>> =
+        _trustedPeers.asStateFlow()
+
+    private val _transfers = MutableStateFlow<List<TransferItem>>(emptyList())
+    val transfers: StateFlow<List<TransferItem>> = _transfers.asStateFlow()
+
+    private val _pairing = MutableStateFlow<PairingState>(PairingState.Idle)
+    val pairing: StateFlow<PairingState> = _pairing.asStateFlow()
+
+    private val _peerStatus = MutableStateFlow(PeerStatus())
+    val peerStatus: StateFlow<PeerStatus> = _peerStatus.asStateFlow()
+
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    private val _serviceRunning = MutableStateFlow(false)
+    val serviceRunning: StateFlow<Boolean> = _serviceRunning.asStateFlow()
+
+    fun setConnected(peerName: String, peerDeviceId: String) {
+        _connection.value = ConnectionState.Connected(peerName, peerDeviceId)
+    }
+
+    fun setDisconnected() {
+        _connection.value = ConnectionState.Searching
+        _peerStatus.value = PeerStatus()
+    }
+
+    fun setServiceRunning(running: Boolean) {
+        _serviceRunning.value = running
+        if (!running) _connection.value = ConnectionState.Stopped
+    }
+
+    fun setSearching() {
+        _connection.value = ConnectionState.Searching
+    }
+
+    fun upsertDiscovered(device: DiscoveredDevice) {
+        _discoveredDevices.update { list ->
+            (list.filterNot { it.deviceId == device.deviceId } + device)
+                .sortedBy { it.name.lowercase() }
+        }
+    }
+
+    fun removeDiscovered(deviceId: String) {
+        _discoveredDevices.update { list -> list.filterNot { it.deviceId == deviceId } }
+    }
+
+    fun setTrustedPeers(peers: List<dev.airbridge.core.TrustedPeer>) {
+        _trustedPeers.value = peers.sortedBy { it.name.lowercase() }
+    }
+
+    fun upsertTransfer(item: TransferItem) {
+        _transfers.update { list ->
+            val without = list.filterNot { it.id == item.id }
+            (listOf(item) + without).take(20)
+        }
+    }
+
+    fun updateTransfer(id: String, mutate: (TransferItem) -> TransferItem) {
+        _transfers.update { list ->
+            list.map { if (it.id == id) mutate(it).copy(updatedAt = System.currentTimeMillis()) else it }
+        }
+    }
+
+    fun failActiveIncoming(message: String) {
+        _transfers.update { list ->
+            val index = list.indexOfFirst {
+                it.direction == TransferDirection.INCOMING &&
+                    (it.state == TransferState.WAITING || it.state == TransferState.TRANSFERRING)
+            }
+            if (index < 0) list else list.toMutableList().also {
+                it[index] = it[index].copy(state = TransferState.FAILED, detail = message)
+            }
+        }
+    }
+
+    fun setPairing(state: PairingState) {
+        _pairing.value = state
+    }
+
+    fun setPeerStatus(status: PeerStatus) {
+        _peerStatus.value = status
+    }
+
+    fun setError(message: String?) {
+        _lastError.value = message
+    }
+}

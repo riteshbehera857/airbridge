@@ -1,0 +1,958 @@
+package dev.airbridge.app.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentResolver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.os.IBinder
+import android.provider.OpenableColumns
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import dev.airbridge.app.AirBridgeApplication
+import dev.airbridge.app.AppContainer
+import dev.airbridge.app.DiscoveredDevice
+import dev.airbridge.app.ServiceCommand
+import dev.airbridge.app.TransferDirection
+import dev.airbridge.app.TransferItem
+import dev.airbridge.app.TransferState
+import dev.airbridge.app.relay.AirBridgeNotificationListener
+import dev.airbridge.app.relay.CallMonitor
+import dev.airbridge.app.ui.MainActivity
+import dev.airbridge.core.AcceptedFile
+import dev.airbridge.core.BatteryStatus
+import dev.airbridge.core.CallActionPayload
+import dev.airbridge.core.CallStatePayload
+import dev.airbridge.core.ChannelDiscriminator
+import dev.airbridge.core.ClipboardSetPayload
+import dev.airbridge.core.ControlEnvelope
+import dev.airbridge.core.DeviceStatusPayload
+import dev.airbridge.core.FileAcceptPayload
+import dev.airbridge.core.FileCompletePayload
+import dev.airbridge.core.FileOfferPayload
+import dev.airbridge.core.FileRejectPayload
+import dev.airbridge.core.FileRejectReason
+import dev.airbridge.core.FileTransferService
+import dev.airbridge.core.FilenameSanitizer
+import dev.airbridge.core.NotificationDismissPayload
+import dev.airbridge.core.NotificationReplyPayload
+import dev.airbridge.core.OfferedFile
+import dev.airbridge.core.PacketPayload
+import dev.airbridge.core.PairRejectPayload
+import dev.airbridge.core.PairRejectReason
+import dev.airbridge.core.PairRequestPayload
+import dev.airbridge.core.PeerVerification
+import dev.airbridge.core.PingPayload
+import dev.airbridge.core.PongPayload
+import dev.airbridge.core.SecureRandomHex
+import dev.airbridge.core.TlsClient
+import dev.airbridge.core.TlsConnection
+import dev.airbridge.core.TlsServer
+import dev.airbridge.core.TrustedPeer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Persistent foreground relay (PROTOCOL §3): mDNS discovery, the pinned mutual-TLS
+ * listener, the active control channel, clipboard/notification/call bridges and the
+ * bulk-file channel.
+ */
+class AirBridgeService : Service() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val container: AppContainer by lazy {
+        (application as AirBridgeApplication).container
+    }
+
+    private val sessionLock = Any()
+    private var session: ControlSession? = null
+    private var connecting = false
+    private var startedForeground = false
+
+    private var server: TlsServer? = null
+    private var mdns: MdnsDiscovery? = null
+    private var callMonitor: CallMonitor? = null
+    private var batteryReceiver: BroadcastReceiver? = null
+    private var serviceJob: Job? = null
+    private var commandJob: Job? = null
+    private var keepaliveJob: Job? = null
+    private var clipboardJob: Job? = null
+
+    private val pendingResponses = ConcurrentHashMap<String, CompletableDeferred<PacketPayload>>()
+    private val pendingOffers = ConcurrentHashMap<String, FileOfferPayload>()
+    private val outgoingFiles = ConcurrentHashMap<String, Map<String, PreparedFile>>()
+    private val completedFiles = ConcurrentHashMap<String, MutableSet<String>>()
+    private val connectAttempts = ConcurrentHashMap<String, Long>()
+    private val seenEnvelopeIds = java.util.Collections.newSetFromMap(
+        ConcurrentHashMap<String, Boolean>()
+    )
+
+    private data class ControlSession(
+        val connection: TlsConnection,
+        val peer: TrustedPeer,
+        val initiatorId: UUID,
+        val endpoint: Pair<String, Int>?,
+        @Volatile var lastActivity: Long = System.currentTimeMillis()
+    )
+
+    private data class PreparedFile(
+        val fileId: String,
+        val name: String,
+        val size: Long,
+        val sha256: String,
+        val file: File
+    )
+
+    // MARK: Lifecycle
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!startedForeground) {
+            startedForeground = true
+            if (!startForegroundSafely()) {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            startWork()
+        }
+        return START_STICKY
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        container.state.setServiceRunning(false)
+        scope.cancel()
+        try {
+            server?.close()
+        } catch (_: Exception) {
+            // Already closed.
+        }
+        synchronized(sessionLock) {
+            session?.connection?.close()
+            session = null
+        }
+        mdns?.stop()
+        callMonitor?.stop()
+        batteryReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+        }
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+
+    // MARK: Foreground notification
+
+    private fun ensureNotificationChannel() {
+        val manager = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(dev.airbridge.app.R.string.service_channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = getString(dev.airbridge.app.R.string.service_channel_description)
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(): Notification {
+        val contentIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(dev.airbridge.app.R.drawable.ic_notification)
+            .setContentTitle(getString(dev.airbridge.app.R.string.service_notification_title))
+            .setContentText(getString(dev.airbridge.app.R.string.service_notification_text))
+            .setContentIntent(contentIntent)
+            .setOngoing(true)
+            .setSilent(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .build()
+    }
+
+    private fun startForegroundSafely(): Boolean {
+        val notification = buildNotification()
+        val types = if (Build.VERSION.SDK_INT >= 29) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        } else {
+            0
+        }
+        return try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, types)
+            true
+        } catch (error: Exception) {
+            Log.w(TAG, "connectedDevice|dataSync foreground type unavailable", error)
+            try {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    notification,
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    } else {
+                        0
+                    }
+                )
+                true
+            } catch (second: Exception) {
+                Log.w(TAG, "could not enter the foreground", second)
+                false
+            }
+        }
+    }
+
+    // MARK: Work
+
+    private fun startWork() {
+        container.state.setServiceRunning(true)
+        container.state.setSearching()
+
+        serviceJob = scope.launch { runServer() }
+
+        commandJob = scope.launch {
+            for (command in container.commands) {
+                try {
+                    handleCommand(command)
+                } catch (error: Exception) {
+                    container.state.setError(error.message ?: "Command failed")
+                }
+            }
+        }
+
+        keepaliveJob = scope.launch { keepaliveLoop() }
+        clipboardJob = scope.launch { clipboardLoop() }
+        registerBatteryReceiver()
+
+        callMonitor = CallMonitor(this) { callState, number ->
+            scope.launch {
+                val payload = runCatching { CallStatePayload(callState, number, null) }
+                    .getOrNull() ?: return@launch
+                sendPayload(payload)
+            }
+        }.also { it.start() }
+    }
+
+    private suspend fun runServer() {
+        try {
+            val localServer = TlsServer(
+                identity = container.identity,
+                verification = PeerVerification.Pairing(expectedFingerprint = null),
+                bindHost = "0.0.0.0",
+                port = 0
+            )
+            server = localServer
+            val discovery = MdnsDiscovery(
+                context = this,
+                selfDeviceId = container.identity.deviceId.toString(),
+                onServiceFound = { device ->
+                    container.state.upsertDiscovered(device)
+                    maybeConnect(device)
+                },
+                onServiceLost = { deviceId -> container.state.removeDiscovered(deviceId) }
+            )
+            mdns = discovery
+            discovery.register(
+                serviceName = container.deviceName,
+                port = localServer.port,
+                txt = mapOf(
+                    "v" to "1",
+                    "id" to container.identity.deviceId.toString(),
+                    "name" to container.deviceName,
+                    "os" to "android",
+                    "fp" to container.identity.fingerprintPrefix
+                )
+            )
+            discovery.discover()
+            acceptLoop(localServer)
+        } catch (error: Exception) {
+            Log.w(TAG, "service loop stopped", error)
+            container.state.setError(error.message ?: "The AirBridge service stopped")
+            container.state.setServiceRunning(false)
+        }
+    }
+
+    private suspend fun acceptLoop(localServer: TlsServer) {
+        while (currentCoroutineContext().isActive) {
+            val connection = try {
+                localServer.accept()
+            } catch (error: Exception) {
+                if (!currentCoroutineContext().isActive) break
+                delay(250)
+                continue
+            }
+            scope.launch { handleIncoming(connection) }
+        }
+    }
+
+    // MARK: Incoming connections
+
+    private suspend fun handleIncoming(connection: TlsConnection) {
+        try {
+            when (connection.receiveChannel(10_000)) {
+                ChannelDiscriminator.CONTROL -> handleIncomingControl(connection)
+                ChannelDiscriminator.BULK_FILE -> handleBulkFile(connection)
+            }
+        } catch (_: Exception) {
+            connection.close()
+        }
+    }
+
+    private suspend fun handleIncomingControl(connection: TlsConnection) {
+        val first = try {
+            connection.receiveEnvelope(15_000)
+        } catch (_: Exception) {
+            connection.close()
+            return
+        }
+        if (first.payload is PairRequestPayload) {
+            trySend(connection, PairRejectPayload(PairRejectReason.DECLINED))
+            connection.close()
+            return
+        }
+        val peer = container.trustStore.peerByCertificate(connection.peerCertificateFingerprint)
+            ?: run {
+                connection.close()
+                return
+            }
+        container.trustStore.updateLastSeen(peer.deviceId, System.currentTimeMillis())
+        container.refreshTrustedPeers()
+
+        val candidate = ControlSession(
+            connection = connection,
+            peer = peer,
+            initiatorId = runCatching { UUID.fromString(peer.deviceId) }.getOrNull()
+                ?: UUID.randomUUID(),
+            endpoint = endpointFor(peer.deviceId)
+        )
+        if (!install(candidate)) return
+        try {
+            dispatch(first, candidate)
+        } catch (_: Exception) {
+            connection.close()
+            clearSession(candidate)
+            return
+        }
+        runControlLoop(candidate)
+    }
+
+    private suspend fun handleBulkFile(connection: TlsConnection) {
+        try {
+            container.trustStore.peerByCertificate(connection.peerCertificateFingerprint)
+                ?: run {
+                    connection.close()
+                    return
+                }
+            val received = container.fileTransferService.receiveFile(connection)
+            connection.close()
+
+            val source = received.path.toFile()
+            val exported = FileExporter.export(this, source, source.name)
+            container.state.updateTransfer(received.transferId) { item ->
+                val done = item.filesDone + 1
+                item.copy(
+                    filesDone = done,
+                    state = if (done >= item.filesTotal) {
+                        TransferState.COMPLETED
+                    } else {
+                        TransferState.TRANSFERRING
+                    },
+                    detail = exported?.toString() ?: source.parent
+                )
+            }
+            sendPayload(
+                FileCompletePayload(
+                    transferId = received.transferId,
+                    fileId = received.fileId,
+                    ok = true,
+                    sha256 = received.sha256
+                )
+            )
+            val item = container.state.transfers.value
+                .firstOrNull { it.id == received.transferId }
+            if (item != null && item.filesDone >= item.filesTotal) {
+                pendingOffers.remove(received.transferId)
+                container.fileTransferService.unregisterOffer(received.transferId)
+            }
+        } catch (error: Exception) {
+            connection.close()
+            container.state.failActiveIncoming(error.message ?: "File transfer failed")
+        }
+    }
+
+    // MARK: Session management
+
+    private fun activeSession(): ControlSession? = synchronized(sessionLock) { session }
+
+    private fun install(candidate: ControlSession): Boolean {
+        synchronized(sessionLock) {
+            val existing = session
+            if (existing != null && existing !== candidate) {
+                if (candidate.initiatorId.toString() < existing.initiatorId.toString()) {
+                    existing.connection.close()
+                    session = candidate
+                } else {
+                    candidate.connection.close()
+                    return false
+                }
+            } else {
+                session = candidate
+            }
+        }
+        container.state.setConnected(candidate.peer.name, candidate.peer.deviceId)
+        return true
+    }
+
+    private fun clearSession(candidate: ControlSession) {
+        synchronized(sessionLock) {
+            if (session === candidate) {
+                session = null
+            }
+        }
+        if (activeSession() == null) container.state.setDisconnected()
+    }
+
+    private suspend fun runControlLoop(controlSession: ControlSession) {
+        try {
+            while (currentCoroutineContext().isActive) {
+                val envelope = controlSession.connection.receiveEnvelope(120_000)
+                controlSession.lastActivity = System.currentTimeMillis()
+                dispatch(envelope, controlSession)
+            }
+        } catch (_: Exception) {
+            // Peer closed the channel or went away.
+        } finally {
+            controlSession.connection.close()
+            clearSession(controlSession)
+        }
+    }
+
+    private fun maybeConnect(device: DiscoveredDevice, force: Boolean = false) {
+        scope.launch {
+            val now = System.currentTimeMillis()
+            if (!force && now - (connectAttempts[device.deviceId] ?: 0L) < 10_000) return@launch
+            if (container.trustStore.peer(device.deviceId) == null) return@launch
+            if (activeSession() != null) return@launch
+
+            var started = false
+            synchronized(sessionLock) {
+                if (session == null && !connecting) {
+                    connecting = true
+                    started = true
+                }
+            }
+            if (!started) return@launch
+            connectAttempts[device.deviceId] = now
+            try {
+                val connection = TlsClient.connect(
+                    host = device.host,
+                    port = device.port,
+                    identity = container.identity,
+                    verification = PeerVerification.Trusted(container.trustStore)
+                )
+                connection.sendChannel(ChannelDiscriminator.CONTROL)
+                val peer = container.trustStore.peer(device.deviceId)
+                    ?: run {
+                        connection.close()
+                        return@launch
+                    }
+                val candidate = ControlSession(
+                    connection = connection,
+                    peer = peer,
+                    initiatorId = container.identity.deviceId,
+                    endpoint = device.host to device.port
+                )
+                if (install(candidate)) {
+                    scope.launch { runControlLoop(candidate) }
+                    sendDeviceStatus()
+                    sendPayload(PingPayload(SecureRandomHex.token(4)), candidate)
+                }
+            } catch (_: Exception) {
+                // The Mac may be busy pairing; discovery retries.
+            } finally {
+                synchronized(sessionLock) { connecting = false }
+            }
+        }
+    }
+
+    private fun endpointFor(deviceId: String): Pair<String, Int>? =
+        container.state.discoveredDevices.value
+            .firstOrNull { it.deviceId == deviceId }
+            ?.let { it.host to it.port }
+
+    // MARK: Dispatch
+
+    private suspend fun dispatch(envelope: ControlEnvelope, controlSession: ControlSession) {
+        if (!seenEnvelopeIds.add(envelope.id)) return
+        if (seenEnvelopeIds.size > 512) seenEnvelopeIds.clear()
+
+        when (val payload = envelope.payload) {
+            is PingPayload -> sendPayload(PongPayload(payload.nonce), controlSession)
+            is PongPayload -> Unit
+            is DeviceStatusPayload -> container.state.setPeerStatus(
+                dev.airbridge.app.PeerStatus(
+                    battery = payload.battery,
+                    clipboardSync = payload.clipboardSync,
+                    notificationSync = payload.notificationSync
+                )
+            )
+
+            is ClipboardSetPayload -> receiveClipboard(payload)
+            is NotificationDismissPayload ->
+                AirBridgeNotificationListener.dismissByProtocolKey(payload.key)
+
+            is NotificationReplyPayload ->
+                AirBridgeNotificationListener.replyByProtocolKey(payload.key, payload.text)
+
+            is CallActionPayload -> callMonitor?.handleAction(payload.action)
+            is FileOfferPayload -> handleFileOffer(payload)
+            is FileAcceptPayload ->
+                pendingResponses.remove(payload.transferId)?.complete(payload)
+
+            is FileRejectPayload ->
+                pendingResponses.remove(payload.transferId)?.complete(payload)
+
+            is FileCompletePayload -> handleFileComplete(payload)
+            is PairRequestPayload ->
+                sendPayload(PairRejectPayload(PairRejectReason.BUSY), controlSession)
+
+            else -> Unit
+        }
+    }
+
+    private suspend fun sendPayload(
+        payload: PacketPayload,
+        target: ControlSession? = activeSession()
+    ) {
+        val controlSession = target ?: return
+        try {
+            controlSession.connection.send(ControlEnvelope.create(payload))
+        } catch (_: Exception) {
+            controlSession.connection.close()
+        }
+    }
+
+    private fun trySend(connection: TlsConnection, payload: PacketPayload) {
+        try {
+            connection.send(ControlEnvelope.create(payload))
+        } catch (_: Exception) {
+            // The peer already went away.
+        }
+    }
+
+    // MARK: Clipboard
+
+    private fun receiveClipboard(payload: ClipboardSetPayload) {
+        if (!payload.hasValidHash()) return
+        if (!container.preferences.clipboardSync.value) return
+        if (container.echoGuard.shouldSuppress(payload.text)) return
+
+        val manager = getSystemService(ClipboardManager::class.java)
+        val current = try {
+            manager.primaryClip?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(this)?.toString()
+        } catch (_: Exception) {
+            null
+        }
+        if (current == payload.text) {
+            container.echoGuard.record(payload.text)
+            return
+        }
+        container.echoGuard.record(payload.text)
+        try {
+            manager.setPrimaryClip(ClipData.newPlainText(CLIPBOARD_LABEL, payload.text))
+        } catch (_: Exception) {
+            // Clipboard access can be denied while in the background.
+        }
+    }
+
+    private fun readClipboardText(): String? = try {
+        val manager = getSystemService(ClipboardManager::class.java)
+        manager.primaryClip?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)?.coerceToText(this)?.toString()
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun clipboardLoop() {
+        var last = readClipboardText().orEmpty()
+        while (currentCoroutineContext().isActive) {
+            delay(1_500)
+            if (!container.preferences.clipboardSync.value) continue
+            if (activeSession() == null) continue
+            val text = readClipboardText() ?: continue
+            if (text.isEmpty() || text == last) continue
+            last = text
+            if (container.echoGuard.shouldSuppress(text)) continue
+            container.echoGuard.record(text)
+            sendPayload(ClipboardSetPayload(text))
+        }
+    }
+
+    // MARK: Device status
+
+    private fun registerBatteryReceiver() {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                scope.launch { sendDeviceStatus() }
+            }
+        }
+        batteryReceiver = receiver
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+        }
+        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+    }
+
+    private fun batteryStatus(): BatteryStatus {
+        val intent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val percent = if (level >= 0 && scale > 0) {
+            (level * 100 / scale).coerceIn(0, 100)
+        } else {
+            50
+        }
+        val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        return BatteryStatus(percent, charging)
+    }
+
+    private suspend fun sendDeviceStatus() {
+        if (activeSession() == null) return
+        val notificationSync = NotificationManagerCompat
+            .getEnabledListenerPackages(this).contains(packageName)
+        sendPayload(
+            DeviceStatusPayload(
+                battery = batteryStatus(),
+                clipboardSync = container.preferences.clipboardSync.value,
+                notificationSync = notificationSync
+            )
+        )
+    }
+
+    private suspend fun keepaliveLoop() {
+        while (currentCoroutineContext().isActive) {
+            delay(30_000)
+            val controlSession = activeSession() ?: continue
+            if (System.currentTimeMillis() - controlSession.lastActivity > 90_000) {
+                controlSession.connection.close()
+                continue
+            }
+            sendPayload(PingPayload(SecureRandomHex.token(4)), controlSession)
+            sendDeviceStatus()
+        }
+    }
+
+    // MARK: Files
+
+    private suspend fun handleFileOffer(offer: FileOfferPayload) {
+        pendingOffers[offer.transferId] = offer
+        container.fileTransferService.registerOffer(offer)
+        val title = if (offer.files.size == 1) {
+            offer.files.first().name
+        } else {
+            "${offer.files.size} files"
+        }
+        container.state.upsertTransfer(
+            TransferItem(
+                id = offer.transferId,
+                direction = TransferDirection.INCOMING,
+                title = title,
+                state = TransferState.OFFERED,
+                filesTotal = offer.files.size
+            )
+        )
+        if (container.preferences.autoAcceptTrustedFiles.value) {
+            acceptFileOffer(offer.transferId)
+        }
+    }
+
+    private suspend fun acceptFileOffer(transferId: String) {
+        val offer = pendingOffers[transferId] ?: return
+        val accepted = offer.files.map { file ->
+            AcceptedFile(
+                fileId = file.fileId,
+                transferToken = container.fileTransferService.tokenStore
+                    .issue(transferId, file.fileId).token
+            )
+        }
+        sendPayload(FileAcceptPayload(transferId, accepted))
+        container.state.updateTransfer(transferId) {
+            it.copy(state = TransferState.WAITING, filesTotal = accepted.size)
+        }
+    }
+
+    private suspend fun declineFileOffer(transferId: String) {
+        sendPayload(FileRejectPayload(transferId, FileRejectReason.DECLINED))
+        pendingOffers.remove(transferId)
+        container.fileTransferService.unregisterOffer(transferId)
+        container.state.updateTransfer(transferId) {
+            it.copy(state = TransferState.FAILED, detail = "Declined")
+        }
+    }
+
+    private fun handleFileComplete(payload: FileCompletePayload) {
+        if (!payload.ok) {
+            container.state.updateTransfer(payload.transferId) {
+                it.copy(
+                    state = TransferState.FAILED,
+                    detail = payload.error ?: "The Mac could not save the file"
+                )
+            }
+            return
+        }
+        markFileComplete(payload.transferId, payload.fileId)
+    }
+
+    /**
+     * Tracks completed file IDs instead of a counter, because the bulk ack and
+     * `file_complete` arrive on different connections and may race.
+     */
+    private fun markFileComplete(transferId: String, fileId: String) {
+        val completed = completedFiles.getOrPut(transferId) { ConcurrentHashMap.newKeySet() }
+        completed.add(fileId)
+        val done = completed.size
+        container.state.updateTransfer(transferId) { item ->
+            val finished = done >= item.filesTotal
+            item.copy(
+                filesDone = done.coerceAtMost(item.filesTotal),
+                state = if (finished) TransferState.COMPLETED else TransferState.TRANSFERRING
+            )
+        }
+        if (done >= (container.state.transfers.value.firstOrNull { it.id == transferId }?.filesTotal ?: 1)) {
+            outgoingFiles.remove(transferId)
+        }
+    }
+
+    private suspend fun sendFiles(uris: List<Uri>) {
+        val controlSession = activeSession()
+        if (controlSession == null) {
+            container.state.setError("Connect to your Mac first")
+            return
+        }
+        val prepared = uris.mapNotNull { prepareOutgoing(it) }
+        if (prepared.isEmpty()) {
+            container.state.setError("No readable files were selected")
+            return
+        }
+
+        val files = prepared.map {
+            OfferedFile(fileId = it.fileId, name = it.name, size = it.size, sha256 = it.sha256)
+        }
+        val transferId = UUID.randomUUID().toString()
+        val title = if (files.size == 1) files.first().name else "${files.size} files"
+        container.state.upsertTransfer(
+            TransferItem(
+                id = transferId,
+                direction = TransferDirection.OUTGOING,
+                title = title,
+                state = TransferState.WAITING,
+                filesTotal = files.size
+            )
+        )
+        outgoingFiles[transferId] = prepared.associateBy { it.fileId }
+        val response = CompletableDeferred<PacketPayload>()
+        pendingResponses[transferId] = response
+        sendPayload(FileOfferPayload(transferId, files), controlSession)
+
+        val reply = withTimeoutOrNull(30_000) { response.await() }
+        pendingResponses.remove(transferId)
+        if (reply == null) {
+            container.state.updateTransfer(transferId) {
+                it.copy(state = TransferState.FAILED, detail = "The Mac did not answer")
+            }
+            return
+        }
+        when (reply) {
+            is FileAcceptPayload -> {
+                for (accepted in reply.files) {
+                    val file = outgoingFiles[transferId]?.get(accepted.fileId) ?: continue
+                    try {
+                        sendOneBulkFile(controlSession, transferId, accepted, file)
+                    } catch (error: Exception) {
+                        container.state.updateTransfer(transferId) {
+                            it.copy(
+                                state = TransferState.FAILED,
+                                detail = error.message ?: "Transfer failed"
+                            )
+                        }
+                        break
+                    }
+                }
+            }
+
+            is FileRejectPayload ->
+                container.state.updateTransfer(transferId) {
+                    it.copy(
+                        state = TransferState.FAILED,
+                        detail = "The Mac declined (${reply.reason.wire})"
+                    )
+                }
+
+            else -> Unit
+        }
+    }
+
+    private suspend fun sendOneBulkFile(
+        controlSession: ControlSession,
+        transferId: String,
+        accepted: AcceptedFile,
+        prepared: PreparedFile
+    ) {
+        val endpoint = controlSession.endpoint ?: endpointFor(controlSession.peer.deviceId)
+        if (endpoint == null) {
+            container.state.updateTransfer(transferId) {
+                it.copy(state = TransferState.FAILED, detail = "The Mac is not on this network")
+            }
+            return
+        }
+        val connection = TlsClient.connect(
+            host = endpoint.first,
+            port = endpoint.second,
+            identity = container.identity,
+            verification = PeerVerification.Trusted(container.trustStore)
+        )
+        try {
+            connection.sendChannel(ChannelDiscriminator.BULK_FILE)
+            container.fileTransferService.sendFile(
+                source = prepared.file.toPath(),
+                transferId = transferId,
+                fileId = accepted.fileId,
+                transferToken = accepted.transferToken,
+                sha256 = prepared.sha256,
+                connection = connection
+            )
+            markFileComplete(transferId, accepted.fileId)
+        } finally {
+            connection.close()
+        }
+    }
+
+    private fun prepareOutgoing(uri: Uri): PreparedFile? {
+        val name = displayName(uri) ?: "shared_file"
+        val directory = File(cacheDir, "outgoing").apply { mkdirs() }
+        val target = FilenameSanitizer
+            .availablePath(FilenameSanitizer.sanitize(name), directory.toPath())
+            .toFile()
+        try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            } ?: return null
+        } catch (_: Exception) {
+            target.delete()
+            return null
+        }
+        return PreparedFile(
+            fileId = UUID.randomUUID().toString(),
+            name = target.name,
+            size = target.length(),
+            sha256 = FileTransferService.hashFile(target.toPath()),
+            file = target
+        )
+    }
+
+    private fun displayName(uri: Uri): String? {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) {
+            return uri.lastPathSegment
+        }
+        return contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }
+
+    // MARK: Commands
+
+    private suspend fun handleCommand(command: ServiceCommand) {
+        when (command) {
+            is ServiceCommand.Send -> {
+                val payload = command.payload
+                if (payload is ClipboardSetPayload) container.echoGuard.record(payload.text)
+                sendPayload(payload)
+            }
+
+            is ServiceCommand.SendFiles -> scope.launch {
+                runCatching { sendFiles(command.uris) }
+                    .onFailure { container.state.setError(it.message ?: "File send failed") }
+            }
+            is ServiceCommand.AcceptFileOffer -> acceptFileOffer(command.transferId)
+            is ServiceCommand.DeclineFileOffer -> declineFileOffer(command.transferId)
+            is ServiceCommand.Connect -> {
+                val device = container.state.discoveredDevices.value
+                    .firstOrNull { it.deviceId == command.deviceId }
+                if (device == null) {
+                    container.state.setError("That Mac is not on this network")
+                } else {
+                    maybeConnect(device, force = true)
+                }
+            }
+
+            is ServiceCommand.Disconnect -> disconnect(command.deviceId)
+        }
+    }
+
+    private fun disconnect(deviceId: String) {
+        synchronized(sessionLock) {
+            val current = session
+            if (current != null && current.peer.deviceId == deviceId) {
+                current.connection.close()
+                session = null
+            }
+        }
+        if (activeSession() == null) container.state.setDisconnected()
+    }
+
+    companion object {
+        private const val TAG = "AirBridgeService"
+        const val CHANNEL_ID = "airbridge_connection"
+        const val NOTIFICATION_ID = 41
+        private const val CLIPBOARD_LABEL = "AirBridge"
+
+        fun start(context: Context) {
+            val intent = Intent(context, AirBridgeService::class.java)
+            ContextCompat.startForegroundService(context, intent)
+        }
+    }
+}

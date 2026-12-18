@@ -1,0 +1,186 @@
+package dev.airbridge.app.relay
+
+import android.app.Notification
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.os.Bundle
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import dev.airbridge.app.AirBridgeApplication
+import dev.airbridge.app.AppContainer
+import dev.airbridge.app.ServiceCommand
+import dev.airbridge.app.util.truncateUtf8
+import dev.airbridge.core.ClipboardSetPayload
+import dev.airbridge.core.NotificationPostPayload
+import dev.airbridge.core.OtpExtractor
+
+/**
+ * Mirrors Android notifications to the Mac (PROTOCOL §8.3), caches quick-reply actions,
+ * applies remote replies/dismissals and auto-copies OTPs.
+ */
+class AirBridgeNotificationListener : NotificationListenerService() {
+
+    private data class CachedNotification(
+        val statusBarKey: String,
+        val action: Notification.Action,
+        val remoteInput: android.app.RemoteInput,
+        val cachedAt: Long
+    )
+
+    private val lock = Any()
+    private val cache = LinkedHashMap<String, CachedNotification>()
+
+    private val container: AppContainer
+        get() = (application as AirBridgeApplication).container
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+    }
+
+    override fun onListenerConnected() {
+        instance = this
+    }
+
+    override fun onListenerDisconnected() {
+        if (instance === this) instance = null
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (sbn.packageName == packageName) return
+
+        val key = protocolKey(sbn)
+        val extras = sbn.notification.extras
+        val title = truncateUtf8(
+            extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
+            512
+        )
+        val text = truncateUtf8(
+            (
+                extras.getCharSequence(Notification.EXTRA_BIG_TEXT)
+                    ?: extras.getCharSequence(Notification.EXTRA_TEXT)
+                )?.toString().orEmpty(),
+            4096
+        )
+
+        val replyAction = sbn.notification.actions
+            ?.firstOrNull { !it.remoteInputs.isNullOrEmpty() }
+        val remoteInput = replyAction?.remoteInputs?.firstOrNull()
+
+        if (replyAction != null && remoteInput != null) {
+            synchronized(lock) {
+                cache[key] = CachedNotification(
+                    statusBarKey = sbn.key,
+                    action = replyAction,
+                    remoteInput = remoteInput,
+                    cachedAt = System.currentTimeMillis()
+                )
+                while (cache.size > MAX_CACHE) {
+                    val oldest = cache.keys.firstOrNull() ?: break
+                    cache.remove(oldest)
+                }
+            }
+        }
+
+        val payload = runCatching {
+            NotificationPostPayload(
+                key = key,
+                app = truncateUtf8(appLabel(sbn.packageName), 128),
+                title = title,
+                text = text,
+                postedAt = sbn.postTime.coerceAtLeast(0),
+                replyable = replyAction != null
+            )
+        }.getOrNull() ?: return
+        submit(ServiceCommand.Send(payload))
+
+        if (container.preferences.autoCopyOtp.value) {
+            val otp = OtpExtractor.extract("$title $text") ?: return
+            copyOtp(otp)
+        }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        if (sbn.packageName == packageName) return
+        val key = protocolKey(sbn)
+        synchronized(lock) { cache.remove(key) }
+        submit(ServiceCommand.Send(dev.airbridge.core.NotificationDismissPayload(key)))
+    }
+
+    // MARK: Remote actions
+
+    private fun dismiss(key: String) {
+        val cached = synchronized(lock) { cache.remove(key) }
+        try {
+            cancelNotification(cached?.statusBarKey ?: key)
+        } catch (_: Exception) {
+            // The notification is already gone.
+        }
+    }
+
+    private fun reply(key: String, text: String) {
+        val cached = synchronized(lock) { cache[key] } ?: return
+        val intent = Intent()
+        val results = Bundle().apply {
+            putCharSequence(cached.remoteInput.resultKey, text)
+        }
+        android.app.RemoteInput.addResultsToIntent(
+            arrayOf(cached.remoteInput),
+            intent,
+            results
+        )
+        try {
+            cached.action.actionIntent.send(this, 0, intent)
+        } catch (_: android.app.PendingIntent.CanceledException) {
+            // The app or its reply action went away.
+        }
+    }
+
+    // MARK: Helpers
+
+    private fun submit(command: ServiceCommand) {
+        container.submit(command)
+    }
+
+    private fun copyOtp(otp: String) {
+        try {
+            val manager = getSystemService(ClipboardManager::class.java)
+            container.echoGuard.record(otp)
+            manager.setPrimaryClip(ClipData.newPlainText("OTP", otp))
+            submit(ServiceCommand.Send(ClipboardSetPayload(otp)))
+        } catch (_: Exception) {
+            // Clipboard access denied.
+        }
+    }
+
+    private fun appLabel(packageName: String): String = try {
+        val info = packageManager.getApplicationInfo(packageName, 0)
+        packageManager.getApplicationLabel(info).toString()
+    } catch (_: Exception) {
+        packageName
+    }
+
+    private fun protocolKey(sbn: StatusBarNotification): String =
+        "${sbn.packageName}|${sbn.tag.orEmpty()}|${sbn.id}".take(256)
+
+    companion object {
+        private const val MAX_CACHE = 200
+
+        @Volatile
+        private var instance: AirBridgeNotificationListener? = null
+
+        fun dismissByProtocolKey(key: String) {
+            instance?.dismiss(key)
+        }
+
+        fun replyByProtocolKey(key: String, text: String) {
+            instance?.reply(key, text)
+        }
+    }
+}
