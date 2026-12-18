@@ -1,0 +1,64 @@
+{
+  "protocolVersion": 1,
+  "description": "Golden vectors for airbridge://pair URIs. Error labels are descriptive identifiers for tests, not wire values.",
+  "vectors": [
+    {
+      "name": "valid_ipv4",
+      "uri": "airbridge://pair?v=1&id=0f8fad5b-d9cb-469f-a165-70867728950e&name=MacBook%20Pro&host=192.168.1.10&port=47821&fp=9f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d650&token=0123456789abcdef0123456789abcdef",
+      "valid": true,
+      "expected": {
+        "v": 1,
+        "id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+        "name": "MacBook Pro",
+        "host": "192.168.1.10",
+        "port": 47821,
+        "fp": "9f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d650",
+        "token": "0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "name": "valid_url_encoded_spaces",
+      "uri": "airbridge://pair?v=1&id=0f8fad5b-d9cb-469f-a165-70867728950e&name=Living%20Room%20Mac&host=10.0.0.42&port=52100&fp=9f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d650&token=0123456789abcdef0123456789abcdef",
+      "valid": true,
+      "expected": {
+        "v": 1,
+        "id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+        "name": "Living Room Mac",
+        "host": "10.0.0.42",
+        "port": 52100,
+        "fp": "9f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d650",
+        "token": "0123456789abcdef0123456789abcdef"
+      }
+    },
+    {
+      "name": "missing_token",
+      "uri": "airbridge://pair?v=1&id=0f8fad5b-d9cb-469f-a165-70867728950e&name=MacBook%20Pro&host=192.168.1.10&port=47821&fp=9f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d650",
+      "valid": false,
+      "error": "missing_parameter"
+    },
+    {
+      "name": "bad_scheme",
+      "uri": "https://pair?v=1&id=0f8fad5b-d9cb-469f-a165-70867728950e&name=MacBook%20Pro&host=192.168.1.10&port=47821&fp=9f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d650&token=0123456789abcdef0123456789abcdef",
+      "valid": false,
+      "error": "bad_scheme"
+    },
+    {
+      "name": "invalid_port",
+      "uri": "airbridge://pair?v=1&id=0f8fad5b-d9cb-469f-a165-70867728950e&name=MacBook%20Pro&host=192.168.1.10&port=70000&fp=9f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d650&token=0123456789abcdef0123456789abcdef",
+      "valid": false,
+      "error": "invalid_port"
+    },
+    {
+      "name": "bad_fingerprint_length",
+      "uri": "airbridge://pair?v=1&id=0f8fad5b-d9cb-469f-a165-70867728950e&name=MacBook%20Pro&host=192.168.1.10&port=47821&fp=9f2c4a71b8e3d650&token=0123456789abcdef0123456789abcdef",
+      "valid": false,
+      "error": "invalid_fingerprint"
+    },
+    {
+      "name": "unsupported_version",
+      "uri": "airbridge://pair?v=2&id=0f8fad5b-d9cb-469f-a165-70867728950e&name=MacBook%20Pro&host=192.168.1.10&port=47821&fp=9f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d650&token=0123456789abcdef0123456789abcdef",
+      "valid": false,
+      "error": "unsupported_version"
+    }
+  ]
+}

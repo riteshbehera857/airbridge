@@ -1,0 +1,87 @@
+{
+  "protocolVersion": 1,
+  "description": "Golden OTP extraction cases for smart clipboard. A case is positive when expected is a digit string, negative when expected is null. The reference rules are in PROTOCOL.md section 8.2.",
+  "normalization": "Space and hyphen separators between digits are removed; expected values contain digits only.",
+  "cases": [
+    {
+      "name": "verification_code_sentence",
+      "text": "Your verification code is 482910",
+      "expected": "482910"
+    },
+    {
+      "name": "google_prefixed_code",
+      "text": "G-123456 is your Google verification code.",
+      "expected": "123456"
+    },
+    {
+      "name": "github_hyphenated_code",
+      "text": "Use 123-456 to sign in to GitHub",
+      "expected": "123456"
+    },
+    {
+      "name": "bank_otp_label",
+      "text": "OTP: 8912 for your bank login",
+      "expected": "8912"
+    },
+    {
+      "name": "instagram_code_suffix",
+      "text": "482910 is your Instagram code",
+      "expected": "482910"
+    },
+    {
+      "name": "one_time_passcode",
+      "text": "Your one-time passcode: 552013",
+      "expected": "552013"
+    },
+    {
+      "name": "otp_share_warning",
+      "text": "Do not share your OTP 7766 with anyone",
+      "expected": "7766"
+    },
+    {
+      "name": "login_code_space_separated",
+      "text": "Login code 314 159 expires in 5 minutes",
+      "expected": "314159"
+    },
+    {
+      "name": "phone_number_is_not_otp",
+      "text": "Call me at 555-0199",
+      "expected": null
+    },
+    {
+      "name": "price_is_not_otp",
+      "text": "Total is $1299.00",
+      "expected": null
+    },
+    {
+      "name": "date_and_time_are_not_otp",
+      "text": "Meeting in 2026 at 14:30",
+      "expected": null
+    },
+    {
+      "name": "order_number_is_not_otp",
+      "text": "Order #987654 shipped today",
+      "expected": null
+    },
+    {
+      "name": "plain_greeting_is_not_otp",
+      "text": "Hello world",
+      "expected": null
+    },
+    {
+      "name": "balance_is_not_otp",
+      "text": "Your balance is 45000 INR",
+      "expected": null
+    },
+    {
+      "name": "street_address_is_not_otp",
+      "text": "See you at 4050 Main St",
+      "expected": null
+    },
+    {
+      "name": "flight_number_is_not_otp",
+      "text": "Flight AA1299 boards at gate 18",
+      "expected": null
+    }
+  ]
+}

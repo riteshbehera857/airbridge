@@ -1,0 +1,55 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+macos/.build/
+macos/.swiftpm/
+.swiftpm/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcuserstate
+
+# Android / Gradle
+android/.gradle/
+android/**/build/
+android/local.properties
+android/.kotlin/
+.gradle/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.keystore
+*.jks
+
+# Kotlin / Java
+*.class
+*.log
+hs_err_pid*
+
+# IDE and editor files
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+*~
+
+# Environment, secrets and signing material
+.env
+.env.*
+!.env.example
+*.p12
+*.mobileprovision
+secrets.properties
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+tmp/

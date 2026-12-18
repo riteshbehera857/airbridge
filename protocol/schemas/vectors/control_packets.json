@@ -1,0 +1,269 @@
+{
+  "protocolVersion": 1,
+  "description": "Golden control envelopes, one per packet type. `envelope` is the structured value; `canonical` is its RFC 8785 JCS serialization (all values are ASCII and integer-only in v1).",
+  "vectors": [
+    {
+      "name": "ping",
+      "type": "ping",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000001",
+        "ts": 1797465600001,
+        "type": "ping",
+        "payload": {
+          "nonce": "7f3a9c"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000001\",\"payload\":{\"nonce\":\"7f3a9c\"},\"ts\":1797465600001,\"type\":\"ping\",\"v\":1}"
+    },
+    {
+      "name": "pong",
+      "type": "pong",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000002",
+        "ts": 1797465600002,
+        "type": "pong",
+        "payload": {
+          "nonce": "7f3a9c"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000002\",\"payload\":{\"nonce\":\"7f3a9c\"},\"ts\":1797465600002,\"type\":\"pong\",\"v\":1}"
+    },
+    {
+      "name": "pair_request",
+      "type": "pair_request",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000003",
+        "ts": 1797465600003,
+        "type": "pair_request",
+        "payload": {
+          "deviceId": "3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b",
+          "name": "Ritesh's Pixel 9",
+          "os": "android",
+          "fp": "1a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d5e6f7081",
+          "token": "0123456789abcdef0123456789abcdef"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000003\",\"payload\":{\"deviceId\":\"3f2a1b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b\",\"fp\":\"1a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d5e6f7081\",\"name\":\"Ritesh's Pixel 9\",\"os\":\"android\",\"token\":\"0123456789abcdef0123456789abcdef\"},\"ts\":1797465600003,\"type\":\"pair_request\",\"v\":1}"
+    },
+    {
+      "name": "pair_accept",
+      "type": "pair_accept",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000004",
+        "ts": 1797465600004,
+        "type": "pair_accept",
+        "payload": {
+          "deviceId": "0f8fad5b-d9cb-469f-a165-70867728950e",
+          "name": "Ritesh's MacBook Pro",
+          "os": "macos",
+          "fp": "9f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d650"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000004\",\"payload\":{\"deviceId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"fp\":\"9f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d6509f2c4a71b8e3d650\",\"name\":\"Ritesh's MacBook Pro\",\"os\":\"macos\"},\"ts\":1797465600004,\"type\":\"pair_accept\",\"v\":1}"
+    },
+    {
+      "name": "pair_reject",
+      "type": "pair_reject",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000005",
+        "ts": 1797465600005,
+        "type": "pair_reject",
+        "payload": {
+          "reason": "bad_token"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000005\",\"payload\":{\"reason\":\"bad_token\"},\"ts\":1797465600005,\"type\":\"pair_reject\",\"v\":1}"
+    },
+    {
+      "name": "device_status",
+      "type": "device_status",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000006",
+        "ts": 1797465600006,
+        "type": "device_status",
+        "payload": {
+          "battery": {
+            "level": 82,
+            "charging": false
+          },
+          "clipboardSync": true,
+          "notificationSync": true
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000006\",\"payload\":{\"battery\":{\"charging\":false,\"level\":82},\"clipboardSync\":true,\"notificationSync\":true},\"ts\":1797465600006,\"type\":\"device_status\",\"v\":1}"
+    },
+    {
+      "name": "clipboard_set",
+      "type": "clipboard_set",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000007",
+        "ts": 1797465600007,
+        "type": "clipboard_set",
+        "payload": {
+          "text": "Your verification code is 482910",
+          "sha256": "b4697adcd6be2cf65e472eb4a9ecdd3c2a145bd25838c3a0193084bd370106b4"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000007\",\"payload\":{\"sha256\":\"b4697adcd6be2cf65e472eb4a9ecdd3c2a145bd25838c3a0193084bd370106b4\",\"text\":\"Your verification code is 482910\"},\"ts\":1797465600007,\"type\":\"clipboard_set\",\"v\":1}"
+    },
+    {
+      "name": "notification_post",
+      "type": "notification_post",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000008",
+        "ts": 1797465600008,
+        "type": "notification_post",
+        "payload": {
+          "key": "com.google.android.gm|tag-42|42",
+          "app": "Gmail",
+          "title": "Sam Rivera",
+          "text": "Are we still on for lunch?",
+          "postedAt": 1797465600123,
+          "replyable": true
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000008\",\"payload\":{\"app\":\"Gmail\",\"key\":\"com.google.android.gm|tag-42|42\",\"postedAt\":1797465600123,\"replyable\":true,\"text\":\"Are we still on for lunch?\",\"title\":\"Sam Rivera\"},\"ts\":1797465600008,\"type\":\"notification_post\",\"v\":1}"
+    },
+    {
+      "name": "notification_dismiss",
+      "type": "notification_dismiss",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000009",
+        "ts": 1797465600009,
+        "type": "notification_dismiss",
+        "payload": {
+          "key": "com.google.android.gm|tag-42|42"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000009\",\"payload\":{\"key\":\"com.google.android.gm|tag-42|42\"},\"ts\":1797465600009,\"type\":\"notification_dismiss\",\"v\":1}"
+    },
+    {
+      "name": "notification_reply",
+      "type": "notification_reply",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000010",
+        "ts": 1797465600010,
+        "type": "notification_reply",
+        "payload": {
+          "key": "com.google.android.gm|tag-42|42",
+          "text": "Yes, 12:30 works"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000010\",\"payload\":{\"key\":\"com.google.android.gm|tag-42|42\",\"text\":\"Yes, 12:30 works\"},\"ts\":1797465600010,\"type\":\"notification_reply\",\"v\":1}"
+    },
+    {
+      "name": "call_state",
+      "type": "call_state",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000011",
+        "ts": 1797465600011,
+        "type": "call_state",
+        "payload": {
+          "state": "ringing",
+          "number": "+15550199",
+          "contact": "Sam Rivera"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000011\",\"payload\":{\"contact\":\"Sam Rivera\",\"number\":\"+15550199\",\"state\":\"ringing\"},\"ts\":1797465600011,\"type\":\"call_state\",\"v\":1}"
+    },
+    {
+      "name": "call_action",
+      "type": "call_action",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000012",
+        "ts": 1797465600012,
+        "type": "call_action",
+        "payload": {
+          "action": "silence"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000012\",\"payload\":{\"action\":\"silence\"},\"ts\":1797465600012,\"type\":\"call_action\",\"v\":1}"
+    },
+    {
+      "name": "file_offer",
+      "type": "file_offer",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000013",
+        "ts": 1797465600013,
+        "type": "file_offer",
+        "payload": {
+          "transferId": "6f9d2a4e-8b1c-4e7a-9d3f-2c5b8a1e4f60",
+          "files": [
+            {
+              "fileId": "b2e4c6a8-1d3f-4b5a-8c7e-9f0a1b2c3d4e",
+              "name": "IMG_20261218_142233.jpg",
+              "size": 2457600,
+              "sha256": "58fcf806ef186ad5be047b0519b0561964141e1c3b385e7ef8aa5c52d0d19dac"
+            }
+          ]
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000013\",\"payload\":{\"files\":[{\"fileId\":\"b2e4c6a8-1d3f-4b5a-8c7e-9f0a1b2c3d4e\",\"name\":\"IMG_20261218_142233.jpg\",\"sha256\":\"58fcf806ef186ad5be047b0519b0561964141e1c3b385e7ef8aa5c52d0d19dac\",\"size\":2457600}],\"transferId\":\"6f9d2a4e-8b1c-4e7a-9d3f-2c5b8a1e4f60\"},\"ts\":1797465600013,\"type\":\"file_offer\",\"v\":1}"
+    },
+    {
+      "name": "file_accept",
+      "type": "file_accept",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000014",
+        "ts": 1797465600014,
+        "type": "file_accept",
+        "payload": {
+          "transferId": "6f9d2a4e-8b1c-4e7a-9d3f-2c5b8a1e4f60",
+          "files": [
+            {
+              "fileId": "b2e4c6a8-1d3f-4b5a-8c7e-9f0a1b2c3d4e",
+              "transferToken": "0123456789abcdef0123456789abcdef"
+            }
+          ]
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000014\",\"payload\":{\"files\":[{\"fileId\":\"b2e4c6a8-1d3f-4b5a-8c7e-9f0a1b2c3d4e\",\"transferToken\":\"0123456789abcdef0123456789abcdef\"}],\"transferId\":\"6f9d2a4e-8b1c-4e7a-9d3f-2c5b8a1e4f60\"},\"ts\":1797465600014,\"type\":\"file_accept\",\"v\":1}"
+    },
+    {
+      "name": "file_reject",
+      "type": "file_reject",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000015",
+        "ts": 1797465600015,
+        "type": "file_reject",
+        "payload": {
+          "transferId": "6f9d2a4e-8b1c-4e7a-9d3f-2c5b8a1e4f60",
+          "reason": "declined"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000015\",\"payload\":{\"reason\":\"declined\",\"transferId\":\"6f9d2a4e-8b1c-4e7a-9d3f-2c5b8a1e4f60\"},\"ts\":1797465600015,\"type\":\"file_reject\",\"v\":1}"
+    },
+    {
+      "name": "file_complete",
+      "type": "file_complete",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000016",
+        "ts": 1797465600016,
+        "type": "file_complete",
+        "payload": {
+          "transferId": "6f9d2a4e-8b1c-4e7a-9d3f-2c5b8a1e4f60",
+          "fileId": "b2e4c6a8-1d3f-4b5a-8c7e-9f0a1b2c3d4e",
+          "ok": true,
+          "sha256": "58fcf806ef186ad5be047b0519b0561964141e1c3b385e7ef8aa5c52d0d19dac"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000016\",\"payload\":{\"fileId\":\"b2e4c6a8-1d3f-4b5a-8c7e-9f0a1b2c3d4e\",\"ok\":true,\"sha256\":\"58fcf806ef186ad5be047b0519b0561964141e1c3b385e7ef8aa5c52d0d19dac\",\"transferId\":\"6f9d2a4e-8b1c-4e7a-9d3f-2c5b8a1e4f60\"},\"ts\":1797465600016,\"type\":\"file_complete\",\"v\":1}"
+    }
+  ]
+}

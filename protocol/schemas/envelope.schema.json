@@ -1,0 +1,444 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://airbridge.dev/protocol/v1/envelope.schema.json",
+  "title": "AirBridge Control Envelope v1",
+  "description": "Schema for the AirBridge Wire Protocol v1 control envelope and all 16 payload types. See PROTOCOL.md.",
+  "type": "object",
+  "required": ["v", "id", "ts", "type", "payload"],
+  "additionalProperties": false,
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "id": {
+      "$ref": "#/$defs/uuid"
+    },
+    "ts": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "Sender epoch milliseconds (UTC). Informational only."
+    },
+    "type": {
+      "enum": [
+        "ping",
+        "pong",
+        "pair_request",
+        "pair_accept",
+        "pair_reject",
+        "device_status",
+        "clipboard_set",
+        "notification_post",
+        "notification_dismiss",
+        "notification_reply",
+        "call_state",
+        "call_action",
+        "file_offer",
+        "file_accept",
+        "file_reject",
+        "file_complete"
+      ]
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "allOf": [
+    {
+      "oneOf": [
+        {
+          "properties": {
+            "type": { "const": "ping" },
+            "payload": { "$ref": "#/$defs/ping" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "pong" },
+            "payload": { "$ref": "#/$defs/pong" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "pair_request" },
+            "payload": { "$ref": "#/$defs/pair_request" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "pair_accept" },
+            "payload": { "$ref": "#/$defs/pair_accept" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "pair_reject" },
+            "payload": { "$ref": "#/$defs/pair_reject" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "device_status" },
+            "payload": { "$ref": "#/$defs/device_status" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "clipboard_set" },
+            "payload": { "$ref": "#/$defs/clipboard_set" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "notification_post" },
+            "payload": { "$ref": "#/$defs/notification_post" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "notification_dismiss" },
+            "payload": { "$ref": "#/$defs/notification_dismiss" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "notification_reply" },
+            "payload": { "$ref": "#/$defs/notification_reply" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "call_state" },
+            "payload": { "$ref": "#/$defs/call_state" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "call_action" },
+            "payload": { "$ref": "#/$defs/call_action" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "file_offer" },
+            "payload": { "$ref": "#/$defs/file_offer" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "file_accept" },
+            "payload": { "$ref": "#/$defs/file_accept" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "file_reject" },
+            "payload": { "$ref": "#/$defs/file_reject" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "file_complete" },
+            "payload": { "$ref": "#/$defs/file_complete" }
+          }
+        }
+      ]
+    }
+  ],
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "description": "Canonical lowercase RFC 4122 UUID."
+    },
+    "hex32": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "32 lowercase hex characters (128 bits)."
+    },
+    "hex64": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "64 lowercase hex characters (SHA-256)."
+    },
+    "os": {
+      "enum": ["macos", "android"]
+    },
+    "displayName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "UTF-8 display name, 1-64 bytes."
+    },
+    "nonce": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "notificationKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "ping": {
+      "type": "object",
+      "required": ["nonce"],
+      "additionalProperties": false,
+      "properties": {
+        "nonce": { "$ref": "#/$defs/nonce" }
+      }
+    },
+    "pong": {
+      "type": "object",
+      "required": ["nonce"],
+      "additionalProperties": false,
+      "properties": {
+        "nonce": { "$ref": "#/$defs/nonce" }
+      }
+    },
+    "pair_request": {
+      "type": "object",
+      "required": ["deviceId", "name", "os", "fp", "token"],
+      "additionalProperties": false,
+      "properties": {
+        "deviceId": { "$ref": "#/$defs/uuid" },
+        "name": { "$ref": "#/$defs/displayName" },
+        "os": { "$ref": "#/$defs/os" },
+        "fp": { "$ref": "#/$defs/hex64" },
+        "token": { "$ref": "#/$defs/hex32" }
+      }
+    },
+    "pair_accept": {
+      "type": "object",
+      "required": ["deviceId", "name", "os", "fp"],
+      "additionalProperties": false,
+      "properties": {
+        "deviceId": { "$ref": "#/$defs/uuid" },
+        "name": { "$ref": "#/$defs/displayName" },
+        "os": { "$ref": "#/$defs/os" },
+        "fp": { "$ref": "#/$defs/hex64" }
+      }
+    },
+    "pair_reject": {
+      "type": "object",
+      "required": ["reason"],
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "enum": ["declined", "bad_token", "busy", "timeout"]
+        }
+      }
+    },
+    "device_status": {
+      "type": "object",
+      "required": ["battery", "clipboardSync", "notificationSync"],
+      "additionalProperties": false,
+      "properties": {
+        "battery": {
+          "type": "object",
+          "required": ["level", "charging"],
+          "additionalProperties": false,
+          "properties": {
+            "level": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "charging": { "type": "boolean" }
+          }
+        },
+        "clipboardSync": { "type": "boolean" },
+        "notificationSync": { "type": "boolean" }
+      }
+    },
+    "clipboard_set": {
+      "type": "object",
+      "required": ["text", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "maxLength": 1048576,
+          "description": "UTF-8 clipboard text, bounded by the 1 MiB control frame."
+        },
+        "sha256": { "$ref": "#/$defs/hex64" }
+      }
+    },
+    "notification_post": {
+      "type": "object",
+      "required": ["key", "app", "title", "text", "postedAt", "replyable"],
+      "additionalProperties": false,
+      "properties": {
+        "key": { "$ref": "#/$defs/notificationKey" },
+        "app": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "postedAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "replyable": { "type": "boolean" }
+      }
+    },
+    "notification_dismiss": {
+      "type": "object",
+      "required": ["key"],
+      "additionalProperties": false,
+      "properties": {
+        "key": { "$ref": "#/$defs/notificationKey" }
+      }
+    },
+    "notification_reply": {
+      "type": "object",
+      "required": ["key", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "key": { "$ref": "#/$defs/notificationKey" },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      }
+    },
+    "call_state": {
+      "type": "object",
+      "required": ["state"],
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "enum": ["ringing", "active", "ended"]
+        },
+        "number": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "contact": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "call_action": {
+      "type": "object",
+      "required": ["action"],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": ["silence", "reject"]
+        }
+      }
+    },
+    "file_offer": {
+      "type": "object",
+      "required": ["transferId", "files"],
+      "additionalProperties": false,
+      "properties": {
+        "transferId": { "$ref": "#/$defs/uuid" },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "required": ["fileId", "name", "size", "sha256"],
+            "additionalProperties": false,
+            "properties": {
+              "fileId": { "$ref": "#/$defs/uuid" },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 255,
+                "description": "Display name only; receivers sanitize it."
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "sha256": { "$ref": "#/$defs/hex64" }
+            }
+          }
+        }
+      }
+    },
+    "file_accept": {
+      "type": "object",
+      "required": ["transferId", "files"],
+      "additionalProperties": false,
+      "properties": {
+        "transferId": { "$ref": "#/$defs/uuid" },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "required": ["fileId", "transferToken"],
+            "additionalProperties": false,
+            "properties": {
+              "fileId": { "$ref": "#/$defs/uuid" },
+              "transferToken": { "$ref": "#/$defs/hex32" }
+            }
+          }
+        }
+      }
+    },
+    "file_reject": {
+      "type": "object",
+      "required": ["transferId", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "transferId": { "$ref": "#/$defs/uuid" },
+        "reason": {
+          "enum": ["declined", "busy", "too_large", "error"]
+        }
+      }
+    },
+    "file_complete": {
+      "type": "object",
+      "required": ["transferId", "fileId", "ok"],
+      "additionalProperties": false,
+      "properties": {
+        "transferId": { "$ref": "#/$defs/uuid" },
+        "fileId": { "$ref": "#/$defs/uuid" },
+        "ok": { "type": "boolean" },
+        "sha256": { "$ref": "#/$defs/hex64" },
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "ok": { "const": true } },
+            "required": ["ok"]
+          },
+          "then": { "required": ["sha256"] }
+        },
+        {
+          "if": {
+            "properties": { "ok": { "const": false } },
+            "required": ["ok"]
+          },
+          "then": { "required": ["error"] }
+        }
+      ]
+    }
+  }
+}
