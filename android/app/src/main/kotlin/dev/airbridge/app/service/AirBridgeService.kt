@@ -445,6 +445,39 @@ class AirBridgeService : Service() {
         if (activeSession() == null) container.state.setDisconnected()
     }
 
+    /**
+     * Opens a trusted control session to [endpoint] for the peer identified by [deviceId].
+     * Returns true when a control session was installed; false when the peer is unknown
+     * or another session already owns the connection.
+     */
+    private suspend fun openControlSession(deviceId: String, endpoint: Pair<String, Int>): Boolean {
+        val connection = TlsClient.connect(
+            host = endpoint.first,
+            port = endpoint.second,
+            identity = container.identity,
+            verification = PeerVerification.Trusted(container.trustStore)
+        )
+        connection.sendChannel(ChannelDiscriminator.CONTROL)
+        val peer = container.trustStore.peer(deviceId)
+            ?: run {
+                connection.close()
+                return false
+            }
+        val candidate = ControlSession(
+            connection = connection,
+            peer = peer,
+            initiatorId = container.identity.deviceId,
+            endpoint = endpoint
+        )
+        if (install(candidate)) {
+            scope.launch { runControlLoop(candidate) }
+            sendDeviceStatus()
+            sendPayload(PingPayload(SecureRandomHex.token(4)), candidate)
+            return true
+        }
+        return false
+    }
+
     private suspend fun runControlLoop(controlSession: ControlSession) {
         try {
             while (currentCoroutineContext().isActive) {
@@ -477,29 +510,7 @@ class AirBridgeService : Service() {
             if (!started) return@launch
             connectAttempts[device.deviceId] = now
             try {
-                val connection = TlsClient.connect(
-                    host = device.host,
-                    port = device.port,
-                    identity = container.identity,
-                    verification = PeerVerification.Trusted(container.trustStore)
-                )
-                connection.sendChannel(ChannelDiscriminator.CONTROL)
-                val peer = container.trustStore.peer(device.deviceId)
-                    ?: run {
-                        connection.close()
-                        return@launch
-                    }
-                val candidate = ControlSession(
-                    connection = connection,
-                    peer = peer,
-                    initiatorId = container.identity.deviceId,
-                    endpoint = device.host to device.port
-                )
-                if (install(candidate)) {
-                    scope.launch { runControlLoop(candidate) }
-                    sendDeviceStatus()
-                    sendPayload(PingPayload(SecureRandomHex.token(4)), candidate)
-                }
+                openControlSession(device.deviceId, device.host to device.port)
             } catch (_: Exception) {
                 // The Mac may be busy pairing; discovery retries.
             } finally {
@@ -920,12 +931,19 @@ class AirBridgeService : Service() {
             is ServiceCommand.AcceptFileOffer -> acceptFileOffer(command.transferId)
             is ServiceCommand.DeclineFileOffer -> declineFileOffer(command.transferId)
             is ServiceCommand.Connect -> {
+                if (activeSession() != null) return
                 val device = container.state.discoveredDevices.value
                     .firstOrNull { it.deviceId == command.deviceId }
-                if (device == null) {
+                if (device == null && container.trustStore.peer(command.deviceId) == null) {
                     container.state.setError("That Mac is not on this network")
-                } else {
-                    maybeConnect(device, force = true)
+                    return
+                }
+                scope.launch {
+                    try {
+                        openControlSession(command.deviceId, command.host to command.port)
+                    } catch (_: Exception) {
+                        // The Mac may be busy pairing.
+                    }
                 }
             }
 

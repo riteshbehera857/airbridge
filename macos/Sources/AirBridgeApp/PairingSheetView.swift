@@ -54,13 +54,13 @@ struct PairingSheetView: View {
                     Image(decorative: qrImage, scale: 1)
                         .resizable()
                         .interpolation(.none)
-                        .frame(width: 212, height: 212)
-                        .padding(10)
+                        .frame(width: 240, height: 240)
+                        .padding(16)
                 } else {
                     ProgressView()
                 }
             }
-            .frame(width: 232, height: 232)
+            .frame(width: 272, height: 272)
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.08))
@@ -169,7 +169,7 @@ private enum QRCode {
     static func image(for text: String) -> CGImage? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(text.utf8)
-        filter.correctionLevel = "M"
+        filter.correctionLevel = "L"
         guard let output = filter.outputImage else { return nil }
         let context = CIContext()
         return context.createCGImage(output, from: output.extent)

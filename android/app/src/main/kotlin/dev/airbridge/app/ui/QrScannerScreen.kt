@@ -10,8 +10,11 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +48,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -55,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
+import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.NotFoundException
 import com.google.zxing.PlanarYUVLuminanceSource
@@ -62,9 +67,14 @@ import com.google.zxing.common.HybridBinarizer
 import dev.airbridge.app.AppContainer
 import dev.airbridge.app.PairingState
 import dev.airbridge.core.PairingUri
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicReference
+
+/** How long a freshly delivered QR value stays "already seen" before it may be re-delivered. */
+private const val QR_VALUE_TTL_MILLIS = 3_000L
 
 @Composable
 fun QrScannerScreen(
@@ -78,6 +88,7 @@ fun QrScannerScreen(
     var manualText by rememberSaveable { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var pairing by remember { mutableStateOf(false) }
+    var pairingJob: Job? = null
 
     var cameraGranted by remember {
         mutableStateOf(
@@ -96,13 +107,17 @@ fun QrScannerScreen(
                 onPaired()
             }
 
-            is PairingState.Failed -> {
-                pairing = false
-                errorMessage = state.message
-            }
+            is PairingState.Idle -> pairing = false
 
             else -> Unit
         }
+    }
+
+    fun cancelPairing() {
+        pairingJob?.cancel()
+        pairingJob = null
+        pairing = false
+        container.state.setPairing(PairingState.Idle)
     }
 
     fun pair(value: String) {
@@ -115,13 +130,24 @@ fun QrScannerScreen(
         }
         errorMessage = null
         pairing = true
-        scope.launch {
+        pairingJob = scope.launch {
             try {
                 container.pairWith(uri)
-            } catch (_: Exception) {
-                // The container records the failure in PairingState.
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                // Surface the failure directly; the container also records PairingState.Failed.
+                errorMessage = error.message ?: "Pairing failed"
+            } finally {
+                pairing = false
+                pairingJob = null
             }
         }
+    }
+
+    val pairingStatus = when (val state = pairingState) {
+        is PairingState.InProgress -> "Connecting to Mac…"
+        is PairingState.WaitingForApproval -> "Confirm pairing on your Mac…"
+        else -> null
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -199,19 +225,26 @@ fun QrScannerScreen(
                 ) {
                     Text("Camera")
                 }
-                Button(
-                    onClick = { pair(manualText) },
-                    modifier = Modifier.weight(1f),
-                    enabled = manualText.isNotBlank() && !pairing
-                ) {
-                    if (pairing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(Modifier.width(8.dp))
+                if (pairing) {
+                    Button(onClick = { cancelPairing() }) {
+                        Text("Cancel")
                     }
-                    Text("Pair")
+                } else {
+                    Button(
+                        onClick = { pair(manualText) },
+                        modifier = Modifier.weight(1f),
+                        enabled = manualText.isNotBlank()
+                    ) {
+                        Text("Pair")
+                    }
+                }
+            }
+            if (pairing) {
+                pairingStatus?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
                 }
             }
         }
@@ -232,6 +265,17 @@ private fun CameraQrPreview(
     val lastValue = remember { AtomicReference<String?>(null) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val currentOnQr by rememberUpdatedState(onQr)
+    val multiFormatReader = remember { MultiFormatReader() }
+    val resolutionSelector = remember {
+        ResolutionSelector.Builder()
+            .setResolutionStrategy(
+                ResolutionStrategy(
+                    android.util.Size(1280, 720),
+                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                )
+            )
+            .build()
+    }
 
     DisposableEffect(lifecycleOwner) {
         val future = ProcessCameraProvider.getInstance(context)
@@ -246,15 +290,23 @@ private fun CameraQrPreview(
             }
             val analysis = ImageAnalysis.Builder()
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .setResolutionSelector(resolutionSelector)
                 .build()
             analysis.setAnalyzer(executor) { proxy ->
                 val value = try {
-                    decodeQr(proxy)
+                    decodeQr(proxy, multiFormatReader)
                 } finally {
                     proxy.close()
                 }
-                if (value != null && lastValue.getAndSet(value) != value) {
-                    mainHandler.post { currentOnQr(value) }
+                if (value != null) {
+                    if (lastValue.getAndSet(value) != value) {
+                        mainHandler.post { currentOnQr(value) }
+                        // Expire the value so the same code can be re-scanned.
+                        mainHandler.postDelayed({ lastValue.set(null) }, QR_VALUE_TTL_MILLIS)
+                    }
+                } else {
+                    // Reset so a previously seen code can be re-detected.
+                    lastValue.set(null)
                 }
             }
             try {
@@ -277,10 +329,26 @@ private fun CameraQrPreview(
         }
     }
 
-    AndroidView(factory = { previewView }, modifier = modifier)
+    Box(modifier = modifier) {
+        AndroidView(factory = { previewView }, modifier = Modifier.fillMaxSize())
+        ScanFrameOverlay(modifier = Modifier.fillMaxSize())
+    }
 }
 
-private fun decodeQr(proxy: ImageProxy): String? {
+/** Subtle centered scan-frame reticle drawn over the camera preview. */
+@Composable
+private fun ScanFrameOverlay(modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val inset = minOf(size.width, size.height) * 0.1f
+        drawRect(
+            color = Color.White.copy(alpha = 0.4f),
+            topLeft = Offset(inset, inset),
+            size = size.copy(width = size.width - inset * 2, height = size.height - inset * 2)
+        )
+    }
+}
+
+private fun decodeQr(proxy: ImageProxy, reader: MultiFormatReader): String? {
     val image = proxy.image ?: return null
     val width = proxy.width
     val height = proxy.height
@@ -294,7 +362,7 @@ private fun decodeQr(proxy: ImageProxy): String? {
     val luminance = ByteArray(width * height)
 
     if (pixelStride == 1 && rowStride == width) {
-        buffer.get(luminance, 0, minOf(luminance.size, buffer.remaining()))
+        buffer.get(luminance, 0, minOf(luminance.size, buffer.remaining().toInt()))
     } else {
         val row = ByteArray(rowStride)
         var offset = 0
@@ -318,30 +386,64 @@ private fun decodeQr(proxy: ImageProxy): String? {
         height,
         proxy.imageInfo.rotationDegrees
     )
-    return try {
-        val source = PlanarYUVLuminanceSource(
-            rotated,
-            rotatedWidth,
-            rotatedHeight,
-            0,
-            0,
-            rotatedWidth,
-            rotatedHeight,
-            false
-        )
-        val bitmap = BinaryBitmap(HybridBinarizer(source))
-        MultiFormatReader().decode(
-            bitmap,
-            mapOf(
-                DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-                DecodeHintType.TRY_HARDER to true
-            )
-        ).text
-    } catch (_: NotFoundException) {
-        null
-    } catch (_: Exception) {
-        null
+    val source = PlanarYUVLuminanceSource(
+        rotated,
+        rotatedWidth,
+        rotatedHeight,
+        0,
+        0,
+        rotatedWidth,
+        rotatedHeight,
+        false
+    )
+    val hints = mapOf(
+        DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+        DecodeHintType.TRY_HARDER to true
+    )
+    tryDecode(source, reader, hints)?.let { return it }
+    val cropped = centerCropPlanarSource(rotated, rotatedWidth, rotatedHeight)
+    if (cropped != null) {
+        tryDecode(cropped, reader, hints)?.let { return it }
     }
+    return null
+}
+
+/**
+ * Decodes with both binarizers (Hybrid then GlobalHistogram) on a single source.
+ * A single [MultiFormatReader] is reused across all attempts.
+ */
+private fun tryDecode(
+    source: PlanarYUVLuminanceSource,
+    reader: MultiFormatReader,
+    hints: Map<DecodeHintType, Any>
+): String? {
+    for (binarizer in listOf(HybridBinarizer(source), GlobalHistogramBinarizer(source))) {
+        try {
+            return reader.decode(BinaryBitmap(binarizer), hints).text
+        } catch (_: NotFoundException) {
+            // Try the next binarizer.
+        } catch (_: Exception) {
+            // Try the next binarizer.
+        }
+    }
+    return null
+}
+
+/** Center-cropped copy of the luminance, used as a fallback for backlit screens. */
+private fun centerCropPlanarSource(
+    data: ByteArray,
+    width: Int,
+    height: Int
+): PlanarYUVLuminanceSource? {
+    val size = minOf(width, height) / 2
+    if (size <= 0) return null
+    val x0 = (width - size) / 2
+    val y0 = (height - size) / 2
+    val cropped = ByteArray(size * size)
+    for (y in 0 until size) {
+        System.arraycopy(data, (y0 + y) * width + x0, cropped, y * size, size)
+    }
+    return PlanarYUVLuminanceSource(cropped, size, size, 0, 0, size, size, false)
 }
 
 private fun rotateLuminance(

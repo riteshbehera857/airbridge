@@ -24,6 +24,7 @@ sealed interface ConnectionState {
 sealed interface PairingState {
     data object Idle : PairingState
     data object InProgress : PairingState
+    data class WaitingForApproval(val hostName: String) : PairingState
     data class Succeeded(val peerName: String) : PairingState
     data class Failed(val message: String) : PairingState
 }

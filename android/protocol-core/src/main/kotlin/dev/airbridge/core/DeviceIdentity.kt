@@ -9,7 +9,6 @@ import org.bouncycastle.asn1.x509.KeyUsage
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
-import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -24,7 +23,6 @@ import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.SecureRandom
-import java.security.Security
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.time.Instant
@@ -93,13 +91,11 @@ class DeviceIdentity private constructor(
 
     companion object {
         const val KEY_ALIAS = "airbridge-identity"
-        private const val PROVIDER = "BC"
         private const val PKCS12 = "PKCS12"
 
         /** Generates a fresh P-256 key pair and a self-signed X.509 v3 certificate. */
         fun generate(deviceId: UUID = UUID.randomUUID(), validityYears: Int = 10): DeviceIdentity {
-            ensureBouncyCastle()
-            val generator = KeyPairGenerator.getInstance("EC", PROVIDER)
+            val generator = KeyPairGenerator.getInstance("EC")
             generator.initialize(ECGenParameterSpec("secp256r1"), SecureRandom())
             val keyPair = generator.generateKeyPair()
 
@@ -133,10 +129,8 @@ class DeviceIdentity private constructor(
             )
 
             val signer = JcaContentSignerBuilder("SHA256withECDSA")
-                .setProvider(PROVIDER)
                 .build(keyPair.private)
             val certificate = JcaX509CertificateConverter()
-                .setProvider(PROVIDER)
                 .getCertificate(builder.build(signer))
             certificate.verify(keyPair.public)
 
@@ -145,7 +139,6 @@ class DeviceIdentity private constructor(
 
         /** Loads an identity from PKCS#12 bytes. */
         fun fromPkcs12(bytes: ByteArray, password: CharArray): DeviceIdentity {
-            ensureBouncyCastle()
             val store = KeyStore.getInstance(PKCS12)
             try {
                 store.load(ByteArrayInputStream(bytes), password)
@@ -201,12 +194,6 @@ class DeviceIdentity private constructor(
 
 class DeviceIdentityException(message: String, cause: Throwable? = null) :
     Exception(message, cause)
-
-internal fun ensureBouncyCastle() {
-    if (Security.getProvider("BC") == null) {
-        Security.addProvider(BouncyCastleProvider())
-    }
-}
 
 internal fun setOwnerOnlyPermissions(path: Path) {
     try {

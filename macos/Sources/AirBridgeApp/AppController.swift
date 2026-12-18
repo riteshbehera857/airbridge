@@ -656,6 +656,8 @@ final class AppController: ObservableObject {
             os: request.os,
             fingerprint: request.fp
         )
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        NSSound.beep()
         isPairingSheetPresented = true
     }
 

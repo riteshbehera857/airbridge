@@ -3,6 +3,7 @@ package dev.airbridge.app
 import android.content.Context
 import android.os.Build
 import android.util.Base64
+import android.util.Log
 import dev.airbridge.app.util.truncateUtf8
 import dev.airbridge.core.ChannelDiscriminator
 import dev.airbridge.core.ClipboardEchoGuard
@@ -18,6 +19,7 @@ import dev.airbridge.core.PairingUri
 import dev.airbridge.core.PeerVerification
 import dev.airbridge.core.TlsClient
 import dev.airbridge.core.TrustedPeer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
@@ -84,6 +86,7 @@ class AppContainer(context: Context) {
     suspend fun pairWith(uri: PairingUri): TrustedPeer = withContext(Dispatchers.IO) {
         state.setPairing(PairingState.InProgress)
         try {
+            Log.d(TAG, "pairing: connecting to ${uri.host}:${uri.port}")
             val connection = TlsClient.connect(
                 host = uri.host,
                 port = uri.port,
@@ -103,7 +106,10 @@ class AppContainer(context: Context) {
                         )
                     )
                 )
+                Log.d(TAG, "pairing: sent pair_request")
+                state.setPairing(PairingState.WaitingForApproval(uri.name))
                 val response = it.receiveEnvelope(PAIRING_TIMEOUT_MILLIS)
+                Log.d(TAG, "pairing: received pair response")
                 when (val payload = response.payload) {
                     is PairAcceptPayload -> {
                         if (payload.deviceId != uri.id) {
@@ -123,6 +129,7 @@ class AppContainer(context: Context) {
                         )
                         trustStore.save(peer)
                         refreshTrustedPeers()
+                        submit(ServiceCommand.Connect(peer.deviceId, uri.host, uri.port))
                         state.setPairing(PairingState.Succeeded(peer.name))
                         peer
                     }
@@ -145,7 +152,9 @@ class AppContainer(context: Context) {
                     else -> throw PairingFailedException("Unexpected pairing response")
                 }
             }
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            Log.e(TAG, "pairing failed: ${error.message ?: error.javaClass.simpleName}")
             state.setPairing(PairingState.Failed(error.message ?: "Pairing failed"))
             throw error
         }
@@ -186,6 +195,7 @@ class AppContainer(context: Context) {
     }
 
     private companion object {
+        private const val TAG = "AppContainer"
         const val IDENTITY_FILE = "identity.p12"
         const val IDENTITY_PREFS = "airbridge_identity"
         const val KEY_IDENTITY_PASSWORD = "password"

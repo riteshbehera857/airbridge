@@ -129,7 +129,7 @@ fun HomeScreen(
                 DeviceRow(
                     device = device,
                     trusted = trustedPeers.any { it.deviceId == device.deviceId },
-                    onConnect = { container.submit(ServiceCommand.Connect(device.deviceId)) },
+                    onConnect = { container.submit(ServiceCommand.Connect(device.deviceId, device.host, device.port)) },
                     onScan = onScan
                 )
             }

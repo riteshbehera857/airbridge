@@ -3,8 +3,10 @@ package dev.airbridge.core
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import java.security.Security
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import java.nio.file.Files
@@ -465,6 +467,25 @@ class DeviceIdentityTest {
             assertArrayEquals(identity.publicKey.encoded, loaded.publicKey.encoded)
         } finally {
             deleteRecursively(directory)
+        }
+    }
+
+    @Test
+    fun `generate does not rely on a registered BC provider and survives a PKCS#12 round trip`() {
+        val original = Security.getProvider("BC")
+        if (original != null) Security.removeProvider("BC")
+        try {
+            val identity = DeviceIdentity.generate()
+            assertNotNull(identity)
+
+            val password = "roundtrip-password".toCharArray()
+            val bytes = identity.toPkcs12(password)
+            val loaded = DeviceIdentity.fromPkcs12(bytes, password)
+            assertEquals(identity.deviceId, loaded.deviceId)
+            assertArrayEquals(identity.certificate.encoded, loaded.certificate.encoded)
+            assertEquals(identity.fingerprint, loaded.fingerprint)
+        } finally {
+            if (original != null) Security.addProvider(original)
         }
     }
 
