@@ -114,7 +114,10 @@ cd relay-cloudflare && npm install && npm run typecheck && npm test && npx wrang
 - macOS launch: `cd macos && swift run AirBridgeApp`
 - Android install: `adb install android/app/build/outputs/apk/debug/app-debug.apk`
 - Optional background Android clipboard access via ADB or Shizuku:
-  `adb shell appops set dev.airbridge.app READ_CLIPBOARD_IN_BACKGROUND allow`
+  `adb shell appops set dev.airbridge.app READ_CLIPBOARD allow`
+  On Android 10+, background clipboard reads without focus are restricted by the OS. If you
+  skip this step, use the AirBridge Clipboard Quick Settings tile to send the Android
+  clipboard to your Mac; Mac → Android paste and Android OTP auto-copy work automatically.
 
 ## Protocol
 

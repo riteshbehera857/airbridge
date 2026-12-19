@@ -329,9 +329,11 @@ private fun BackgroundClipboardCard(context: Context) {
                 style = MaterialTheme.typography.titleSmall
             )
             Text(
-                "Android 10+ blocks clipboard reads in the background. Run one of these " +
-                    "commands once through ADB or Shizuku to allow AirBridge to read the " +
-                    "clipboard while it runs in the background.",
+                "Android 10+ restricts clipboard reads in the background while another app " +
+                    "has focus. Run one of these commands once through ADB or Shizuku to grant " +
+                    "AirBridge clipboard access, or use the AirBridge Clipboard Quick Settings " +
+                    "tile to send the Android clipboard to your Mac. Mac → Android paste and " +
+                    "Android OTP auto-copy work automatically.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -482,7 +484,7 @@ private val BLUETOOTH_PERMISSIONS = arrayOf(
 )
 
 private const val ADB_COMMAND =
-    "adb shell appops set dev.airbridge.app READ_CLIPBOARD_IN_BACKGROUND allow"
+    "adb shell appops set dev.airbridge.app READ_CLIPBOARD allow"
 
 private const val SHIZUKU_COMMAND =
-    "appops set dev.airbridge.app READ_CLIPBOARD_IN_BACKGROUND allow"
+    "appops set dev.airbridge.app READ_CLIPBOARD allow"
