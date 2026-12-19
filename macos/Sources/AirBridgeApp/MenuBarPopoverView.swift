@@ -23,6 +23,7 @@ struct MenuBarPopoverView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    quickActionsRow
                     dropZone
                     transfersSection
                     notificationsSection
@@ -161,6 +162,59 @@ struct MenuBarPopoverView: View {
         case .searching: return .orange
         case .stopped: return .secondary
         }
+    }
+
+    // MARK: Quick actions
+
+    private var quickActionsRow: some View {
+        HStack(spacing: 8) {
+            Button {
+                controller.toggleRingPhone()
+            } label: {
+                Label(
+                    controller.isRingingPeer ? "Stop Ringing" : "Ring Phone",
+                    systemImage: controller.isRingingPeer
+                        ? "bell.slash.fill"
+                        : "bell.and.waves.left.and.right"
+                )
+                .font(.callout.weight(.medium))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .foregroundStyle(controller.isRingingPeer ? Color.orange : Color.primary)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(
+                            controller.isRingingPeer
+                                ? Color.orange.opacity(0.14)
+                                : Color.primary.opacity(0.04)
+                        )
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(!controller.status.isConnected)
+            .help(
+                controller.isRingingPeer
+                    ? "Stop ringing your phone"
+                    : "Ring your phone to locate it"
+            )
+
+            Button {
+                controller.openClipboardUrlOnPhone()
+            } label: {
+                Label("Open Link", systemImage: "safari")
+                    .font(.callout.weight(.medium))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.primary.opacity(0.04))
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(!controller.status.isConnected)
+            .help("Open the copied http:// or https:// link on your phone")
+        }
+        .opacity(controller.status.isConnected ? 1 : 0.55)
     }
 
     // MARK: Drop zone

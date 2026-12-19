@@ -41,7 +41,8 @@ struct GoldenVectorTests {
     func controlPacketVectors() throws {
         let file = try TestSupport.loadJSON(ControlVectorFile.self, named: "control_packets.json")
         #expect(file.protocolVersion == 1)
-        #expect(file.vectors.count == 16)
+        #expect(file.vectors.count == 18)
+        #expect(PacketType.allCases.count == file.vectors.count)
 
         for vector in file.vectors {
             #expect(vector.envelope.type.rawValue == vector.type, "\(vector.name): type")
@@ -65,6 +66,75 @@ struct GoldenVectorTests {
         for testCase in file.cases {
             let extracted = OtpExtractor.extract(from: testCase.text)
             #expect(extracted == testCase.expected, "\(testCase.name): \(testCase.text)")
+        }
+    }
+
+    @Test("OpenUrlPayload validation")
+    func openUrlPayloadValidation() throws {
+        let withTitle = OpenUrlPayload(url: "https://airbridge.dev/docs", title: "Docs")
+        let withTitleData = try CanonicalJSON.encode(withTitle)
+        #expect(try JSONDecoder().decode(OpenUrlPayload.self, from: withTitleData) == withTitle)
+
+        let httpWithoutTitle = OpenUrlPayload(url: "http://example.com/path?a=1")
+        let withoutTitleString = try CanonicalJSON.string(httpWithoutTitle)
+        #expect(withoutTitleString == "{\"url\":\"http://example.com/path?a=1\"}")
+        #expect(
+            try JSONDecoder().decode(OpenUrlPayload.self, from: Data(withoutTitleString.utf8))
+                == httpWithoutTitle
+        )
+
+        #expect(OpenUrlPayload.isValidHttpUrl("HTTP://EXAMPLE.COM"))
+        #expect(OpenUrlPayload.isValidHttpUrl("https://airbridge.dev/" + String(repeating: "a", count: 2026)))
+
+        let invalidURLs = [
+            "",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "tel:123",
+            "intent://example.com",
+            "airbridge://pair",
+            "https://",
+            "https:///path",
+            "https://example.com/with space",
+            " https://example.com",
+            "https://example.com/\nline",
+            "https://example.com/\tpath",
+            "https://example.com/" + String(repeating: "a", count: 2029),
+        ]
+        for raw in invalidURLs {
+            #expect(!OpenUrlPayload.isValidHttpUrl(raw), "expected invalid URL: \(raw)")
+            let json = try JSONEncoder().encode(["url": raw])
+            #expect(throws: (any Error).self) {
+                try JSONDecoder().decode(OpenUrlPayload.self, from: json)
+            }
+        }
+
+        let extraField = Data("{\"url\":\"https://airbridge.dev\",\"extra\":1}".utf8)
+        #expect(throws: ProtocolError.self) {
+            try JSONDecoder().decode(OpenUrlPayload.self, from: extraField)
+        }
+        let emptyTitle = Data("{\"url\":\"https://airbridge.dev\",\"title\":\"\"}".utf8)
+        #expect(throws: ProtocolError.self) {
+            try JSONDecoder().decode(OpenUrlPayload.self, from: emptyTitle)
+        }
+    }
+
+    @Test("RingDevicePayload round-trip")
+    func ringDevicePayloadRoundTrip() throws {
+        for action in [RingAction.start, .stop] {
+            let payload = RingDevicePayload(action: action)
+            let data = try CanonicalJSON.encode(payload)
+            let decoded = try JSONDecoder().decode(RingDevicePayload.self, from: data)
+            #expect(decoded == payload)
+        }
+        #expect(throws: (any Error).self) {
+            try JSONDecoder().decode(RingDevicePayload.self, from: Data("{\"action\":\"vibrate\"}".utf8))
+        }
+        #expect(throws: ProtocolError.self) {
+            try JSONDecoder().decode(
+                RingDevicePayload.self,
+                from: Data("{\"action\":\"start\",\"extra\":true}".utf8)
+            )
         }
     }
 }

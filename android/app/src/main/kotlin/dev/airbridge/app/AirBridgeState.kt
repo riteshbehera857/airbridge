@@ -104,6 +104,9 @@ class AirBridgeState {
     private val _serviceRunning = MutableStateFlow(false)
     val serviceRunning: StateFlow<Boolean> = _serviceRunning.asStateFlow()
 
+    private val _ringing = MutableStateFlow(false)
+    val ringing: StateFlow<Boolean> = _ringing.asStateFlow()
+
     fun setConnected(
         peerName: String,
         peerDeviceId: String,
@@ -187,5 +190,9 @@ class AirBridgeState {
 
     fun setError(message: String?) {
         _lastError.value = message
+    }
+
+    fun setRinging(active: Boolean) {
+        _ringing.value = active
     }
 }

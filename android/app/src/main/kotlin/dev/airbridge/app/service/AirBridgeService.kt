@@ -1,5 +1,6 @@
 package dev.airbridge.app.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,6 +13,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.LinkProperties
@@ -39,6 +41,7 @@ import dev.airbridge.app.TransferState
 import dev.airbridge.app.TransportMode
 import dev.airbridge.app.relay.AirBridgeNotificationListener
 import dev.airbridge.app.relay.CallMonitor
+import dev.airbridge.app.relay.PhoneRinger
 import dev.airbridge.app.transport.BleCentralTransport
 import dev.airbridge.app.transport.ContinuityTransport
 import dev.airbridge.app.transport.RelayClientTransport
@@ -65,6 +68,7 @@ import dev.airbridge.core.LanEndpointHint
 import dev.airbridge.core.NotificationDismissPayload
 import dev.airbridge.core.NotificationReplyPayload
 import dev.airbridge.core.OfferedFile
+import dev.airbridge.core.OpenUrlPayload
 import dev.airbridge.core.PacketPayload
 import dev.airbridge.core.PairRejectPayload
 import dev.airbridge.core.PairRejectReason
@@ -74,6 +78,8 @@ import dev.airbridge.core.PingPayload
 import dev.airbridge.core.PongPayload
 import dev.airbridge.core.RelayFileChunk
 import dev.airbridge.core.RelayFileReceiver
+import dev.airbridge.core.RingAction
+import dev.airbridge.core.RingDevicePayload
 import dev.airbridge.core.SecureRandomHex
 import dev.airbridge.core.TlsClient
 import dev.airbridge.core.TlsConnection
@@ -97,6 +103,7 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Persistent foreground relay (PROTOCOL §3): mDNS discovery, the pinned mutual-TLS
@@ -120,6 +127,8 @@ class AirBridgeService : Service() {
     private val mdnsLock = Any()
     private var mdns: MdnsDiscovery? = null
     private var callMonitor: CallMonitor? = null
+    private lateinit var phoneRinger: PhoneRinger
+    private val linkNotificationId = AtomicInteger(LINK_NOTIFICATION_ID_BASE)
     private var batteryReceiver: BroadcastReceiver? = null
     private var connectivityManager: ConnectivityManager? = null
     private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
@@ -185,6 +194,7 @@ class AirBridgeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        phoneRinger = PhoneRinger(this)
         ensureNotificationChannel()
     }
 
@@ -196,6 +206,9 @@ class AirBridgeService : Service() {
                 return START_NOT_STICKY
             }
             startWork()
+        }
+        if (intent?.action == ACTION_STOP_RING) {
+            stopRinging(notifyPeer = true)
         }
         return START_STICKY
     }
@@ -226,6 +239,8 @@ class AirBridgeService : Service() {
             mdns = null
         }
         callMonitor?.stop()
+        phoneRinger.stop()
+        container.state.setRinging(false)
         batteryReceiver?.let { receiver ->
             runCatching { unregisterReceiver(receiver) }
         }
@@ -1194,6 +1209,8 @@ class AirBridgeService : Service() {
                 AirBridgeNotificationListener.replyByProtocolKey(payload.key, payload.text)
 
             is CallActionPayload -> callMonitor?.handleAction(payload.action)
+            is OpenUrlPayload -> handleOpenUrl(payload)
+            is RingDevicePayload -> handleRingDevice(payload)
             is FileOfferPayload -> handleFileOffer(payload)
             is FileAcceptPayload ->
                 pendingResponses.remove(payload.transferId)?.complete(payload)
@@ -1922,6 +1939,79 @@ class AirBridgeService : Service() {
             }
 
             ServiceCommand.CheckLanNow -> checkLanNow()
+            ServiceCommand.StopRinging -> stopRinging(notifyPeer = true)
+        }
+    }
+
+    private fun handleOpenUrl(payload: OpenUrlPayload) {
+        if (!OpenUrlPayload.isValidHttpUrl(payload.url)) return
+        val uri = runCatching { Uri.parse(payload.url) }.getOrNull() ?: return
+        val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(viewIntent) }
+        postLinkNotification(payload, viewIntent)
+    }
+
+    private fun postLinkNotification(payload: OpenUrlPayload, viewIntent: Intent) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        val channel = NotificationChannel(
+            LINKS_CHANNEL_ID,
+            "Links from Mac",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Links sent from your paired Mac"
+        }
+        manager.createNotificationChannel(channel)
+
+        val notificationId = linkNotificationId.getAndIncrement()
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            notificationId,
+            viewIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notification = NotificationCompat.Builder(this, LINKS_CHANNEL_ID)
+            .setSmallIcon(dev.airbridge.app.R.drawable.ic_notification)
+            .setContentTitle("Link from Mac")
+            .setContentText(payload.title ?: payload.url)
+            .setContentIntent(pendingIntent)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
+            .setAutoCancel(true)
+            .build()
+        try {
+            manager.notify(notificationId, notification)
+        } catch (error: SecurityException) {
+            Log.w(TAG, "could not post link notification", error)
+        }
+    }
+
+    private fun handleRingDevice(payload: RingDevicePayload) {
+        when (payload.action) {
+            RingAction.START -> {
+                container.state.setRinging(true)
+                phoneRinger.start {
+                    container.state.setRinging(false)
+                    scope.launch { sendPayload(RingDevicePayload(RingAction.STOP)) }
+                }
+            }
+
+            RingAction.STOP -> stopRinging(notifyPeer = false)
+        }
+    }
+
+    private fun stopRinging(notifyPeer: Boolean) {
+        phoneRinger.stop()
+        container.state.setRinging(false)
+        if (notifyPeer) {
+            scope.launch { sendPayload(RingDevicePayload(RingAction.STOP)) }
         }
     }
 
@@ -1949,7 +2039,10 @@ class AirBridgeService : Service() {
     companion object {
         private const val TAG = "AirBridgeService"
         const val CHANNEL_ID = "airbridge_connection"
+        const val LINKS_CHANNEL_ID = "airbridge_links"
         const val NOTIFICATION_ID = 41
+        private const val LINK_NOTIFICATION_ID_BASE = 100
+        const val ACTION_STOP_RING = "dev.airbridge.app.action.STOP_RING"
         private const val CLIPBOARD_LABEL = "AirBridge"
         private const val MISSING_RELAY_URL_ERROR = "Set a Relay URL in Settings first"
         private const val RELAY_FILE_COMPLETE_TIMEOUT_MILLIS = 30_000L

@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.widget.Toast
 import dev.airbridge.app.service.AirBridgeService
 import dev.airbridge.core.ClipboardSetPayload
+import dev.airbridge.core.OpenUrlPayload
 import dev.airbridge.app.util.truncateUtf8
 
 /** Receives Android's share sheet and hands files or text to the relay service. */
@@ -40,7 +41,11 @@ class ShareReceiverActivity : Activity() {
             Toast.makeText(this, R.string.share_no_content, Toast.LENGTH_SHORT).show()
             return
         }
-        sendText(container, text)
+        sendText(
+            container,
+            text,
+            intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString()
+        )
     }
 
     private fun handleMultiple(intent: Intent, container: AppContainer) {
@@ -62,19 +67,40 @@ class ShareReceiverActivity : Activity() {
         }
         if (uris.isEmpty()) {
             val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-            if (!text.isNullOrBlank()) sendText(container, text)
-            else Toast.makeText(this, R.string.share_no_content, Toast.LENGTH_SHORT).show()
+            if (!text.isNullOrBlank()) {
+                sendText(
+                    container,
+                    text,
+                    intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString()
+                )
+            } else {
+                Toast.makeText(this, R.string.share_no_content, Toast.LENGTH_SHORT).show()
+            }
             return
         }
         container.submit(ServiceCommand.SendFiles(uris))
     }
 
-    private fun sendText(container: AppContainer, text: String) {
+    private fun sendText(container: AppContainer, text: String, subject: String? = null) {
+        val extractedUrl = OpenUrlPayload.extractHttpUrl(text)
+        if (extractedUrl != null) {
+            val title = subject?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { truncateUtf8(it, OpenUrlPayload.MAX_TITLE_BYTES) }
+            val payload = runCatching {
+                OpenUrlPayload(url = extractedUrl, title = title)
+            }.getOrNull()
+            if (payload != null) {
+                container.submit(ServiceCommand.Send(payload))
+                Toast.makeText(this, "Opening link on Mac", Toast.LENGTH_SHORT).show()
+                return
+            }
+        }
         val payload = runCatching {
             ClipboardSetPayload(truncateUtf8(text, 1_000_000))
         }.getOrNull() ?: return
         container.echoGuard.record(payload.text)
         container.submit(ServiceCommand.Send(payload))
+        Toast.makeText(this, "Sent to Mac clipboard", Toast.LENGTH_SHORT).show()
     }
 
     private fun Intent.streamUri(): Uri? = if (Build.VERSION.SDK_INT >= 33) {

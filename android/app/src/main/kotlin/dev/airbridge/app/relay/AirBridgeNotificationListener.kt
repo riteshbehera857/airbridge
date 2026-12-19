@@ -54,6 +54,7 @@ class AirBridgeNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
+        if (container.preferences.isPackageMuted(sbn.packageName)) return
 
         val key = protocolKey(sbn)
         val extras = sbn.notification.extras
@@ -108,6 +109,7 @@ class AirBridgeNotificationListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
+        if (container.preferences.isPackageMuted(sbn.packageName)) return
         val key = protocolKey(sbn)
         synchronized(lock) { cache.remove(key) }
         submit(ServiceCommand.Send(dev.airbridge.core.NotificationDismissPayload(key)))

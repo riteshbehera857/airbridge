@@ -25,4 +25,7 @@ sealed interface ServiceCommand {
 
     /** Restarts mDNS, sends a fresh LAN hint over off-LAN links, and probes LAN immediately. */
     data object CheckLanNow : ServiceCommand
+
+    /** Stops the Find-My-Phone alarm and notifies the Mac. */
+    data object StopRinging : ServiceCommand
 }

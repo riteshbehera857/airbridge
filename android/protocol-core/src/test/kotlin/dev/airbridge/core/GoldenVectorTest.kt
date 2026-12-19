@@ -3,6 +3,8 @@ package dev.airbridge.core
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -84,7 +86,7 @@ class GoldenVectorTest {
     fun controlPacketVectors() {
         val file = load(ControlVectorFile.serializer(), "control_packets.json")
         assertEquals(1, file.protocolVersion)
-        assertEquals(16, file.vectors.size)
+        assertEquals(18, file.vectors.size)
         assertEquals(
             PacketType.entries.toSet(),
             file.vectors.map { it.envelope.type }.toSet(),
@@ -113,6 +115,104 @@ class GoldenVectorTest {
         for (case in file.cases) {
             assertEquals(case.expected, OtpExtractor.extract(case.text), "${case.name}: ${case.text}")
         }
+    }
+
+    @Test
+    fun openUrlPayloadValidation() {
+        val withTitle = OpenUrlPayload(url = "https://airbridge.dev/docs", title = "Docs")
+        val withTitleJson = Json.encodeToString(OpenUrlPayload.serializer(), withTitle)
+        assertEquals(withTitle, Json.decodeFromString(OpenUrlPayload.serializer(), withTitleJson))
+
+        val withoutTitle = OpenUrlPayload(url = "http://example.com/path?a=1")
+        val withoutTitleJson = Json.encodeToString(OpenUrlPayload.serializer(), withoutTitle)
+        assertFalse(withoutTitleJson.contains("title"), "null title must be omitted: $withoutTitleJson")
+        assertEquals(withoutTitle, Json.decodeFromString(OpenUrlPayload.serializer(), withoutTitleJson))
+
+        assertTrue(OpenUrlPayload.isValidHttpUrl("https://airbridge.dev/" + "a".repeat(2026)))
+        assertEquals(2048, ("https://airbridge.dev/" + "a".repeat(2026)).toByteArray(Charsets.UTF_8).size)
+
+        val invalidUrls = listOf(
+            "",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "tel:+15550199",
+            "intent://scan/#Intent;scheme=zxing;end",
+            "HTTP://EXAMPLE.COM",
+            "https://example.com/with space",
+            "https://example.com/with\nnewline",
+            "https://example.com/with\u0007bell",
+            "https://",
+            "https://airbridge.dev/" + "a".repeat(2027)
+        )
+        for (raw in invalidUrls) {
+            assertFalse(OpenUrlPayload.isValidHttpUrl(raw), "expected invalid URL: $raw")
+            assertThrows<ProtocolException>("expected constructor reject: $raw") {
+                OpenUrlPayload(url = raw)
+            }
+        }
+
+        val extraField =
+            """{"v":1,"id":"00000000-0000-4000-8000-000000000017","ts":1797465600017,"type":"open_url","payload":{"url":"https://airbridge.dev","extra":true}}"""
+        assertThrows<ProtocolException> { ControlEnvelope.decode(extraField) }
+        assertThrows<ProtocolException> { vectorJson.decodeFromString(ControlEnvelope.serializer(), extraField) }
+
+        val emptyTitle =
+            """{"url":"https://airbridge.dev","title":""}"""
+        assertThrows<ProtocolException> { Json.decodeFromString(OpenUrlPayload.serializer(), emptyTitle) }
+
+        val nullTitle =
+            """{"url":"https://airbridge.dev","title":null}"""
+        assertThrows<ProtocolException> { Json.decodeFromString(OpenUrlPayload.serializer(), nullTitle) }
+
+        val tooLongTitle = "a".repeat(257)
+        assertThrows<ProtocolException> { OpenUrlPayload(url = "https://airbridge.dev", title = tooLongTitle) }
+    }
+
+    @Test
+    fun extractHttpUrlCases() {
+        assertEquals("https://airbridge.dev/docs", OpenUrlPayload.extractHttpUrl("https://airbridge.dev/docs"))
+        assertEquals("https://airbridge.dev/docs", OpenUrlPayload.extractHttpUrl("  https://airbridge.dev/docs  "))
+        assertEquals(
+            "https://airbridge.dev/docs",
+            OpenUrlPayload.extractHttpUrl("Check this out: https://airbridge.dev/docs).")
+        )
+        assertEquals(
+            "https://airbridge.dev/docs",
+            OpenUrlPayload.extractHttpUrl("See (https://airbridge.dev/docs), really good!")
+        )
+        assertEquals(
+            "https://airbridge.dev/docs",
+            OpenUrlPayload.extractHttpUrl("Ref [https://airbridge.dev/docs]")
+        )
+        assertEquals(
+            "https://en.wikipedia.org/wiki/Kotlin_(programming_language)",
+            OpenUrlPayload.extractHttpUrl("Read https://en.wikipedia.org/wiki/Kotlin_(programming_language).")
+        )
+        assertNull(OpenUrlPayload.extractHttpUrl("Two links https://a.com and https://b.com"))
+        assertNull(OpenUrlPayload.extractHttpUrl("javascript:alert(1)"))
+        assertNull(OpenUrlPayload.extractHttpUrl("plain text without a link"))
+        assertNull(OpenUrlPayload.extractHttpUrl("   "))
+    }
+
+    @Test
+    fun ringDevicePayloadRoundTrip() {
+        for (action in RingAction.entries) {
+            val payload = RingDevicePayload(action)
+            val envelope = ControlEnvelope.create(payload)
+            val encoded = envelope.canonicalJsonString()
+            val decoded = ControlEnvelope.decode(encoded)
+            assertEquals(envelope, decoded)
+            assertEquals(action, (decoded.payload as RingDevicePayload).action)
+        }
+
+        val badAction =
+            """{"v":1,"id":"00000000-0000-4000-8000-000000000018","ts":1797465600018,"type":"ring_device","payload":{"action":"vibrate"}}"""
+        assertThrows<ProtocolException> { ControlEnvelope.decode(badAction) }
+
+        val extraField =
+            """{"v":1,"id":"00000000-0000-4000-8000-000000000018","ts":1797465600018,"type":"ring_device","payload":{"action":"start","extra":1}}"""
+        assertThrows<ProtocolException> { ControlEnvelope.decode(extraField) }
+        assertThrows<ProtocolException> { vectorJson.decodeFromString(ControlEnvelope.serializer(), extraField) }
     }
 
     private fun <T> load(serializer: kotlinx.serialization.KSerializer<T>, name: String): T =

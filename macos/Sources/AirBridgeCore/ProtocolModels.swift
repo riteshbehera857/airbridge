@@ -50,10 +50,32 @@ public enum ProtocolError: Error, Equatable, Sendable, CustomStringConvertible {
 // MARK: - Coding helpers
 
 enum StrictCoding {
+    private struct AnyCodingKey: CodingKey {
+        var stringValue: String
+        var intValue: Int?
+
+        init?(stringValue: String) {
+            self.stringValue = stringValue
+            intValue = nil
+        }
+
+        init?(intValue: Int) {
+            stringValue = String(intValue)
+            self.intValue = intValue
+        }
+    }
+
     static func ensureOnly<K: CodingKey>(
         _ container: KeyedDecodingContainer<K>,
         allowed: Set<String>
     ) throws {
+        for key in container.allKeys where !allowed.contains(key.stringValue) {
+            throw ProtocolError.extraField(key.stringValue)
+        }
+    }
+
+    static func ensureOnly(_ decoder: Decoder, allowed: Set<String>) throws {
+        let container = try decoder.container(keyedBy: AnyCodingKey.self)
         for key in container.allKeys where !allowed.contains(key.stringValue) {
             throw ProtocolError.extraField(key.stringValue)
         }
@@ -136,6 +158,11 @@ public enum CallAction: String, Codable, Sendable {
     case reject
 }
 
+public enum RingAction: String, Codable, Sendable {
+    case start
+    case stop
+}
+
 public enum FileRejectReason: String, Codable, Sendable {
     case declined
     case busy
@@ -162,6 +189,8 @@ public enum PacketType: String, Codable, CaseIterable, Sendable {
     case fileAccept = "file_accept"
     case fileReject = "file_reject"
     case fileComplete = "file_complete"
+    case openUrl = "open_url"
+    case ringDevice = "ring_device"
 }
 
 // MARK: - Payload: ping / pong
@@ -779,6 +808,77 @@ extension FileCompletePayload: Codable {
     }
 }
 
+// MARK: - Payload: device actions
+
+public struct OpenUrlPayload: Codable, Equatable, Sendable {
+    public var url: String
+    public var title: String?
+
+    public init(url: String, title: String? = nil) {
+        self.url = url
+        self.title = title
+    }
+
+    public static func isValidHttpUrl(_ value: String) -> Bool {
+        guard ProtocolValidation.byteCount(in: 1...2048, value) else { return false }
+        for scalar in value.unicodeScalars {
+            if scalar.value <= 0x1F || scalar.value == 0x7F || scalar.properties.isWhitespace {
+                return false
+            }
+        }
+        guard let components = URLComponents(string: value),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = components.host,
+              !host.isEmpty,
+              URL(string: value) != nil
+        else { return false }
+        return true
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case url, title
+    }
+
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["url", "title"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        url = try container.decode(String.self, forKey: .url)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        try ProtocolValidation.requireText(url, in: 1...2048, field: "url")
+        guard Self.isValidHttpUrl(url) else {
+            throw ProtocolError.invalidField("url")
+        }
+        if let title {
+            try ProtocolValidation.requireText(title, in: 1...256, field: "title")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(url, forKey: .url)
+        try container.encodeIfPresent(title, forKey: .title)
+    }
+}
+
+public struct RingDevicePayload: Codable, Equatable, Sendable {
+    public var action: RingAction
+
+    public init(action: RingAction) {
+        self.action = action
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case action
+    }
+
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["action"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        action = try container.decode(RingAction.self, forKey: .action)
+    }
+}
+
 // MARK: - Payload union
 
 public enum PacketPayload: Equatable, Sendable {
@@ -798,6 +898,8 @@ public enum PacketPayload: Equatable, Sendable {
     case fileAccept(FileAcceptPayload)
     case fileReject(FileRejectPayload)
     case fileComplete(FileCompletePayload)
+    case openUrl(OpenUrlPayload)
+    case ringDevice(RingDevicePayload)
 
     public var type: PacketType {
         switch self {
@@ -817,6 +919,8 @@ public enum PacketPayload: Equatable, Sendable {
         case .fileAccept: return .fileAccept
         case .fileReject: return .fileReject
         case .fileComplete: return .fileComplete
+        case .openUrl: return .openUrl
+        case .ringDevice: return .ringDevice
         }
     }
 }
@@ -913,6 +1017,10 @@ extension ControlEnvelope: Codable {
             payload = .fileReject(try container.decode(FileRejectPayload.self, forKey: .payload))
         case .fileComplete:
             payload = .fileComplete(try container.decode(FileCompletePayload.self, forKey: .payload))
+        case .openUrl:
+            payload = .openUrl(try container.decode(OpenUrlPayload.self, forKey: .payload))
+        case .ringDevice:
+            payload = .ringDevice(try container.decode(RingDevicePayload.self, forKey: .payload))
         }
     }
 
@@ -954,6 +1062,10 @@ extension ControlEnvelope: Codable {
         case .fileReject(let value):
             try container.encode(value, forKey: .payload)
         case .fileComplete(let value):
+            try container.encode(value, forKey: .payload)
+        case .openUrl(let value):
+            try container.encode(value, forKey: .payload)
+        case .ringDevice(let value):
             try container.encode(value, forKey: .payload)
         }
     }

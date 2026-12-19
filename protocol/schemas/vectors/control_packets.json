@@ -264,6 +264,35 @@
         }
       },
       "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000016\",\"payload\":{\"fileId\":\"b2e4c6a8-1d3f-4b5a-8c7e-9f0a1b2c3d4e\",\"ok\":true,\"sha256\":\"58fcf806ef186ad5be047b0519b0561964141e1c3b385e7ef8aa5c52d0d19dac\",\"transferId\":\"6f9d2a4e-8b1c-4e7a-9d3f-2c5b8a1e4f60\"},\"ts\":1797465600016,\"type\":\"file_complete\",\"v\":1}"
+    },
+    {
+      "name": "open_url",
+      "type": "open_url",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000017",
+        "ts": 1797465600017,
+        "type": "open_url",
+        "payload": {
+          "title": "AirBridge Docs",
+          "url": "https://airbridge.dev/docs"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000017\",\"payload\":{\"title\":\"AirBridge Docs\",\"url\":\"https://airbridge.dev/docs\"},\"ts\":1797465600017,\"type\":\"open_url\",\"v\":1}"
+    },
+    {
+      "name": "ring_device",
+      "type": "ring_device",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000018",
+        "ts": 1797465600018,
+        "type": "ring_device",
+        "payload": {
+          "action": "start"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000018\",\"payload\":{\"action\":\"start\"},\"ts\":1797465600018,\"type\":\"ring_device\",\"v\":1}"
     }
   ]
 }

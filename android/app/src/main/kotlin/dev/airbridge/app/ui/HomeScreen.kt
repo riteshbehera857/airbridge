@@ -41,27 +41,36 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.RingVolume
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,6 +98,7 @@ import dev.airbridge.app.TransferState
 import dev.airbridge.app.TransportMode
 import dev.airbridge.app.transport.RelayClientTransport
 import dev.airbridge.core.ClipboardSetPayload
+import dev.airbridge.core.OpenUrlPayload
 import dev.airbridge.core.TrustedPeer
 
 @Composable
@@ -105,9 +115,11 @@ fun HomeScreen(
     val transfers by container.state.transfers.collectAsStateWithLifecycle()
     val peerStatus by container.state.peerStatus.collectAsStateWithLifecycle()
     val trustedPeers by container.state.trustedPeers.collectAsStateWithLifecycle()
+    val ringing by container.state.ringing.collectAsStateWithLifecycle()
     val transportMode by container.preferences.transportMode.collectAsStateWithLifecycle()
     val relayUrl by container.preferences.relayUrl.collectAsStateWithLifecycle()
     val hasValidRelayUrl = RelayClientTransport.isValidBaseUrl(relayUrl.trim())
+    var showOpenLinkDialog by remember { mutableStateOf(false) }
 
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -181,6 +193,12 @@ fun HomeScreen(
             }
         }
 
+        if (ringing) {
+            RingingBannerCard(
+                onStop = { container.submit(ServiceCommand.StopRinging) }
+            )
+        }
+
         ConnectionCard(
             connection = connection,
             peerStatus = peerStatus,
@@ -219,6 +237,23 @@ fun HomeScreen(
                 modifier = Modifier.weight(1f)
             )
         }
+
+        OpenLinkRow(
+            onClick = {
+                val clipText = readClipboardText(context)
+                val extracted = clipText?.let { OpenUrlPayload.extractHttpUrl(it) }
+                if (extracted != null) {
+                    if (container.state.connection.value !is ConnectionState.Connected) {
+                        onShowMessage("Connect to your Mac first")
+                    } else {
+                        container.submit(ServiceCommand.Send(OpenUrlPayload(url = extracted)))
+                        onShowMessage("Opening link on Mac")
+                    }
+                } else {
+                    showOpenLinkDialog = true
+                }
+            }
+        )
 
         if (discovered.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -326,6 +361,172 @@ fun HomeScreen(
 
         Spacer(Modifier.height(16.dp))
     }
+
+    if (showOpenLinkDialog) {
+        OpenLinkDialog(
+            onDismiss = { showOpenLinkDialog = false },
+            onOpen = { url ->
+                showOpenLinkDialog = false
+                if (container.state.connection.value !is ConnectionState.Connected) {
+                    onShowMessage("Connect to your Mac first")
+                } else {
+                    container.submit(ServiceCommand.Send(OpenUrlPayload(url = url)))
+                    onShowMessage("Opening link on Mac")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun RingingBannerCard(onStop: () -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                modifier = Modifier.size(38.dp),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                contentColor = MaterialTheme.colorScheme.error
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.RingVolume,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Text(
+                text = "Mac is ringing this phone",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f)
+            )
+            Button(
+                onClick = onStop,
+                shape = RoundedCornerShape(50),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    "Stop ringing",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OpenLinkRow(onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                modifier = Modifier.size(32.dp),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.OpenInBrowser,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Text(
+                text = "Open link on Mac",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun OpenLinkDialog(
+    onDismiss: () -> Unit,
+    onOpen: (String) -> Unit
+) {
+    var input by remember { mutableStateOf("") }
+    val extracted = OpenUrlPayload.extractHttpUrl(input)
+    val showError = input.isNotBlank() && extracted == null
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Open link on Mac") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Paste or type an http:// or https:// URL to open in your Mac's browser.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    placeholder = { Text("https://example.com") },
+                    isError = showError,
+                    supportingText = if (showError) {
+                        { Text("Enter a valid http:// or https:// URL") }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = extracted != null,
+                onClick = { if (extracted != null) onOpen(extracted) }
+            ) {
+                Text("Open")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
 
 @Composable
@@ -1009,18 +1210,20 @@ private fun formatRelativeTime(timestampMillis: Long): String {
     }
 }
 
+private fun readClipboardText(context: Context): String? = try {
+    val manager = context.getSystemService(ClipboardManager::class.java)
+    manager.primaryClip?.takeIf { it.itemCount > 0 }
+        ?.getItemAt(0)?.coerceToText(context)?.toString()
+} catch (_: Exception) {
+    null
+}
+
 private fun sendClipboard(
     context: Context,
     container: AppContainer,
     onShowMessage: (String) -> Unit
 ) {
-    val text = try {
-        val manager = context.getSystemService(ClipboardManager::class.java)
-        manager.primaryClip?.takeIf { it.itemCount > 0 }
-            ?.getItemAt(0)?.coerceToText(context)?.toString()
-    } catch (_: Exception) {
-        null
-    }
+    val text = readClipboardText(context)
     if (text.isNullOrEmpty()) {
         onShowMessage("The clipboard has no text")
         return

@@ -33,6 +33,12 @@ class AppPreferences(context: Context) {
         MutableStateFlow(TransportMode.fromWire(prefs.getString(KEY_TRANSPORT_MODE, null)))
     val transportMode: StateFlow<TransportMode> = _transportMode.asStateFlow()
 
+    private val _mutedNotificationPackages = MutableStateFlow(
+        prefs.getStringSet(KEY_MUTED_NOTIFICATION_PACKAGES, null)?.toSet() ?: emptySet()
+    )
+    val mutedNotificationPackages: StateFlow<Set<String>> =
+        _mutedNotificationPackages.asStateFlow()
+
     fun setAutoCopyOtp(value: Boolean) {
         _autoCopyOtp.value = value
         prefs.edit().putBoolean(KEY_AUTO_COPY_OTP, value).apply()
@@ -68,6 +74,21 @@ class AppPreferences(context: Context) {
         prefs.edit().putString(KEY_TRANSPORT_MODE, mode.wire).apply()
     }
 
+    fun isPackageMuted(packageName: String): Boolean =
+        _mutedNotificationPackages.value.contains(packageName)
+
+    fun setPackageMuted(packageName: String, muted: Boolean) {
+        val current = _mutedNotificationPackages.value
+        val next = if (muted) current + packageName else current - packageName
+        setMutedNotificationPackages(next)
+    }
+
+    fun setMutedNotificationPackages(packages: Set<String>) {
+        val copy = HashSet(packages)
+        _mutedNotificationPackages.value = copy.toSet()
+        prefs.edit().putStringSet(KEY_MUTED_NOTIFICATION_PACKAGES, copy).apply()
+    }
+
     private companion object {
         const val FILE_NAME = "airbridge_preferences"
         const val KEY_AUTO_COPY_OTP = "autoCopyOtp"
@@ -77,5 +98,6 @@ class AppPreferences(context: Context) {
         const val KEY_RELAY_ENABLED = "relayEnabled"
         const val KEY_RELAY_URL = "relayUrl"
         const val KEY_TRANSPORT_MODE = "transportMode"
+        const val KEY_MUTED_NOTIFICATION_PACKAGES = "mutedNotificationPackages"
     }
 }

@@ -21,6 +21,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import java.net.URI
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -283,6 +284,19 @@ enum class FileRejectReason(val wire: String) {
     }
 }
 
+@Serializable
+enum class RingAction(val wire: String) {
+    @SerialName("start")
+    START("start"),
+
+    @SerialName("stop")
+    STOP("stop");
+
+    companion object {
+        fun fromWire(wire: String): RingAction? = entries.firstOrNull { it.wire == wire }
+    }
+}
+
 // MARK: - Packet type
 
 @Serializable
@@ -333,7 +347,13 @@ enum class PacketType(val wire: String) {
     FILE_REJECT("file_reject"),
 
     @SerialName("file_complete")
-    FILE_COMPLETE("file_complete");
+    FILE_COMPLETE("file_complete"),
+
+    @SerialName("open_url")
+    OPEN_URL("open_url"),
+
+    @SerialName("ring_device")
+    RING_DEVICE("ring_device");
 
     companion object {
         fun fromWire(wire: String): PacketType? = entries.firstOrNull { it.wire == wire }
@@ -598,6 +618,140 @@ data class FileCompletePayload(
     override val type: PacketType get() = PacketType.FILE_COMPLETE
 }
 
+// MARK: - Payload: open URL / ring device
+
+@Serializable(with = OpenUrlPayloadSerializer::class)
+data class OpenUrlPayload(
+    val url: String,
+    val title: String? = null
+) : PacketPayload {
+    init {
+        if (!isValidHttpUrl(url)) throw ProtocolException("invalid url")
+        if (title != null) ProtocolValidation.requireByteLength(title, 1..MAX_TITLE_BYTES, "title")
+    }
+
+    override val type: PacketType get() = PacketType.OPEN_URL
+
+    companion object {
+        const val MAX_URL_BYTES = 2048
+        const val MAX_TITLE_BYTES = 256
+
+        private val HTTP_URL_REGEX = Regex("""https?://[^\s\u0000-\u001f\u007f]+""")
+        private val TRAILING_PUNCTUATION = setOf('.', ',', ']', ';', ':', '!', '?')
+
+        fun isValidHttpUrl(value: String): Boolean {
+            if (value.isEmpty() || value.toByteArray(Charsets.UTF_8).size > MAX_URL_BYTES) {
+                return false
+            }
+            if (value.any { it.isWhitespace() || it.code in 0x00..0x1f || it.code == 0x7f }) {
+                return false
+            }
+            val uri = try {
+                URI(value)
+            } catch (_: Exception) {
+                return false
+            }
+            val scheme = uri.scheme ?: return false
+            if (scheme != "http" && scheme != "https") return false
+            if (!value.startsWith("$scheme://")) return false
+            return !uri.host.isNullOrEmpty()
+        }
+
+        fun extractHttpUrl(text: String): String? {
+            val trimmed = text.trim()
+            if (trimmed.isEmpty()) return null
+            val matches = HTTP_URL_REGEX.findAll(trimmed).map { it.value }.toList()
+            if (matches.size != 1) return null
+            var candidate = matches.single()
+            while (candidate.isNotEmpty()) {
+                val last = candidate.last()
+                val shouldTrim = when {
+                    last == ')' -> candidate.count { it == ')' } > candidate.count { it == '(' }
+                    last in TRAILING_PUNCTUATION -> true
+                    else -> false
+                }
+                if (!shouldTrim) break
+                candidate = candidate.dropLast(1)
+            }
+            return candidate.takeIf { isValidHttpUrl(it) }
+        }
+    }
+}
+
+@Serializable(with = RingDevicePayloadSerializer::class)
+data class RingDevicePayload(val action: RingAction) : PacketPayload {
+    override val type: PacketType get() = PacketType.RING_DEVICE
+}
+
+internal object OpenUrlPayloadSerializer : KSerializer<OpenUrlPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.OpenUrlPayload")
+
+    override fun serialize(encoder: Encoder, value: OpenUrlPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("OpenUrlPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("url", value.url)
+                if (value.title != null) put("title", value.title)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): OpenUrlPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("OpenUrlPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("open_url payload must be a JSON object")
+
+        val allowed = setOf("url", "title")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val url = (obj["url"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field url")
+        val title = if ("title" in obj) {
+            (obj["title"] as? JsonPrimitive)?.asStringOrNull()
+                ?: throw ProtocolException("invalid field title")
+        } else {
+            null
+        }
+        return OpenUrlPayload(url = url, title = title)
+    }
+}
+
+internal object RingDevicePayloadSerializer : KSerializer<RingDevicePayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.RingDevicePayload")
+
+    override fun serialize(encoder: Encoder, value: RingDevicePayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("RingDevicePayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("action", value.action.wire)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): RingDevicePayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("RingDevicePayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("ring_device payload must be a JSON object")
+
+        val allowed = setOf("action")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val wireAction = (obj["action"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field action")
+        val action = RingAction.fromWire(wireAction)
+            ?: throw ProtocolException("invalid field action")
+        return RingDevicePayload(action)
+    }
+}
+
 // MARK: - Envelope
 
 @Serializable(with = ControlEnvelopeSerializer::class)
@@ -676,6 +830,8 @@ internal fun serializerFor(type: PacketType): KSerializer<out PacketPayload> = w
     PacketType.FILE_ACCEPT -> FileAcceptPayload.serializer()
     PacketType.FILE_REJECT -> FileRejectPayload.serializer()
     PacketType.FILE_COMPLETE -> FileCompletePayload.serializer()
+    PacketType.OPEN_URL -> OpenUrlPayload.serializer()
+    PacketType.RING_DEVICE -> RingDevicePayload.serializer()
 }
 
 internal object ControlEnvelopeSerializer : KSerializer<ControlEnvelope> {

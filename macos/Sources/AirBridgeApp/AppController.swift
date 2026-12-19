@@ -73,6 +73,7 @@ final class AppController: ObservableObject {
     @Published private(set) var pairingExpiresAt: Date?
     @Published private(set) var pendingPairRequest: PendingPairRequest?
     @Published private(set) var lastError: String?
+    @Published private(set) var isRingingPeer: Bool = false
     @Published var isPairingSheetPresented = false
 
     /// The link currently carrying traffic (in Auto mode: LAN first, then relay, then BLE).
@@ -187,6 +188,7 @@ final class AppController: ObservableObject {
     private var seenEnvelopeIds: Set<UUID> = []
     private var resolvedEndpoints: [UUID: ServiceResolver.Endpoint] = [:]
     private var keepaliveTask: Task<Void, Never>?
+    private var ringResetTask: Task<Void, Never>?
     private var lastOffLanKeepalive = Date.distantPast
     private var pendingDownloadsDirectory: URL?
     private var started = false
@@ -290,6 +292,7 @@ final class AppController: ObservableObject {
     }
 
     func quit() {
+        ringResetTask?.cancel()
         lanUpgradeCheckTask?.cancel()
         pathMonitor?.cancel()
         NSApplication.shared.terminate(nil)
@@ -661,14 +664,17 @@ final class AppController: ObservableObject {
             deviceStatus = DeviceStatusState()
             callState.clear()
             callHUD.hide()
+            stopRingingPeerState()
         }
         if let peer {
             status = .connected
             peerName = peer.name
         } else if started {
+            stopRingingPeerState()
             status = .searching
             peerName = nil
         } else {
+            stopRingingPeerState()
             status = .stopped
         }
     }
@@ -793,6 +799,20 @@ final class AppController: ObservableObject {
             )
         case .pairAccept, .pairReject:
             break
+        case .openUrl(let payload):
+            guard OpenUrlPayload.isValidHttpUrl(payload.url),
+                  let url = URL(string: payload.url)
+            else { return }
+            NSWorkspace.shared.open(url)
+        case .ringDevice(let payload):
+            switch payload.action {
+            case .stop:
+                stopRingingPeerState()
+            case .start:
+                if NSSound(named: NSSound.Name("Glass"))?.play() != true {
+                    NSSound.beep()
+                }
+            }
         }
     }
 
@@ -1371,6 +1391,66 @@ final class AppController: ObservableObject {
     func sendCallAction(_ action: CallAction) {
         callHUD.hide()
         Task { try? await self.send(.callAction(CallActionPayload(action: action))) }
+    }
+
+    // MARK: Quick actions
+
+    var clipboardHttpUrl: String? {
+        guard let raw = NSPasteboard.general.string(forType: .string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            OpenUrlPayload.isValidHttpUrl(raw)
+        else { return nil }
+        return raw
+    }
+
+    func toggleRingPhone() {
+        if isRingingPeer {
+            stopRingingPeerState()
+            Task { try? await self.send(.ringDevice(RingDevicePayload(action: .stop))) }
+            return
+        }
+        guard status.isConnected else { return }
+        isRingingPeer = true
+        ringResetTask?.cancel()
+        ringResetTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(60))
+            guard !Task.isCancelled else { return }
+            self?.isRingingPeer = false
+            self?.ringResetTask = nil
+        }
+        Task { [weak self] in
+            do {
+                try await self?.send(.ringDevice(RingDevicePayload(action: .start)))
+            } catch {
+                self?.stopRingingPeerState()
+                self?.lastError = error.localizedDescription
+            }
+        }
+    }
+
+    private func stopRingingPeerState() {
+        ringResetTask?.cancel()
+        ringResetTask = nil
+        if isRingingPeer {
+            isRingingPeer = false
+        }
+    }
+
+    func openClipboardUrlOnPhone() {
+        guard let url = clipboardHttpUrl else {
+            lastError = "Copy an http:// or https:// link first"
+            return
+        }
+        if lastError == "Copy an http:// or https:// link first" {
+            lastError = nil
+        }
+        Task { [weak self] in
+            do {
+                try await self?.send(.openUrl(OpenUrlPayload(url: url)))
+            } catch {
+                self?.lastError = error.localizedDescription
+            }
+        }
     }
 
     // MARK: Pairing
