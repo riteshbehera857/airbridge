@@ -1,0 +1,364 @@
+import CryptoKit
+import Foundation
+
+// MARK: - Errors
+
+public enum RelayFileChunkError: Error, Equatable, Sendable, LocalizedError {
+    case tooShort(Int)
+    case invalidMagic(UInt8)
+    case chunkTooLarge(Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case .tooShort(let length):
+            return "relay file chunk is \(length) bytes; the header alone is \(RelayFileChunk.headerLength)"
+        case .invalidMagic(let byte):
+            return "relay file chunk magic is 0x\(String(byte, radix: 16)), expected 0x46"
+        case .chunkTooLarge(let length):
+            return "relay file chunk of \(length) bytes exceeds \(RelayFileChunk.maxChunkBytes)"
+        }
+    }
+}
+
+public enum RelayFileReceiverError: Error, Equatable, Sendable, LocalizedError {
+    case unknownFile(UUID)
+    case outOfOrderOffset(expected: UInt64, actual: UInt64)
+    case sizeMismatch(expected: Int64, actual: Int64)
+    case hashMismatch(expected: String, actual: String)
+    case ioFailure(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unknownFile(let id): return "no file offer for \(id)"
+        case .outOfOrderOffset(let expected, let actual):
+            return "relay file chunk offset \(actual), expected \(expected)"
+        case .sizeMismatch(let expected, let actual):
+            return "relay file size mismatch \(expected) != \(actual)"
+        case .hashMismatch(let expected, let actual):
+            return "relay file hash mismatch \(expected) != \(actual)"
+        case .ioFailure(let message): return "relay file I/O failure: \(message)"
+        }
+    }
+}
+
+// MARK: - Binary file chunk
+
+/// One binary file chunk carried as E2EE plaintext inside a relay `DATA` record
+/// (PROTOCOL §16.1). A plaintext starting with `0x46` is this format; a plaintext
+/// starting with `0x7B` (`{`) is a JSON `ControlEnvelope`.
+///
+/// ```
+/// [0x46][transferId: 16][fileId: 16][offset: 8 BE][flags: 1][chunk bytes: 0...262144]
+/// ```
+public struct RelayFileChunk: Equatable, Sendable {
+    public static let magic: UInt8 = 0x46
+    public static let headerLength = 42
+    public static let maxChunkBytes = 262_144
+    public static let lastChunkFlag: UInt8 = 0x01
+
+    public var transferId: UUID
+    public var fileId: UUID
+    public var offset: UInt64
+    public var isLastChunk: Bool
+    public var data: Data
+
+    public init(
+        transferId: UUID,
+        fileId: UUID,
+        offset: UInt64,
+        isLastChunk: Bool,
+        data: Data
+    ) throws {
+        guard data.count <= Self.maxChunkBytes else {
+            throw RelayFileChunkError.chunkTooLarge(data.count)
+        }
+        self.transferId = transferId
+        self.fileId = fileId
+        self.offset = offset
+        self.isLastChunk = isLastChunk
+        self.data = data
+    }
+
+    public func encode() -> Data {
+        var out = Data(capacity: Self.headerLength + data.count)
+        out.append(Self.magic)
+        out.append(Self.uuidBytes(transferId))
+        out.append(Self.uuidBytes(fileId))
+        out.append(Self.bigEndianBytes(offset))
+        out.append(isLastChunk ? Self.lastChunkFlag : 0x00)
+        out.append(data)
+        return out
+    }
+
+    public static func decode(_ data: Data) throws -> RelayFileChunk {
+        guard data.count >= headerLength else {
+            throw RelayFileChunkError.tooShort(data.count)
+        }
+        let bytes = [UInt8](data)
+        guard bytes[0] == magic else {
+            throw RelayFileChunkError.invalidMagic(bytes[0])
+        }
+        let payloadLength = bytes.count - headerLength
+        guard payloadLength <= maxChunkBytes else {
+            throw RelayFileChunkError.chunkTooLarge(payloadLength)
+        }
+        return try RelayFileChunk(
+            transferId: uuid(from: Data(bytes[1..<17])),
+            fileId: uuid(from: Data(bytes[17..<33])),
+            offset: uint64(Data(bytes[33..<41])),
+            isLastChunk: bytes[41] & lastChunkFlag != 0,
+            data: Data(bytes[headerLength...])
+        )
+    }
+
+    // MARK: Helpers
+
+    static func uuidBytes(_ uuid: UUID) -> Data {
+        var value = uuid.uuid
+        return withUnsafeBytes(of: &value) { Data($0) }
+    }
+
+    static func uuid(from data: Data) -> UUID {
+        let bytes = [UInt8](data)
+        return UUID(uuid: (
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7],
+            bytes[8], bytes[9], bytes[10], bytes[11],
+            bytes[12], bytes[13], bytes[14], bytes[15]
+        ))
+    }
+
+    static func bigEndianBytes(_ value: UInt64) -> Data {
+        Data([
+            UInt8((value >> 56) & 0xff),
+            UInt8((value >> 48) & 0xff),
+            UInt8((value >> 40) & 0xff),
+            UInt8((value >> 32) & 0xff),
+            UInt8((value >> 24) & 0xff),
+            UInt8((value >> 16) & 0xff),
+            UInt8((value >> 8) & 0xff),
+            UInt8(value & 0xff)
+        ])
+    }
+
+    static func uint64(_ data: Data) -> UInt64 {
+        data.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+    }
+}
+
+// MARK: - Completed file
+
+public struct CompletedRelayFile: Equatable, Sendable {
+    public var transferId: UUID
+    public var fileId: UUID
+    public var url: URL
+    public var size: Int64
+    public var sha256: String
+
+    public init(transferId: UUID, fileId: UUID, url: URL, size: Int64, sha256: String) {
+        self.transferId = transferId
+        self.fileId = fileId
+        self.url = url
+        self.size = size
+        self.sha256 = sha256
+    }
+}
+
+// MARK: - Receiver
+
+/// Reassembles `RelayFileChunk` streams for offered files.
+///
+/// Chunks are streamed sequentially into a temporary file while an incremental
+/// SHA-256 runs. Offsets must be contiguous, the total must never exceed the
+/// offered size, and the last chunk must match both the offered size and hash.
+/// The sanitized, collision-free destination is only moved into place after
+/// verification; the temporary file is deleted on every error.
+public final class RelayFileReceiver: @unchecked Sendable {
+    private struct Key: Hashable {
+        let transferId: UUID
+        let fileId: UUID
+    }
+
+    private struct Partial {
+        let temporaryURL: URL
+        let handle: FileHandle
+        var hasher: SHA256
+        var written: Int64
+    }
+
+    private let lock = NSLock()
+    private var offers: [Key: OfferedFile] = [:]
+    private var partials: [Key: Partial] = [:]
+
+    public init() {}
+
+    // MARK: Offers
+
+    public func registerOffer(_ offer: FileOfferPayload) {
+        lock.lock()
+        defer { lock.unlock() }
+        for file in offer.files {
+            offers[Key(transferId: offer.transferId, fileId: file.fileId)] = file
+        }
+    }
+
+    public func unregisterOffer(transferId: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        for key in offers.keys where key.transferId == transferId {
+            offers.removeValue(forKey: key)
+        }
+    }
+
+    // MARK: Ingestion
+
+    /// Accepts the next chunk. Returns the finished file when `isLastChunk` arrives.
+    @discardableResult
+    public func ingest(
+        _ chunk: RelayFileChunk,
+        destinationDirectory: URL
+    ) throws -> CompletedRelayFile? {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let key = Key(transferId: chunk.transferId, fileId: chunk.fileId)
+        guard let offer = offers[key] else {
+            throw RelayFileReceiverError.unknownFile(chunk.fileId)
+        }
+
+        var partial: Partial
+        if let existing = partials[key] {
+            partial = existing
+        } else {
+            guard chunk.offset == 0 else {
+                throw RelayFileReceiverError.outOfOrderOffset(
+                    expected: 0,
+                    actual: chunk.offset
+                )
+            }
+            partial = try makePartial(in: destinationDirectory)
+        }
+
+        guard chunk.offset == UInt64(partial.written) else {
+            discard(key: key, partial: partial)
+            throw RelayFileReceiverError.outOfOrderOffset(
+                expected: UInt64(partial.written),
+                actual: chunk.offset
+            )
+        }
+        let newSize = partial.written + Int64(chunk.data.count)
+        guard newSize <= offer.size else {
+            discard(key: key, partial: partial)
+            throw RelayFileReceiverError.sizeMismatch(expected: offer.size, actual: newSize)
+        }
+
+        do {
+            if !chunk.data.isEmpty {
+                try partial.handle.write(contentsOf: chunk.data)
+            }
+        } catch {
+            discard(key: key, partial: partial)
+            throw RelayFileReceiverError.ioFailure(error.localizedDescription)
+        }
+        partial.hasher.update(data: chunk.data)
+        partial.written = newSize
+
+        guard chunk.isLastChunk else {
+            partials[key] = partial
+            return nil
+        }
+        return try finish(
+            key: key,
+            offer: offer,
+            partial: partial,
+            destinationDirectory: destinationDirectory
+        )
+    }
+
+    // MARK: Streaming helpers
+
+    private func makePartial(in directory: URL) throws -> Partial {
+        do {
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true
+            )
+            let temporaryURL = directory
+                .appendingPathComponent(".airbridge-\(UUID().uuidString).part")
+            guard FileManager.default.createFile(atPath: temporaryURL.path, contents: nil) else {
+                throw RelayFileReceiverError.ioFailure("could not create temporary file")
+            }
+            do {
+                let handle = try FileHandle(forWritingTo: temporaryURL)
+                return Partial(
+                    temporaryURL: temporaryURL,
+                    handle: handle,
+                    hasher: SHA256(),
+                    written: 0
+                )
+            } catch {
+                try? FileManager.default.removeItem(at: temporaryURL)
+                throw RelayFileReceiverError.ioFailure(error.localizedDescription)
+            }
+        } catch let error as RelayFileReceiverError {
+            throw error
+        } catch {
+            throw RelayFileReceiverError.ioFailure(error.localizedDescription)
+        }
+    }
+
+    private func discard(key: Key, partial: Partial) {
+        try? partial.handle.close()
+        try? FileManager.default.removeItem(at: partial.temporaryURL)
+        partials[key] = nil
+    }
+
+    private func finish(
+        key: Key,
+        offer: OfferedFile,
+        partial: Partial,
+        destinationDirectory: URL
+    ) throws -> CompletedRelayFile {
+        let actualHash = SHA256Hash.hex(digest: partial.hasher.finalize())
+        try? partial.handle.close()
+
+        guard partial.written == offer.size else {
+            try? FileManager.default.removeItem(at: partial.temporaryURL)
+            partials[key] = nil
+            throw RelayFileReceiverError.sizeMismatch(
+                expected: offer.size,
+                actual: partial.written
+            )
+        }
+        guard actualHash == offer.sha256 else {
+            try? FileManager.default.removeItem(at: partial.temporaryURL)
+            partials[key] = nil
+            throw RelayFileReceiverError.hashMismatch(
+                expected: offer.sha256,
+                actual: actualHash
+            )
+        }
+
+        let destination = FilenameSanitizer.availableURL(
+            for: FilenameSanitizer.sanitize(offer.name),
+            in: destinationDirectory
+        )
+        do {
+            try FileManager.default.moveItem(at: partial.temporaryURL, to: destination)
+        } catch {
+            try? FileManager.default.removeItem(at: partial.temporaryURL)
+            partials[key] = nil
+            throw RelayFileReceiverError.ioFailure(error.localizedDescription)
+        }
+
+        partials[key] = nil
+        offers.removeValue(forKey: key)
+        return CompletedRelayFile(
+            transferId: key.transferId,
+            fileId: key.fileId,
+            url: destination,
+            size: partial.written,
+            sha256: actualHash
+        )
+    }
+}

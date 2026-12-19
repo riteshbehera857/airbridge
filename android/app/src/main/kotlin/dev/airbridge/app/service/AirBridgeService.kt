@@ -37,6 +37,7 @@ import dev.airbridge.app.transport.BleCentralTransport
 import dev.airbridge.app.transport.ContinuityTransport
 import dev.airbridge.app.transport.RelayClientTransport
 import dev.airbridge.app.ui.MainActivity
+import dev.airbridge.app.util.truncateUtf8
 import dev.airbridge.core.AcceptedFile
 import dev.airbridge.core.BatteryStatus
 import dev.airbridge.core.CallActionPayload
@@ -62,6 +63,8 @@ import dev.airbridge.core.PairRequestPayload
 import dev.airbridge.core.PeerVerification
 import dev.airbridge.core.PingPayload
 import dev.airbridge.core.PongPayload
+import dev.airbridge.core.RelayFileChunk
+import dev.airbridge.core.RelayFileReceiver
 import dev.airbridge.core.SecureRandomHex
 import dev.airbridge.core.TlsClient
 import dev.airbridge.core.TlsConnection
@@ -128,6 +131,13 @@ class AirBridgeService : Service() {
     private val seenEnvelopeIds = java.util.Collections.newSetFromMap(
         ConcurrentHashMap<String, Boolean>()
     )
+
+    /** Relay-origin file offers, so accept/reject/complete replies go back over the relay. */
+    private val relayOfferedTransfers = ConcurrentHashMap.newKeySet<String>()
+    private val pendingFileCompletes =
+        ConcurrentHashMap<String, CompletableDeferred<FileCompletePayload>>()
+    private val relayBinaryInbox = Channel<ByteArray>(Channel.UNLIMITED)
+    private val relayFileReceiver = RelayFileReceiver()
 
     private data class ControlSession(
         val connection: TlsConnection,
@@ -275,6 +285,7 @@ class AirBridgeService : Service() {
         keepaliveJob = scope.launch { keepaliveLoop() }
         clipboardJob = scope.launch { clipboardLoop() }
         scope.launch { continuityLoop() }
+        scope.launch { relayBinaryLoop() }
         scope.launch { observeTransportPreferences() }
         registerBatteryReceiver()
 
@@ -305,6 +316,17 @@ class AirBridgeService : Service() {
                 dispatch(envelope, continuity = transport)
             } catch (_: Exception) {
                 // A bad envelope must not tear down the continuity link.
+            }
+        }
+    }
+
+    /** Ingests relay file chunks sequentially so offsets never race. */
+    private suspend fun relayBinaryLoop() {
+        for (data in relayBinaryInbox) {
+            try {
+                handleRelayBinaryPayload(data)
+            } catch (_: Exception) {
+                // A bad chunk must not tear down the relay link.
             }
         }
     }
@@ -669,8 +691,12 @@ class AirBridgeService : Service() {
                 refreshConnectionState()
             },
             onEnvelope = { envelope, _ ->
+                (envelope.payload as? FileOfferPayload)?.let {
+                    relayOfferedTransfers.add(it.transferId)
+                }
                 relayTransport?.let { continuityInbox.trySend(envelope to it) }
             },
+            onBinaryPayload = { data, _ -> relayBinaryInbox.trySend(data) },
             onStatus = { message -> Log.i(TAG, "Relay: $message") }
         )
         relayTransport = transport
@@ -947,6 +973,7 @@ class AirBridgeService : Service() {
     private suspend fun handleFileOffer(offer: FileOfferPayload) {
         pendingOffers[offer.transferId] = offer
         container.fileTransferService.registerOffer(offer)
+        relayFileReceiver.registerOffer(offer)
         val title = if (offer.files.size == 1) {
             offer.files.first().name
         } else {
@@ -975,22 +1002,39 @@ class AirBridgeService : Service() {
                     .issue(transferId, file.fileId).token
             )
         }
-        sendPayload(FileAcceptPayload(transferId, accepted))
+        sendFileResponse(FileAcceptPayload(transferId, accepted), transferId)
         container.state.updateTransfer(transferId) {
             it.copy(state = TransferState.WAITING, filesTotal = accepted.size)
         }
     }
 
     private suspend fun declineFileOffer(transferId: String) {
-        sendPayload(FileRejectPayload(transferId, FileRejectReason.DECLINED))
+        sendFileResponse(FileRejectPayload(transferId, FileRejectReason.DECLINED), transferId)
         pendingOffers.remove(transferId)
         container.fileTransferService.unregisterOffer(transferId)
+        runCatching { relayFileReceiver.unregisterOffer(UUID.fromString(transferId)) }
+        relayOfferedTransfers.remove(transferId)
         container.state.updateTransfer(transferId) {
             it.copy(state = TransferState.FAILED, detail = "Declined")
         }
     }
 
+    /** Replies on the relay for relay-origin offers, even when a BLE link is also live. */
+    private suspend fun sendFileResponse(payload: PacketPayload, transferId: String) {
+        if (relayOfferedTransfers.contains(transferId)) {
+            val relay = relayTransport?.takeIf { it.isConnected }
+            if (relay != null) {
+                relay.send(ControlEnvelope.create(payload))
+                return
+            }
+        }
+        sendPayload(payload)
+    }
+
     private fun handleFileComplete(payload: FileCompletePayload) {
+        pendingFileCompletes
+            .remove("${payload.transferId}/${payload.fileId}")
+            ?.complete(payload)
         if (!payload.ok) {
             container.state.updateTransfer(payload.transferId) {
                 it.copy(
@@ -1025,8 +1069,13 @@ class AirBridgeService : Service() {
 
     private suspend fun sendFiles(uris: List<Uri>) {
         val controlSession = activeSession()
-        if (controlSession == null) {
-            container.state.setError("Connect to your Mac first")
+        val relay = relayTransport?.takeIf { it.isConnected }
+        if (controlSession == null && relay == null) {
+            if (bleTransport?.isConnected == true) {
+                container.state.setError("File transfer requires Wi-Fi or Relay")
+            } else {
+                container.state.setError("Connect to your Mac first")
+            }
             return
         }
         val prepared = uris.mapNotNull { prepareOutgoing(it) }
@@ -1052,7 +1101,19 @@ class AirBridgeService : Service() {
         outgoingFiles[transferId] = prepared.associateBy { it.fileId }
         val response = CompletableDeferred<PacketPayload>()
         pendingResponses[transferId] = response
-        sendPayload(FileOfferPayload(transferId, files), controlSession)
+        val offer = FileOfferPayload(transferId, files)
+        if (controlSession != null) {
+            sendPayload(offer, controlSession)
+        } else {
+            try {
+                relay!!.send(ControlEnvelope.create(offer))
+            } catch (error: Exception) {
+                pendingResponses.remove(transferId)
+                failOutgoingTransfer(transferId, error)
+                container.state.setError(error.message ?: "Relay send failed")
+                return
+            }
+        }
 
         val reply = withTimeoutOrNull(30_000) { response.await() }
         pendingResponses.remove(transferId)
@@ -1064,18 +1125,24 @@ class AirBridgeService : Service() {
         }
         when (reply) {
             is FileAcceptPayload -> {
-                for (accepted in reply.files) {
-                    val file = outgoingFiles[transferId]?.get(accepted.fileId) ?: continue
-                    try {
-                        sendOneBulkFile(controlSession, transferId, accepted, file)
-                    } catch (error: Exception) {
-                        container.state.updateTransfer(transferId) {
-                            it.copy(
-                                state = TransferState.FAILED,
-                                detail = error.message ?: "Transfer failed"
-                            )
+                container.state.updateTransfer(transferId) {
+                    it.copy(state = TransferState.TRANSFERRING, filesTotal = reply.files.size)
+                }
+                if (controlSession != null) {
+                    for (accepted in reply.files) {
+                        val file = outgoingFiles[transferId]?.get(accepted.fileId) ?: continue
+                        try {
+                            sendOneBulkFile(controlSession, transferId, accepted, file)
+                        } catch (error: Exception) {
+                            failOutgoingTransfer(transferId, error)
+                            break
                         }
-                        break
+                    }
+                } else {
+                    try {
+                        sendAcceptedFilesOverRelay(relay!!, transferId, reply)
+                    } catch (error: Exception) {
+                        failOutgoingTransfer(transferId, error)
                     }
                 }
             }
@@ -1091,6 +1158,160 @@ class AirBridgeService : Service() {
             else -> Unit
         }
     }
+
+    private fun failOutgoingTransfer(transferId: String, error: Exception) {
+        outgoingFiles.remove(transferId)
+        container.state.updateTransfer(transferId) {
+            it.copy(state = TransferState.FAILED, detail = error.message ?: "Transfer failed")
+        }
+    }
+
+    /** Streams accepted files as [RelayFileChunk]s and waits for each `file_complete`. */
+    private suspend fun sendAcceptedFilesOverRelay(
+        relay: RelayClientTransport,
+        transferId: String,
+        accepted: FileAcceptPayload
+    ) {
+        for (acceptedFile in accepted.files) {
+            val file = outgoingFiles[transferId]?.get(acceptedFile.fileId) ?: continue
+            val key = "${transferId}/${acceptedFile.fileId}"
+            val completion = CompletableDeferred<FileCompletePayload>()
+            pendingFileCompletes[key] = completion
+            try {
+                sendOneRelayFile(relay, transferId, acceptedFile.fileId, file)
+                val result = withTimeoutOrNull(RELAY_FILE_COMPLETE_TIMEOUT_MILLIS) {
+                    completion.await()
+                } ?: throw IllegalStateException("The Mac did not confirm the file")
+                if (!result.ok) {
+                    throw IllegalStateException(result.error ?: "The Mac could not save the file")
+                }
+            } finally {
+                pendingFileCompletes.remove(key)
+            }
+        }
+    }
+
+    private suspend fun sendOneRelayFile(
+        relay: RelayClientTransport,
+        transferId: String,
+        fileId: String,
+        prepared: PreparedFile
+    ) {
+        val transferUuid = UUID.fromString(transferId)
+        val fileUuid = UUID.fromString(fileId)
+        val size = prepared.file.length()
+        if (size == 0L) {
+            relay.sendRawPayload(
+                RelayFileChunk(
+                    transferId = transferUuid,
+                    fileId = fileUuid,
+                    offset = 0L,
+                    isLastChunk = true,
+                    data = ByteArray(0)
+                ).encode()
+            )
+            return
+        }
+        prepared.file.inputStream().use { input ->
+            var offset = 0L
+            val buffer = ByteArray(RelayFileChunk.MAX_CHUNK_BYTES)
+            while (offset < size) {
+                val read = input.read(buffer)
+                if (read <= 0) throw IllegalStateException("Could not read ${prepared.name}")
+                val isLast = offset + read >= size
+                relay.sendRawPayload(
+                    RelayFileChunk(
+                        transferId = transferUuid,
+                        fileId = fileUuid,
+                        offset = offset,
+                        isLastChunk = isLast,
+                        data = buffer.copyOf(read)
+                    ).encode()
+                )
+                offset += read
+                if (isLast) break
+            }
+        }
+    }
+
+    private suspend fun handleRelayBinaryPayload(data: ByteArray) {
+        val chunk = try {
+            RelayFileChunk.decode(data)
+        } catch (error: Exception) {
+            container.state.setError(error.message ?: "Malformed relay file chunk")
+            return
+        }
+        val transferId = chunk.transferId.toString()
+        try {
+            val completed = relayFileReceiver.ingest(
+                chunk,
+                container.incomingDirectory.toPath()
+            ) ?: return
+            val source = completed.path.toFile()
+            val exported = FileExporter.export(this, source, source.name)
+            container.state.updateTransfer(transferId) { item ->
+                val done = item.filesDone + 1
+                item.copy(
+                    filesDone = done,
+                    state = if (done >= item.filesTotal) {
+                        TransferState.COMPLETED
+                    } else {
+                        TransferState.TRANSFERRING
+                    },
+                    detail = exported?.toString() ?: completed.path.parent?.toString()
+                )
+            }
+            sendRelayPayload(
+                FileCompletePayload(
+                    transferId = transferId,
+                    fileId = completed.fileId.toString(),
+                    ok = true,
+                    sha256 = completed.sha256
+                )
+            )
+            finishRelayTransferIfComplete(transferId)
+        } catch (error: Exception) {
+            val message = error.message ?: "File transfer failed"
+            container.state.setError(message)
+            container.state.updateTransfer(transferId) {
+                it.copy(state = TransferState.FAILED, detail = message)
+            }
+            try {
+                sendRelayPayload(
+                    FileCompletePayload(
+                        transferId = transferId,
+                        fileId = chunk.fileId.toString(),
+                        ok = false,
+                        error = relayErrorText(message)
+                    )
+                )
+            } catch (_: Exception) {
+                // The relay may have dropped; the transfer is already marked failed.
+            }
+            pendingOffers.remove(transferId)
+            container.fileTransferService.unregisterOffer(transferId)
+            relayFileReceiver.unregisterOffer(chunk.transferId)
+            relayOfferedTransfers.remove(transferId)
+        }
+    }
+
+    private fun finishRelayTransferIfComplete(transferId: String) {
+        val item = container.state.transfers.value.firstOrNull { it.id == transferId } ?: return
+        if (item.filesDone < item.filesTotal) return
+        pendingOffers.remove(transferId)
+        container.fileTransferService.unregisterOffer(transferId)
+        relayFileReceiver.unregisterOffer(UUID.fromString(transferId))
+        relayOfferedTransfers.remove(transferId)
+    }
+
+    private suspend fun sendRelayPayload(payload: PacketPayload) {
+        val relay = relayTransport?.takeIf { it.isConnected } ?: return
+        relay.send(ControlEnvelope.create(payload))
+    }
+
+    /** `file_complete.error` is capped at 256 UTF-8 bytes by the protocol. */
+    private fun relayErrorText(message: String): String =
+        truncateUtf8(message, 256).ifEmpty { "error" }
 
     private suspend fun sendOneBulkFile(
         controlSession: ControlSession,
@@ -1220,6 +1441,7 @@ class AirBridgeService : Service() {
         const val CHANNEL_ID = "airbridge_connection"
         const val NOTIFICATION_ID = 41
         private const val CLIPBOARD_LABEL = "AirBridge"
+        private const val RELAY_FILE_COMPLETE_TIMEOUT_MILLIS = 30_000L
 
         fun start(context: Context) {
             val intent = Intent(context, AirBridgeService::class.java)

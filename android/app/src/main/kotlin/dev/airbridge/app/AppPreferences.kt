@@ -16,7 +16,7 @@ class AppPreferences(context: Context) {
     val clipboardSync: StateFlow<Boolean> = _clipboardSync.asStateFlow()
 
     private val _autoAcceptTrustedFiles =
-        MutableStateFlow(prefs.getBoolean(KEY_AUTO_ACCEPT_FILES, false))
+        MutableStateFlow(prefs.getBoolean(KEY_AUTO_ACCEPT_FILES, true))
     val autoAcceptTrustedFiles: StateFlow<Boolean> = _autoAcceptTrustedFiles.asStateFlow()
 
     private val _bleFallbackEnabled =

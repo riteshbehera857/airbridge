@@ -804,6 +804,28 @@ Rules:
 - The E2EE handshake (Section 15.2) and encrypted records (Section 15.4) are both `DATA`
   payloads. Text WebSocket messages are not used.
 
+Encrypted records carry one of two plaintext forms, distinguished by their first byte:
+
+| First byte | Plaintext |
+| --- | --- |
+| `0x7B` (`{`) | UTF-8 JSON `ControlEnvelope` (Section 4). |
+| `0x46` (`F`) | Binary relay file chunk (below). |
+
+A relay file chunk is:
+
+```
+[0x46][transferId: 16][fileId: 16][offset: 8-byte BE UInt64][flags: 1][chunk bytes: 0..262144]
+```
+
+- `transferId` and `fileId` are the 16-byte UUIDs from the `file_offer` (Section 6.13).
+- `offset` is the byte offset of this chunk within the file.
+- Flags bit 0 (`0x01`) marks the last chunk; every other bit is zero.
+- `chunk bytes` is at most 262 144 bytes (256 KiB). A zero-byte file is one chunk with
+  `offset = 0`, the last-chunk flag and no chunk bytes.
+- Chunks are sent in order. A receiver streams them into a temporary file, rejects a
+  non-contiguous offset or a total larger than the offered `size`, and verifies the exact
+  size and `sha256` once the last chunk arrives before moving the file into place.
+
 ### 16.2 BLE GATT
 
 When no network path exists, the same E2EE payloads are carried over BLE GATT. The Mac acts as

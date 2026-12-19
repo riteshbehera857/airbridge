@@ -2,6 +2,7 @@ package dev.airbridge.app.transport
 
 import dev.airbridge.core.ControlEnvelope
 import dev.airbridge.core.DeviceIdentity
+import dev.airbridge.core.RelayFileChunk
 import dev.airbridge.core.RelayFrame
 import dev.airbridge.core.RelayRole
 import dev.airbridge.core.RelayRoom
@@ -45,6 +46,7 @@ class RelayClientTransport(
     private val onConnected: (TrustedPeer) -> Unit = {},
     private val onDisconnected: () -> Unit = {},
     private val onEnvelope: (ControlEnvelope, TrustedPeer) -> Unit = { _, _ -> },
+    private val onBinaryPayload: (ByteArray, TrustedPeer) -> Unit = { _, _ -> },
     private val onStatus: (String) -> Unit = {}
 ) : ContinuityTransport {
 
@@ -251,6 +253,8 @@ class RelayClientTransport(
     private fun handleData(payload: ByteArray) {
         var envelope: ControlEnvelope? = null
         var envelopePeer: TrustedPeer? = null
+        var binaryPayload: ByteArray? = null
+        var binaryPeer: TrustedPeer? = null
         var reply: ByteArray? = null
         var connectedNow: TrustedPeer? = null
         var failed = false
@@ -261,8 +265,13 @@ class RelayClientTransport(
             if (currentSession != null && currentPeer != null) {
                 try {
                     val plaintext = currentSession.open(payload)
-                    envelope = ControlEnvelope.decodeIfKnown(plaintext)
-                    envelopePeer = currentPeer
+                    if (plaintext.isNotEmpty() && plaintext[0] == RelayFileChunk.MAGIC) {
+                        binaryPayload = plaintext
+                        binaryPeer = currentPeer
+                    } else {
+                        envelope = ControlEnvelope.decodeIfKnown(plaintext)
+                        envelopePeer = currentPeer
+                    }
                 } catch (error: Exception) {
                     onStatus("Encrypted record rejected: ${error.message}")
                     failed = true
@@ -301,15 +310,26 @@ class RelayClientTransport(
         envelope?.let { message ->
             envelopePeer?.let { peerOfMessage -> onEnvelope(message, peerOfMessage) }
         }
+        binaryPayload?.let { data ->
+            binaryPeer?.let { peerOfMessage -> onBinaryPayload(data, peerOfMessage) }
+        }
     }
 
     // MARK: Sending
 
     override suspend fun send(envelope: ControlEnvelope) {
+        sendRawPayload(envelope.canonicalJsonBytes())
+    }
+
+    /**
+     * Seals an arbitrary plaintext (for example a [RelayFileChunk]) into one relay
+     * `DATA` record. It shares the [sendMutex] with [send] so AEAD counters never reorder.
+     */
+    suspend fun sendRawPayload(data: ByteArray) {
         sendMutex.withLock {
             val frame = synchronized(stateLock) {
                 val current = session ?: throw RelayTransportException("not connected")
-                RelayFrame.DataPayload(current.seal(envelope.canonicalJsonBytes())).encode()
+                RelayFrame.DataPayload(current.seal(data)).encode()
             }
             val current = synchronized(stateLock) { socket }
                 ?: throw RelayTransportException("not connected")

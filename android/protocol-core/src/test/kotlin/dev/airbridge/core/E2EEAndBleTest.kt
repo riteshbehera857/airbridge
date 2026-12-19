@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.KeyPairGenerator
@@ -372,6 +373,191 @@ class BleChunkCodecTest {
         assertThrows<BleChunkException.InvalidChunkIndex> {
             reassembler.accept(byteArrayOf(0, 1, 0, 2, 0, 2))
         }
+    }
+}
+
+// MARK: - Relay file chunks
+
+class RelayFileChunkTest {
+    @TempDir
+    lateinit var directory: Path
+
+    private fun makeOffer(
+        transferId: UUID = UUID.randomUUID(),
+        fileId: UUID = UUID.randomUUID(),
+        name: String,
+        data: ByteArray
+    ) = FileOfferPayload(
+        transferId.toString(),
+        listOf(OfferedFile(fileId.toString(), name, data.size.toLong(), Sha256.hex(data)))
+    )
+
+    @Test
+    fun `encoded header is exactly 42 bytes with big-endian fields`() {
+        val transferId = UUID.fromString("0f8fad5b-d9cb-469f-a165-70867728950e")
+        val fileId = UUID.fromString("9f2c4a71-b8e3-4d65-9f2c-4a71b8e3d650")
+        val chunk = RelayFileChunk(
+            transferId = transferId,
+            fileId = fileId,
+            offset = 0x0102030405060708L,
+            isLastChunk = true,
+            data = byteArrayOf(0xaa.toByte(), 0xbb.toByte())
+        )
+
+        val encoded = chunk.encode()
+        assertEquals(44, encoded.size)
+        assertEquals(0x46.toByte(), encoded[0])
+        assertArrayEquals(
+            Hex.decode("0f8fad5bd9cb469fa16570867728950e"),
+            encoded.copyOfRange(1, 17)
+        )
+        assertArrayEquals(
+            Hex.decode("9f2c4a71b8e34d659f2c4a71b8e3d650"),
+            encoded.copyOfRange(17, 33)
+        )
+        assertArrayEquals(byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8), encoded.copyOfRange(33, 41))
+        assertEquals(0x01.toByte(), encoded[41])
+        assertArrayEquals(byteArrayOf(0xaa.toByte(), 0xbb.toByte()), encoded.copyOfRange(42, 44))
+        assertEquals(chunk, RelayFileChunk.decode(encoded))
+
+        assertThrows<RelayFileChunkException.TooShort> {
+            RelayFileChunk.decode(ByteArray(41))
+        }
+        assertThrows<RelayFileChunkException.InvalidMagic> {
+            RelayFileChunk.decode(ByteArray(42) { 0x7b })
+        }
+        assertThrows<RelayFileChunkException.ChunkTooLarge> {
+            RelayFileChunk(
+                transferId,
+                fileId,
+                0,
+                false,
+                ByteArray(RelayFileChunk.MAX_CHUNK_BYTES + 1)
+            )
+        }
+    }
+
+    @Test
+    fun `multi-chunk file streams in order and completes`() {
+        val contents = ByteArray(RelayFileChunk.MAX_CHUNK_BYTES + 1_000) { (it and 0xff).toByte() }
+        val offer = makeOffer(name = "payload.bin", data = contents)
+        val file = offer.files.first()
+        val transferId = UUID.fromString(offer.transferId)
+        val fileId = UUID.fromString(file.fileId)
+        val receiver = RelayFileReceiver()
+        receiver.registerOffer(offer)
+
+        val first = RelayFileChunk(
+            transferId,
+            fileId,
+            0,
+            false,
+            contents.copyOfRange(0, RelayFileChunk.MAX_CHUNK_BYTES)
+        )
+        val second = RelayFileChunk(
+            transferId,
+            fileId,
+            RelayFileChunk.MAX_CHUNK_BYTES.toLong(),
+            true,
+            contents.copyOfRange(RelayFileChunk.MAX_CHUNK_BYTES, contents.size)
+        )
+
+        // A chunk before offset 0 is rejected.
+        assertThrows<RelayFileReceiverException.OutOfOrderOffset> {
+            receiver.ingest(second, directory)
+        }
+        assertNull(receiver.ingest(first, directory))
+        val completed = receiver.ingest(second, directory)!!
+        assertEquals(offer.transferId, completed.transferId.toString())
+        assertEquals(file.fileId, completed.fileId.toString())
+        assertEquals(contents.size.toLong(), completed.size)
+        assertEquals(file.sha256, completed.sha256)
+        assertArrayEquals(contents, Files.readAllBytes(completed.path))
+        assertEquals(directory.toAbsolutePath(), completed.path.parent.toAbsolutePath())
+    }
+
+    @Test
+    fun `zero-byte file is one empty last chunk`() {
+        val offer = makeOffer(name = "empty.txt", data = ByteArray(0))
+        val file = offer.files.first()
+        val receiver = RelayFileReceiver()
+        receiver.registerOffer(offer)
+
+        val completed = receiver.ingest(
+            RelayFileChunk(
+                UUID.fromString(offer.transferId),
+                UUID.fromString(file.fileId),
+                0,
+                true,
+                ByteArray(0)
+            ),
+            directory
+        )!!
+        assertEquals(0L, completed.size)
+        assertEquals(Sha256.hex(ByteArray(0)), completed.sha256)
+        assertEquals(0L, Files.size(completed.path))
+        assertEquals("empty.txt", completed.path.fileName.toString())
+    }
+
+    @Test
+    fun `sha-256 mismatch deletes the temporary file`() {
+        val actual = ByteArray(1_000) { 0x42 }
+        val wrongHash = Sha256.hex("different".toByteArray(Charsets.UTF_8))
+        val offer = FileOfferPayload(
+            UUID.randomUUID().toString(),
+            listOf(
+                OfferedFile(
+                    UUID.randomUUID().toString(),
+                    "wrong.txt",
+                    actual.size.toLong(),
+                    wrongHash
+                )
+            )
+        )
+        val file = offer.files.first()
+        val receiver = RelayFileReceiver()
+        receiver.registerOffer(offer)
+
+        val error = assertThrows<RelayFileReceiverException.HashMismatch> {
+            receiver.ingest(
+                RelayFileChunk(
+                    UUID.fromString(offer.transferId),
+                    UUID.fromString(file.fileId),
+                    0,
+                    true,
+                    actual
+                ),
+                directory
+            )
+        }
+        assertEquals(wrongHash, error.expected)
+        assertEquals(Sha256.hex(actual), error.actual)
+        Files.newDirectoryStream(directory).use { stream ->
+            assertTrue(!stream.iterator().hasNext())
+        }
+    }
+
+    @Test
+    fun `path traversal in the offered name cannot escape the destination`() {
+        val contents = "safe contents".toByteArray(Charsets.UTF_8)
+        val offer = makeOffer(name = "../../../evil.txt", data = contents)
+        val file = offer.files.first()
+        val receiver = RelayFileReceiver()
+        receiver.registerOffer(offer)
+
+        val completed = receiver.ingest(
+            RelayFileChunk(
+                UUID.fromString(offer.transferId),
+                UUID.fromString(file.fileId),
+                0,
+                true,
+                contents
+            ),
+            directory
+        )!!
+        assertEquals("evil.txt", completed.path.fileName.toString())
+        assertEquals(directory.toAbsolutePath(), completed.path.parent.toAbsolutePath())
+        assertArrayEquals(contents, Files.readAllBytes(completed.path))
     }
 }
 

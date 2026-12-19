@@ -552,8 +552,10 @@ class BleCentralTransport(
 
     private fun enqueueMessageLocked(payload: ByteArray) {
         if (!writeQueueReadyLocked()) return
-        val maxChunkBytes = mtu - ATT_HEADER_BYTES - BleChunkCodec.HEADER_LENGTH
-        if (maxChunkBytes <= 0) return
+        // Android's BluetoothGatt rejects single writes above 512 bytes even at MTU 517,
+        // so stay at 500 bytes of ATT payload to leave room for the ATT header.
+        val maxWriteBytes = minOf(mtu - ATT_HEADER_BYTES, MAX_GATT_WRITE_BYTES)
+        val maxChunkBytes = (maxWriteBytes - BleChunkCodec.HEADER_LENGTH).coerceAtLeast(1)
         val chunks = try {
             BleChunkCodec.chunks(payload, nextMessageId, maxChunkBytes)
         } catch (error: BleChunkException) {
@@ -603,6 +605,9 @@ class BleCentralTransport(
         private const val REQUESTED_MTU = 517
         private const val DEFAULT_ATT_MTU = 23
         private const val ATT_HEADER_BYTES = 3
+
+        /** BluetoothGatt caps a single characteristic write at 512 bytes. */
+        private const val MAX_GATT_WRITE_BYTES = 500
         private const val RETRY_DELAY_MILLIS = 3_000L
         private const val EXPIRY_TICK_MILLIS = 5_000L
 

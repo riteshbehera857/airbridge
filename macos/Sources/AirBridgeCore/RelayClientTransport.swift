@@ -36,6 +36,7 @@ public actor RelayClientTransport {
     public typealias ConnectedHandler = @Sendable (TrustedPeer) -> Void
     public typealias DisconnectedHandler = @Sendable () -> Void
     public typealias EnvelopeHandler = @Sendable (ControlEnvelope, TrustedPeer) -> Void
+    public typealias BinaryPayloadHandler = @Sendable (Data, TrustedPeer) -> Void
 
     public static let initialBackoff: TimeInterval = 2
     public static let maximumBackoff: TimeInterval = 30
@@ -48,6 +49,7 @@ public actor RelayClientTransport {
     private let onConnected: ConnectedHandler?
     private let onDisconnected: DisconnectedHandler?
     private let onEnvelope: EnvelopeHandler?
+    private let onBinaryPayload: BinaryPayloadHandler?
 
     private var socket: URLSessionWebSocketTask?
     private var runTask: Task<Void, Never>?
@@ -68,7 +70,8 @@ public actor RelayClientTransport {
         baseURL: URL,
         onConnected: ConnectedHandler? = nil,
         onDisconnected: DisconnectedHandler? = nil,
-        onEnvelope: EnvelopeHandler? = nil
+        onEnvelope: EnvelopeHandler? = nil,
+        onBinaryPayload: BinaryPayloadHandler? = nil
     ) {
         self.identity = identity
         self.trustStore = trustStore
@@ -77,6 +80,7 @@ public actor RelayClientTransport {
         self.onConnected = onConnected
         self.onDisconnected = onDisconnected
         self.onEnvelope = onEnvelope
+        self.onBinaryPayload = onBinaryPayload
 
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 60
@@ -208,6 +212,10 @@ public actor RelayClientTransport {
         if var session = e2ee, let peer = connectedPeer {
             let plaintext = try session.open(payload)
             e2ee = session
+            if plaintext.first == RelayFileChunk.magic {
+                onBinaryPayload?(plaintext, peer)
+                return false
+            }
             let envelope = try ControlEnvelope.decode(from: plaintext)
             onEnvelope?(envelope, peer)
             return false
@@ -250,13 +258,24 @@ public actor RelayClientTransport {
 
     /// Seals one control envelope and sends it as a relay `DATA` frame.
     public func send(_ envelope: ControlEnvelope) async throws {
+        try await enqueueSend { try envelope.canonicalJSON() }
+    }
+
+    /// Seals an arbitrary plaintext (for example a `RelayFileChunk`) into one relay
+    /// `DATA` record. It shares the serialized send path with ``send(_:)`` so AEAD
+    /// counters never reorder.
+    public func sendRawPayload(_ data: Data) async throws {
+        try await enqueueSend { data }
+    }
+
+    private func enqueueSend(_ plaintext: @escaping @Sendable () throws -> Data) async throws {
         sendGeneration &+= 1
         let generation = sendGeneration
         let previous = sendTail
         let task = Task.detached { [weak self] in
             _ = try? await previous?.value
             guard let self else { throw RelayTransportError.notConnected }
-            try await self.performSend(envelope)
+            try await self.performSend(plaintext)
         }
         sendTail = task
         do {
@@ -268,11 +287,11 @@ public actor RelayClientTransport {
         if sendGeneration == generation { sendTail = nil }
     }
 
-    private func performSend(_ envelope: ControlEnvelope) async throws {
+    private func performSend(_ makePlaintext: @Sendable () throws -> Data) async throws {
         guard var session = e2ee, let socket else {
             throw RelayTransportError.notConnected
         }
-        let plaintext = try envelope.canonicalJSON()
+        let plaintext = try makePlaintext()
         let record = try session.seal(plaintext)
         e2ee = session
         let frame = try RelayFrame.data(record).encoded()

@@ -309,6 +309,212 @@ struct E2EESessionTests {
     }
 }
 
+// MARK: - Relay file chunks
+
+@Suite("Relay file chunks")
+struct RelayFileChunkTests {
+    private func makeDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("airbridge-relay-file-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func makeOffer(
+        transferId: UUID = UUID(),
+        fileId: UUID = UUID(),
+        name: String,
+        data: Data
+    ) -> FileOfferPayload {
+        FileOfferPayload(
+            transferId: transferId,
+            files: [
+                OfferedFile(
+                    fileId: fileId,
+                    name: name,
+                    size: Int64(data.count),
+                    sha256: SHA256Hash.hex(data)
+                )
+            ]
+        )
+    }
+
+    @Test("Encoded header is exactly 42 bytes with big-endian fields")
+    func headerLayout() throws {
+        let transferId = try #require(UUID(uuidString: "0f8fad5b-d9cb-469f-a165-70867728950e"))
+        let fileId = try #require(UUID(uuidString: "9f2c4a71-b8e3-4d65-9f2c-4a71b8e3d650"))
+        let chunk = try RelayFileChunk(
+            transferId: transferId,
+            fileId: fileId,
+            offset: 0x0102_0304_0506_0708,
+            isLastChunk: true,
+            data: Data([0xaa, 0xbb])
+        )
+
+        let encoded = chunk.encode()
+        #expect(encoded.count == 44)
+        #expect(encoded[0] == 0x46)
+        #expect(Data(encoded[1..<17]) == Data([
+            0x0f, 0x8f, 0xad, 0x5b, 0xd9, 0xcb, 0x46, 0x9f,
+            0xa1, 0x65, 0x70, 0x86, 0x77, 0x28, 0x95, 0x0e
+        ]))
+        #expect(Data(encoded[17..<33]) == Data([
+            0x9f, 0x2c, 0x4a, 0x71, 0xb8, 0xe3, 0x4d, 0x65,
+            0x9f, 0x2c, 0x4a, 0x71, 0xb8, 0xe3, 0xd6, 0x50
+        ]))
+        #expect(Data(encoded[33..<41]) == Data([1, 2, 3, 4, 5, 6, 7, 8]))
+        #expect(encoded[41] == 0x01)
+        #expect(Data(encoded[42...]) == Data([0xaa, 0xbb]))
+        #expect(try RelayFileChunk.decode(encoded) == chunk)
+
+        #expect(throws: RelayFileChunkError.tooShort(41)) {
+            _ = try RelayFileChunk.decode(Data(repeating: 0, count: 41))
+        }
+        #expect(throws: RelayFileChunkError.invalidMagic(0x7b)) {
+            _ = try RelayFileChunk.decode(Data(repeating: 0x7b, count: 42))
+        }
+        #expect(throws: RelayFileChunkError.chunkTooLarge(RelayFileChunk.maxChunkBytes + 1)) {
+            _ = try RelayFileChunk(
+                transferId: transferId,
+                fileId: fileId,
+                offset: 0,
+                isLastChunk: false,
+                data: Data(repeating: 0, count: RelayFileChunk.maxChunkBytes + 1)
+            )
+        }
+    }
+
+    @Test("Multi-chunk file streams in order and completes")
+    func multiChunkStreaming() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let contents = Data((0..<(RelayFileChunk.maxChunkBytes + 1_000)).map { UInt8($0 & 0xff) })
+        let offer = makeOffer(name: "payload.bin", data: contents)
+        let file = try #require(offer.files.first)
+        let receiver = RelayFileReceiver()
+        receiver.registerOffer(offer)
+
+        let first = try RelayFileChunk(
+            transferId: offer.transferId,
+            fileId: file.fileId,
+            offset: 0,
+            isLastChunk: false,
+            data: contents.prefix(RelayFileChunk.maxChunkBytes)
+        )
+        let second = try RelayFileChunk(
+            transferId: offer.transferId,
+            fileId: file.fileId,
+            offset: UInt64(RelayFileChunk.maxChunkBytes),
+            isLastChunk: true,
+            data: contents.suffix(1_000)
+        )
+
+        // A chunk before offset 0 is rejected.
+        #expect(throws: RelayFileReceiverError.outOfOrderOffset(
+            expected: 0,
+            actual: UInt64(RelayFileChunk.maxChunkBytes)
+        )) {
+            _ = try receiver.ingest(second, destinationDirectory: directory)
+        }
+        #expect(try receiver.ingest(first, destinationDirectory: directory) == nil)
+        let completed = try #require(
+            try receiver.ingest(second, destinationDirectory: directory)
+        )
+        #expect(completed.transferId == offer.transferId)
+        #expect(completed.fileId == file.fileId)
+        #expect(completed.size == Int64(contents.count))
+        #expect(completed.sha256 == file.sha256)
+        #expect(try Data(contentsOf: completed.url) == contents)
+        #expect(completed.url.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL)
+    }
+
+    @Test("Zero-byte file is one empty last chunk")
+    func zeroByteFile() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let offer = makeOffer(name: "empty.txt", data: Data())
+        let file = try #require(offer.files.first)
+        let receiver = RelayFileReceiver()
+        receiver.registerOffer(offer)
+
+        let chunk = try RelayFileChunk(
+            transferId: offer.transferId,
+            fileId: file.fileId,
+            offset: 0,
+            isLastChunk: true,
+            data: Data()
+        )
+        let completed = try #require(try receiver.ingest(chunk, destinationDirectory: directory))
+        #expect(completed.size == 0)
+        #expect(completed.sha256 == SHA256Hash.hex(Data()))
+        #expect(try Data(contentsOf: completed.url).isEmpty)
+        #expect(completed.url.lastPathComponent == "empty.txt")
+    }
+
+    @Test("SHA-256 mismatch deletes the temporary file")
+    func hashMismatchCleanup() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let actual = Data(repeating: 0x42, count: 1_000)
+        let offer = FileOfferPayload(
+            transferId: UUID(),
+            files: [
+                OfferedFile(
+                    fileId: UUID(),
+                    name: "wrong.txt",
+                    size: Int64(actual.count),
+                    sha256: SHA256Hash.hex(Data("different".utf8))
+                )
+            ]
+        )
+        let file = try #require(offer.files.first)
+        let receiver = RelayFileReceiver()
+        receiver.registerOffer(offer)
+
+        let chunk = try RelayFileChunk(
+            transferId: offer.transferId,
+            fileId: file.fileId,
+            offset: 0,
+            isLastChunk: true,
+            data: actual
+        )
+        #expect(throws: RelayFileReceiverError.hashMismatch(
+            expected: file.sha256,
+            actual: SHA256Hash.hex(actual)
+        )) {
+            _ = try receiver.ingest(chunk, destinationDirectory: directory)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
+    @Test("Path traversal in the offered name cannot escape the destination")
+    func pathTraversal() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let contents = Data("safe contents".utf8)
+        let offer = makeOffer(name: "../../../evil.txt", data: contents)
+        let file = try #require(offer.files.first)
+        let receiver = RelayFileReceiver()
+        receiver.registerOffer(offer)
+
+        let chunk = try RelayFileChunk(
+            transferId: offer.transferId,
+            fileId: file.fileId,
+            offset: 0,
+            isLastChunk: true,
+            data: contents
+        )
+        let completed = try #require(try receiver.ingest(chunk, destinationDirectory: directory))
+        #expect(completed.url.lastPathComponent == "evil.txt")
+        #expect(completed.url.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL)
+        #expect(try Data(contentsOf: completed.url) == contents)
+    }
+}
+
 // MARK: - Transport plumbing
 
 @Suite("Transport plumbing")
