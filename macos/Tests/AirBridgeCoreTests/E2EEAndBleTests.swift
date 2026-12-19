@@ -513,6 +513,65 @@ struct RelayFileChunkTests {
         #expect(completed.url.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL)
         #expect(try Data(contentsOf: completed.url) == contents)
     }
+
+    @Test("Large 22 MiB multi-chunk file streams in order with verified SHA-256")
+    func largeMultiChunkStreaming() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let chunkSize = RelayFileChunk.maxChunkBytes
+        let chunkCount = 88
+        let totalSize = chunkSize * chunkCount
+        var contents = Data()
+        contents.reserveCapacity(totalSize)
+        var chunks: [Data] = []
+        chunks.reserveCapacity(chunkCount)
+        for index in 0..<chunkCount {
+            var block = Data(count: chunkSize)
+            block.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                let seed = UInt8((index * 31) & 0xff)
+                for offset in 0..<chunkSize {
+                    base[offset] = seed &+ UInt8(offset & 0xff)
+                }
+            }
+            chunks.append(block)
+            contents.append(block)
+        }
+        #expect(contents.count == 22 * 1024 * 1024)
+
+        let offer = makeOffer(name: "large-video.mp4", data: contents)
+        let file = try #require(offer.files.first)
+        let receiver = RelayFileReceiver()
+        receiver.registerOffer(offer)
+
+        var completed: CompletedRelayFile?
+        var offset: UInt64 = 0
+        for (index, block) in chunks.enumerated() {
+            let isLast = index == chunkCount - 1
+            let chunk = try RelayFileChunk(
+                transferId: offer.transferId,
+                fileId: file.fileId,
+                offset: offset,
+                isLastChunk: isLast,
+                data: block
+            )
+            let result = try receiver.ingest(chunk, destinationDirectory: directory)
+            if isLast {
+                completed = result
+            } else {
+                #expect(result == nil)
+            }
+            offset += UInt64(block.count)
+        }
+
+        let finished = try #require(completed)
+        #expect(finished.transferId == offer.transferId)
+        #expect(finished.fileId == file.fileId)
+        #expect(finished.size == Int64(totalSize))
+        #expect(finished.sha256 == file.sha256)
+        #expect(try Data(contentsOf: finished.url) == contents)
+    }
 }
 
 // MARK: - Transport plumbing

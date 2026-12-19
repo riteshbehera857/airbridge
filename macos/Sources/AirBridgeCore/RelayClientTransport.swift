@@ -83,7 +83,8 @@ public actor RelayClientTransport {
         self.onBinaryPayload = onBinaryPayload
 
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 60
+        configuration.timeoutIntervalForRequest = 300
+        configuration.timeoutIntervalForResource = 0
         configuration.waitsForConnectivity = false
         self.session = URLSession(configuration: configuration)
     }
@@ -160,6 +161,15 @@ public actor RelayClientTransport {
         e2ee = nil
         connectedPeer = nil
         task.resume()
+
+        let pingTask = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(25))
+                if Task.isCancelled { break }
+                task.sendPing { _ in }
+            }
+        }
+        defer { pingTask.cancel() }
 
         var established = false
         while !stopped && !Task.isCancelled {

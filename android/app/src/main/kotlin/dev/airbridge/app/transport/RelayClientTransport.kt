@@ -9,11 +9,13 @@ import dev.airbridge.core.RelayRole
 import dev.airbridge.core.RelayRoom
 import dev.airbridge.core.TrustStore
 import dev.airbridge.core.TrustedPeer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -53,6 +55,8 @@ class RelayClientTransport(
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
         .pingInterval(30, TimeUnit.SECONDS)
         .build()
 
@@ -178,10 +182,12 @@ class RelayClientTransport(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                onStatus("Relay closed ($code): $reason")
                 closed.complete(Unit)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                onStatus("Relay error: ${t.message ?: t.javaClass.simpleName}")
                 closed.complete(Unit)
             }
         }
@@ -330,15 +336,41 @@ class RelayClientTransport(
      */
     suspend fun sendRawPayload(data: ByteArray) {
         sendMutex.withLock {
-            val frame = synchronized(stateLock) {
-                val current = session ?: throw RelayTransportException("not connected")
-                RelayFrame.DataPayload(current.seal(data)).encode()
+            while (true) {
+                if (!currentCoroutineContext().isActive) {
+                    throw CancellationException()
+                }
+                val (liveSocket, liveSession) = synchronized(stateLock) { socket to session }
+                if (stopped || liveSocket == null || liveSession == null) {
+                    throw RelayTransportException("not connected")
+                }
+                if (liveSocket.queueSize() < MAX_BUFFERED_BYTES) break
+                delay(15L)
             }
-            val current = synchronized(stateLock) { socket }
-                ?: throw RelayTransportException("not connected")
+            val (current, frame) = synchronized(stateLock) {
+                val currentSession = session ?: throw RelayTransportException("not connected")
+                val liveSocket = socket ?: throw RelayTransportException("not connected")
+                if (stopped) throw RelayTransportException("not connected")
+                liveSocket to RelayFrame.DataPayload(currentSession.seal(data)).encode()
+            }
             if (!current.send(frame.toByteString())) {
                 throw RelayTransportException("relay write failed")
             }
+        }
+    }
+
+    suspend fun flushQueue(timeoutMillis: Long = 120_000L) {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val liveSocket = synchronized(stateLock) {
+                if (stopped || session == null) null else socket
+            } ?: throw RelayTransportException("not connected")
+            if (liveSocket.queueSize() == 0L) return
+            if (System.nanoTime() >= deadline) {
+                throw RelayTransportException("relay flush timed out")
+            }
+            delay(25L)
         }
     }
 
@@ -366,6 +398,7 @@ class RelayClientTransport(
     companion object {
         const val INITIAL_BACKOFF_MILLIS = 2_000L
         const val MAXIMUM_BACKOFF_MILLIS = 30_000L
+        const val MAX_BUFFERED_BYTES = 1L * 1024 * 1024
         private const val CLOSE_NORMAL = 1000
         private const val CLOSE_UNSUPPORTED = 1003
 

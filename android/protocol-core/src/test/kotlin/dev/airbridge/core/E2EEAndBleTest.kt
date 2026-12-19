@@ -559,6 +559,54 @@ class RelayFileChunkTest {
         assertEquals(directory.toAbsolutePath(), completed.path.parent.toAbsolutePath())
         assertArrayEquals(contents, Files.readAllBytes(completed.path))
     }
+
+    @Test
+    fun `large 22 MiB multi-chunk file streams in order with verified sha-256`() {
+        val chunkSize = RelayFileChunk.MAX_CHUNK_BYTES
+        val chunkCount = 88
+        val totalSize = chunkSize * chunkCount
+        val contents = ByteArray(totalSize)
+        for (index in 0 until chunkCount) {
+            val seed = (index * 31) and 0xff
+            val base = index * chunkSize
+            for (offset in 0 until chunkSize) {
+                contents[base + offset] = ((seed + (offset and 0xff)) and 0xff).toByte()
+            }
+        }
+        assertEquals(22 * 1024 * 1024, contents.size)
+
+        val offer = makeOffer(name = "large-video.mp4", data = contents)
+        val file = offer.files.first()
+        val transferId = UUID.fromString(offer.transferId)
+        val fileId = UUID.fromString(file.fileId)
+        val receiver = RelayFileReceiver()
+        receiver.registerOffer(offer)
+
+        var completed: CompletedRelayFile? = null
+        var offset = 0L
+        for (index in 0 until chunkCount) {
+            val start = index * chunkSize
+            val block = contents.copyOfRange(start, start + chunkSize)
+            val isLast = index == chunkCount - 1
+            val result = receiver.ingest(
+                RelayFileChunk(transferId, fileId, offset, isLast, block),
+                directory
+            )
+            if (isLast) {
+                completed = result
+            } else {
+                assertNull(result)
+            }
+            offset += block.size
+        }
+
+        val finished = completed!!
+        assertEquals(offer.transferId, finished.transferId.toString())
+        assertEquals(file.fileId, finished.fileId.toString())
+        assertEquals(totalSize.toLong(), finished.size)
+        assertEquals(file.sha256, finished.sha256)
+        assertArrayEquals(contents, Files.readAllBytes(finished.path))
+    }
 }
 
 // MARK: - Vector location

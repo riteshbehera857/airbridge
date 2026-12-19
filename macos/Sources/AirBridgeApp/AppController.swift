@@ -46,6 +46,30 @@ final class AppController: ObservableObject {
     private static let maxClipboardHistoryItems = 15
     private static let otpExpirySeconds: TimeInterval = 180
     private static let maxClipboardCacheImages = 25
+    private static let relayWindowChunks = 8
+    private static let relayMaxInFlightWindows = 2
+    private static let relayPongTimeout: Duration = .seconds(45)
+
+    private final class RelayPongWaiter {
+        var resolved = false
+        var error: Error?
+        var continuation: CheckedContinuation<Void, Error>?
+        var timeoutTask: Task<Void, Never>?
+
+        func resolve(with result: Result<Void, Error>) {
+            guard !resolved else { return }
+            resolved = true
+            timeoutTask?.cancel()
+            timeoutTask = nil
+            if case .failure(let err) = result {
+                error = err
+            }
+            if let cont = continuation {
+                continuation = nil
+                cont.resume(with: result)
+            }
+        }
+    }
 
     private enum TransportTiming {
         static let lanKeepaliveInterval: Duration = .seconds(10)
@@ -220,6 +244,10 @@ final class AppController: ObservableObject {
     private var relayTransportURL: String?
     private var relayTargetPeerId: UUID?
     private var updatingOffLanTransports = false
+    private var relayBinaryContinuation: AsyncStream<(Data, TrustedPeer)>.Continuation?
+    private var relayBinaryConsumerTask: Task<Void, Never>?
+    private var pendingRelayPongs: [String: RelayPongWaiter] = [:]
+    private var relayWindowCounter: UInt64 = 0
 
     // Intelligent transport switching: LAN discovery, hints and upgrades.
     private var pathMonitor: NWPathMonitor?
@@ -324,6 +352,7 @@ final class AppController: ObservableObject {
         ringResetTask?.cancel()
         lanUpgradeCheckTask?.cancel()
         pathMonitor?.cancel()
+        stopRelay()
         NSApplication.shared.terminate(nil)
     }
 
@@ -797,8 +826,8 @@ final class AppController: ObservableObject {
             try await reply(
                 ControlEnvelope(payload: .pong(PongPayload(nonce: ping.nonce)))
             )
-        case .pong:
-            break
+        case .pong(let pong):
+            pendingRelayPongs.removeValue(forKey: pong.nonce)?.resolve(with: .success(()))
         case .deviceStatus(let payload):
             deviceStatus.apply(payload)
         case .clipboardSet(let payload):
@@ -1017,6 +1046,14 @@ final class AppController: ObservableObject {
             return
         }
         stopRelay()
+        let (binaryStream, binaryContinuation) = AsyncStream<(Data, TrustedPeer)>.makeStream()
+        relayBinaryContinuation = binaryContinuation
+        relayBinaryConsumerTask = Task { @MainActor [weak self] in
+            for await (data, peer) in binaryStream {
+                guard !Task.isCancelled, let self else { break }
+                await self.handleRelayBinaryPayload(data, peer: peer)
+            }
+        }
         let transport = RelayClientTransport(
             identity: identity,
             trustStore: trustStore,
@@ -1037,8 +1074,12 @@ final class AppController: ObservableObject {
                 }
             },
             onBinaryPayload: { [weak self] data, peer in
-                Task { @MainActor in
-                    await self?.handleBinaryPayload(data, peer: peer, via: .relay)
+                if data.first == LanEndpointHint.magic {
+                    Task { @MainActor in
+                        await self?.handleLanEndpointHint(data, from: peer)
+                    }
+                } else {
+                    binaryContinuation.yield((data, peer))
                 }
             }
         )
@@ -1049,12 +1090,25 @@ final class AppController: ObservableObject {
     }
 
     private func stopRelay() {
+        relayBinaryContinuation?.finish()
+        relayBinaryContinuation = nil
+        relayBinaryConsumerTask?.cancel()
+        relayBinaryConsumerTask = nil
+        failAllPendingRelayPongs(with: AppError.notConnected)
         guard let transport = relayTransport else { return }
         relayTransport = nil
         relayPeer = nil
         relayTransportURL = nil
         relayTargetPeerId = nil
         Task { await transport.stop() }
+    }
+
+    private func failAllPendingRelayPongs(with error: Error) {
+        let waiters = pendingRelayPongs
+        pendingRelayPongs.removeAll()
+        for waiter in waiters.values {
+            waiter.resolve(with: .failure(error))
+        }
     }
 
     private func handleOffLanConnected(_ peer: TrustedPeer, via transport: ActiveTransport) {
@@ -1078,6 +1132,7 @@ final class AppController: ObservableObject {
             removedPeerId = relayPeer?.deviceId
             relayPeer = nil
             activeOutgoingRelayTransfers.removeAll()
+            failAllPendingRelayPongs(with: AppError.notConnected)
         case .lan:
             return
         }
@@ -2469,6 +2524,15 @@ final class AppController: ObservableObject {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
 
+        var inFlightWindows: [(nonce: String, waiter: RelayPongWaiter)] = []
+        var chunksSincePing = 0
+        defer {
+            for (nonce, waiter) in inFlightWindows {
+                pendingRelayPongs.removeValue(forKey: nonce)
+                waiter.resolve(with: .failure(CancellationError()))
+            }
+        }
+
         var offset: UInt64 = 0
         while true {
             try Task.checkCancellation()
@@ -2495,7 +2559,73 @@ final class AppController: ObservableObject {
                 totalBytes: totalBytes,
                 force: isLast
             )
+            chunksSincePing += 1
+            if !isLast, chunksSincePing >= Self.relayWindowChunks {
+                chunksSincePing = 0
+                relayWindowCounter &+= 1
+                let nonce = "rw-\(relayWindowCounter)"
+                let waiter = RelayPongWaiter()
+                pendingRelayPongs[nonce] = waiter
+                do {
+                    try await relay.send(
+                        ControlEnvelope(payload: .ping(PingPayload(nonce: nonce)))
+                    )
+                } catch {
+                    pendingRelayPongs.removeValue(forKey: nonce)
+                    waiter.resolve(with: .failure(error))
+                    throw error
+                }
+                inFlightWindows.append((nonce: nonce, waiter: waiter))
+                while inFlightWindows.count >= Self.relayMaxInFlightWindows {
+                    try Task.checkCancellation()
+                    let oldest = inFlightWindows.removeFirst()
+                    try await awaitRelayPong(nonce: oldest.nonce, waiter: oldest.waiter)
+                }
+            }
             if isLast { break }
+        }
+        while !inFlightWindows.isEmpty {
+            try Task.checkCancellation()
+            let oldest = inFlightWindows.removeFirst()
+            try await awaitRelayPong(nonce: oldest.nonce, waiter: oldest.waiter)
+        }
+    }
+
+    private func awaitRelayPong(nonce: String, waiter: RelayPongWaiter) async throws {
+        try Task.checkCancellation()
+        if waiter.resolved {
+            if let error = waiter.error { throw error }
+            return
+        }
+        waiter.timeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.relayPongTimeout)
+            guard !Task.isCancelled else { return }
+            self?.pendingRelayPongs.removeValue(forKey: nonce)?.resolve(with: .failure(AppError.timeout))
+        }
+        defer {
+            waiter.timeoutTask?.cancel()
+            waiter.timeoutTask = nil
+            pendingRelayPongs.removeValue(forKey: nonce)
+        }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if waiter.resolved {
+                    if let error = waiter.error {
+                        continuation.resume(throwing: error)
+                    } else {
+                        continuation.resume()
+                    }
+                } else if Task.isCancelled {
+                    waiter.resolve(with: .failure(CancellationError()))
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    waiter.continuation = continuation
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.pendingRelayPongs.removeValue(forKey: nonce)?.resolve(with: .failure(CancellationError()))
+            }
         }
     }
 

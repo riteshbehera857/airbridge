@@ -51,6 +51,7 @@ import dev.airbridge.app.relay.PhoneRinger
 import dev.airbridge.app.transport.BleCentralTransport
 import dev.airbridge.app.transport.ContinuityTransport
 import dev.airbridge.app.transport.RelayClientTransport
+import dev.airbridge.app.transport.RelayTransportException
 import dev.airbridge.app.ui.MainActivity
 import dev.airbridge.app.util.truncateUtf8
 import dev.airbridge.core.AcceptedFile
@@ -108,6 +109,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -115,10 +117,12 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.ArrayDeque
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Persistent foreground relay (PROTOCOL §3): mDNS discovery, the pinned mutual-TLS
@@ -192,8 +196,13 @@ class AirBridgeService : Service() {
     private val cancelledTransfers: MutableSet<String> = Collections.synchronizedSet(HashSet())
     private val incomingCompletedBytes = ConcurrentHashMap<String, Long>()
     private val incomingTrackers = ConcurrentHashMap<String, TransferProgressTracker>()
-    private val relayBinaryInbox = Channel<ByteArray>(Channel.UNLIMITED)
+    private val relayBinaryInbox = Channel<ByteArray>(capacity = 16)
     private val relayFileReceiver = RelayFileReceiver()
+    private val pendingRelayPongs = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+    private val relayWindowNonceCounter = AtomicLong(0L)
+    private val outgoingDir: File by lazy {
+        File(cacheDir, "outgoing")
+    }
 
     private val lanHints = ConcurrentHashMap<String, LanEndpointHint>()
     private val lastLanUpgradeAttempt = ConcurrentHashMap<String, Long>()
@@ -243,6 +252,7 @@ class AirBridgeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        pruneOutgoingCache()
         phoneRinger = PhoneRinger(this)
         ensureNotificationChannel()
     }
@@ -272,6 +282,7 @@ class AirBridgeService : Service() {
         stopBle()
         stopRelay()
         scope.cancel()
+        relayBinaryInbox.cancel()
         try {
             server?.close()
         } catch (_: Exception) {
@@ -990,6 +1001,7 @@ class AirBridgeService : Service() {
                 val removedId = relayPeer?.deviceId
                 relayPeer = null
                 activeOutgoingRelayTransfers.clear()
+                failPendingRelayPongs(RelayTransportException("Relay disconnected"))
                 if (removedId != null && blePeer?.deviceId != removedId) {
                     lanHints.remove(removedId)
                 }
@@ -1005,7 +1017,9 @@ class AirBridgeService : Service() {
                 if (data.isNotEmpty() && data[0] == LanEndpointHint.MAGIC) {
                     scope.launch { handleLanEndpointHint(data, peer) }
                 } else {
-                    relayBinaryInbox.trySend(data)
+                    runCatching {
+                        runBlocking { relayBinaryInbox.send(data) }
+                    }
                 }
             },
             onStatus = { message -> Log.i(TAG, "Relay: $message") }
@@ -1017,12 +1031,20 @@ class AirBridgeService : Service() {
     }
 
     private fun stopRelay() {
+        failPendingRelayPongs(RelayTransportException("Relay disconnected"))
         val transport = relayTransport ?: return
         relayTransport = null
         relayPeer = null
         relayTargetUrl = null
         relayTargetPeerId = null
         transport.stop()
+    }
+
+    private fun failPendingRelayPongs(error: Exception) {
+        val keys = pendingRelayPongs.keys.toList()
+        for (key in keys) {
+            pendingRelayPongs.remove(key)?.completeExceptionally(error)
+        }
     }
 
     /** Recomputes the preferred link according to [TransportMode]; AUTO is LAN > Relay > Bluetooth. */
@@ -1343,7 +1365,7 @@ class AirBridgeService : Service() {
 
         when (val payload = envelope.payload) {
             is PingPayload -> respond(PongPayload(payload.nonce), controlSession, continuity)
-            is PongPayload -> Unit
+            is PongPayload -> pendingRelayPongs.remove(payload.nonce)?.complete(Unit)
             is DeviceStatusPayload -> container.state.setPeerStatus(
                 dev.airbridge.app.PeerStatus(
                     battery = payload.battery,
@@ -2001,6 +2023,7 @@ class AirBridgeService : Service() {
                 pendingResponses.remove(transferId)
                 activeTransferJobs.remove(transferId)
                 failOutgoingTransfer(transferId, error)
+                deleteStagedOutgoingFiles(prepared)
                 container.state.setError(error.message ?: "Relay send failed")
                 return
             }
@@ -2090,7 +2113,9 @@ class AirBridgeService : Service() {
         } finally {
             activeTransferJobs.remove(transferId)
             pendingResponses.remove(transferId)
+            outgoingFiles.remove(transferId)
             cancelledTransfers.remove(transferId)
+            deleteStagedOutgoingFiles(prepared)
             if (isRelayTransfer) {
                 activeOutgoingRelayTransfers.remove(transferId)
                 yieldRelayIfIdle()
@@ -2172,28 +2197,74 @@ class AirBridgeService : Service() {
                 ).encode()
             )
             onProgress(0L)
+            relay.flushQueue(RELAY_FILE_COMPLETE_TIMEOUT_MILLIS)
             return
         }
-        prepared.file.inputStream().use { input ->
-            var offset = 0L
-            val buffer = ByteArray(RelayFileChunk.MAX_CHUNK_BYTES)
-            while (offset < size) {
+        val inFlightWindows = ArrayDeque<Pair<String, CompletableDeferred<Unit>>>()
+        var chunksSincePing = 0
+
+        suspend fun awaitOldestWindow() {
+            val (nonce, deferred) = inFlightWindows.removeFirst()
+            try {
+                withTimeoutOrNull(RELAY_PONG_TIMEOUT_MILLIS) {
+                    deferred.await()
+                } ?: throw IllegalStateException("Relay peer stopped acknowledging chunks")
+            } finally {
+                pendingRelayPongs.remove(nonce, deferred)
+            }
+        }
+
+        try {
+            prepared.file.inputStream().use { input ->
+                var offset = 0L
+                val buffer = ByteArray(RelayFileChunk.MAX_CHUNK_BYTES)
+                while (offset < size) {
+                    if (transferId in cancelledTransfers) throw FileTransferException.Cancelled()
+                    val read = input.read(buffer)
+                    if (read <= 0) throw IllegalStateException("Could not read ${prepared.name}")
+                    val isLast = offset + read >= size
+                    relay.sendRawPayload(
+                        RelayFileChunk(
+                            transferId = transferUuid,
+                            fileId = fileUuid,
+                            offset = offset,
+                            isLastChunk = isLast,
+                            data = buffer.copyOf(read)
+                        ).encode()
+                    )
+                    offset += read
+                    onProgress(offset)
+                    chunksSincePing += 1
+                    if (!isLast && chunksSincePing >= RELAY_WINDOW_CHUNKS) {
+                        chunksSincePing = 0
+                        val nonce = "rw-${relayWindowNonceCounter.incrementAndGet()}"
+                        val deferred = CompletableDeferred<Unit>()
+                        pendingRelayPongs[nonce] = deferred
+                        try {
+                            relay.send(ControlEnvelope.create(PingPayload(nonce)))
+                        } catch (error: Exception) {
+                            pendingRelayPongs.remove(nonce, deferred)
+                            throw error
+                        }
+                        inFlightWindows.addLast(nonce to deferred)
+                        while (inFlightWindows.size >= RELAY_MAX_IN_FLIGHT_WINDOWS) {
+                            if (transferId in cancelledTransfers) throw FileTransferException.Cancelled()
+                            awaitOldestWindow()
+                        }
+                    }
+                    if (isLast) break
+                }
+            }
+            while (inFlightWindows.isNotEmpty()) {
                 if (transferId in cancelledTransfers) throw FileTransferException.Cancelled()
-                val read = input.read(buffer)
-                if (read <= 0) throw IllegalStateException("Could not read ${prepared.name}")
-                val isLast = offset + read >= size
-                relay.sendRawPayload(
-                    RelayFileChunk(
-                        transferId = transferUuid,
-                        fileId = fileUuid,
-                        offset = offset,
-                        isLastChunk = isLast,
-                        data = buffer.copyOf(read)
-                    ).encode()
-                )
-                offset += read
-                onProgress(offset)
-                if (isLast) break
+                awaitOldestWindow()
+            }
+            relay.flushQueue(RELAY_FILE_COMPLETE_TIMEOUT_MILLIS)
+        } finally {
+            while (inFlightWindows.isNotEmpty()) {
+                val (nonce, deferred) = inFlightWindows.removeFirst()
+                pendingRelayPongs.remove(nonce, deferred)
+                deferred.cancel()
             }
         }
     }
@@ -2588,7 +2659,7 @@ class AirBridgeService : Service() {
 
     private fun prepareOutgoing(uri: Uri): PreparedFile? {
         val name = displayName(uri) ?: "shared_file"
-        val directory = File(cacheDir, "outgoing").apply { mkdirs() }
+        val directory = outgoingDir.apply { mkdirs() }
         val target = FilenameSanitizer
             .availablePath(FilenameSanitizer.sanitize(name), directory.toPath())
             .toFile()
@@ -2607,6 +2678,27 @@ class AirBridgeService : Service() {
             sha256 = FileTransferService.hashFile(target.toPath()),
             file = target
         )
+    }
+
+    private fun deleteStagedOutgoingFiles(files: List<PreparedFile>) {
+        val stagingRoot = outgoingDir.canonicalFile
+        for (prepared in files) {
+            runCatching {
+                if (prepared.file.canonicalFile.parentFile == stagingRoot) {
+                    prepared.file.delete()
+                }
+            }
+        }
+    }
+
+    private fun pruneOutgoingCache() {
+        runCatching {
+            val directory = outgoingDir
+            if (!directory.isDirectory) return
+            directory.listFiles()?.forEach { file ->
+                if (file.isFile) runCatching { file.delete() }
+            }
+        }
     }
 
     private fun displayName(uri: Uri): String? {
@@ -2833,7 +2925,10 @@ class AirBridgeService : Service() {
         private const val MAX_RAW_CLIPBOARD_IMAGE_BYTES = 50 * 1024 * 1024
         private const val MAX_CLIPBOARD_CACHE_FILES = 20
         private const val MISSING_RELAY_URL_ERROR = "Set a Relay URL in Settings first"
-        private const val RELAY_FILE_COMPLETE_TIMEOUT_MILLIS = 30_000L
+        private const val RELAY_FILE_COMPLETE_TIMEOUT_MILLIS = 120_000L
+        private const val RELAY_WINDOW_CHUNKS = 8
+        private const val RELAY_MAX_IN_FLIGHT_WINDOWS = 2
+        private const val RELAY_PONG_TIMEOUT_MILLIS = 45_000L
         private const val LAN_KEEPALIVE_INTERVAL_MILLIS = 10_000L
         private const val LAN_INACTIVITY_TIMEOUT_MILLIS = 25_000L
         private const val LAN_RECEIVE_TIMEOUT_MILLIS = 30_000
