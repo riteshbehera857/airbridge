@@ -24,6 +24,7 @@ airbridge/
 ├── android/                  # Android app + :protocol-core (Kotlin)
 ├── macos/                    # macOS menu-bar app + AirBridgeCore (Swift)
 ├── relay/                    # Zero-knowledge Go WebSocket blind relay server + Dockerfile
+├── relay-cloudflare/         # Zero-knowledge Cloudflare Workers + Durable Objects blind relay
 ├── protocol/
 │   └── schemas/              # Normative JSON Schema and golden vectors
 ├── docs/
@@ -54,10 +55,12 @@ AirBridge picks a transport automatically, in priority order:
 2. **Nearby Offline Bluetooth LE** — CoreBluetooth peripheral on macOS talking to an Android BLE
    GATT central. Works with no Wi-Fi and no internet at all, for clipboard, OTPs, notifications,
    calls, and battery status.
-3. **Blind E2EE Relay Server** — the Go server in `relay/`. Self-hostable with
-   `cd relay && go run .` or the included Dockerfile, and works anywhere you have connectivity
-   (5G, another Wi-Fi network). The relay only sees an opaque blinded room ID and AES-256-GCM
-   ciphertext; it never holds keys or plaintext.
+3. **Blind E2EE Relay Server** — the Go server in `relay/`, or the Cloudflare Workers +
+   Durable Objects build in `relay-cloudflare/` (fits the Workers Free plan). Self-host the Go
+   server with `cd relay && go run .` or the included Dockerfile, or deploy the Cloudflare
+   version with `cd relay-cloudflare && npx wrangler deploy`; either works anywhere you have
+   connectivity (5G, another Wi-Fi network). The relay only sees an opaque blinded room ID and
+   AES-256-GCM ciphertext; it never holds keys or plaintext.
 
 ## Prerequisites
 
@@ -98,6 +101,12 @@ only complete when the Swift and Kotlin implementations agree with those vectors
 
 ```sh
 cd relay && go test -race ./... && go build ./...
+```
+
+For the Cloudflare Workers relay:
+
+```sh
+cd relay-cloudflare && npm install && npm run typecheck && npm test && npx wrangler deploy --dry-run
 ```
 
 ### Quick start

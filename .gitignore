@@ -53,3 +53,7 @@ secrets.properties
 *.temp
 *.bak
 tmp/
+
+# Cloudflare Workers relay
+relay-cloudflare/node_modules/
+relay-cloudflare/.wrangler/

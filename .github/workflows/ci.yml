@@ -69,3 +69,27 @@ jobs:
         run: go test -v -race ./...
       - name: Build
         run: go build ./...
+
+  relay-cloudflare:
+    name: Relay / Cloudflare Workers
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: relay-cloudflare
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: relay-cloudflare/package-lock.json
+      - name: Install
+        run: npm install
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test
+        run: npm test
+      - name: Validate deploy
+        run: npx wrangler deploy --dry-run

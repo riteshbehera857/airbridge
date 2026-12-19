@@ -1,0 +1,12 @@
+name = "airbridge-relay"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+
+[[durable_objects.bindings]]
+name = "RELAY_ROOM"
+class_name = "RelayRoom"
+
+# SQLite-backed Durable Objects are required on the Workers Free plan.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RelayRoom"]
