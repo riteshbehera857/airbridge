@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -373,7 +374,16 @@ enum class PacketType(val wire: String) {
     RING_DEVICE("ring_device"),
 
     @SerialName("file_cancel")
-    FILE_CANCEL("file_cancel");
+    FILE_CANCEL("file_cancel"),
+
+    @SerialName("file_search_request")
+    FILE_SEARCH_REQUEST("file_search_request"),
+
+    @SerialName("file_search_results")
+    FILE_SEARCH_RESULTS("file_search_results"),
+
+    @SerialName("file_fetch_request")
+    FILE_FETCH_REQUEST("file_fetch_request");
 
     companion object {
         fun fromWire(wire: String): PacketType? = entries.firstOrNull { it.wire == wire }
@@ -749,6 +759,226 @@ internal object FileCancelPayloadSerializer : KSerializer<FileCancelPayload> {
     }
 }
 
+// MARK: - Payload: file search
+
+@Serializable(with = FileSearchRequestPayloadSerializer::class)
+data class FileSearchRequestPayload(
+    val requestId: String,
+    val query: String,
+    val limit: Int? = null
+) : PacketPayload {
+    init {
+        ProtocolValidation.requireCanonicalUuid(requestId, "requestId")
+        ProtocolValidation.requireByteLength(query, 1..256, "query")
+        if (limit != null && limit !in 1..25) throw ProtocolException("invalid limit")
+    }
+
+    override val type: PacketType get() = PacketType.FILE_SEARCH_REQUEST
+}
+
+internal object FileSearchRequestPayloadSerializer : KSerializer<FileSearchRequestPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.FileSearchRequestPayload")
+
+    override fun serialize(encoder: Encoder, value: FileSearchRequestPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("FileSearchRequestPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("requestId", value.requestId)
+                put("query", value.query)
+                if (value.limit != null) put("limit", value.limit)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): FileSearchRequestPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("FileSearchRequestPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("file_search_request payload must be a JSON object")
+
+        val allowed = setOf("requestId", "query", "limit")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val requestId = (obj["requestId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field requestId")
+        val query = (obj["query"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field query")
+        val limit = if ("limit" in obj) {
+            (obj["limit"] as? JsonPrimitive)?.asIntegerOrNull()
+                ?: throw ProtocolException("invalid field limit")
+        } else {
+            null
+        }
+        return FileSearchRequestPayload(requestId = requestId, query = query, limit = limit)
+    }
+}
+
+data class FileSearchResult(
+    val resultId: String,
+    val name: String,
+    val folder: String,
+    val size: Long,
+    val modifiedAt: Long,
+    val mime: String? = null
+) {
+    init {
+        ProtocolValidation.requireCanonicalUuid(resultId, "resultId")
+        ProtocolValidation.requireByteLength(name, 1..255, "name")
+        ProtocolValidation.requireByteLength(folder, 1..256, "folder")
+        ProtocolValidation.requireSafeInteger(size, "size")
+        ProtocolValidation.requireSafeInteger(modifiedAt, "modifiedAt")
+        if (mime != null) ProtocolValidation.requireByteLength(mime, 1..128, "mime")
+    }
+}
+
+@Serializable(with = FileSearchResultsPayloadSerializer::class)
+data class FileSearchResultsPayload(
+    val requestId: String,
+    val results: List<FileSearchResult>,
+    val error: String? = null
+) : PacketPayload {
+    init {
+        ProtocolValidation.requireCanonicalUuid(requestId, "requestId")
+        if (results.size !in 0..25) throw ProtocolException("invalid results")
+        if (error != null) ProtocolValidation.requireByteLength(error, 1..256, "error")
+    }
+
+    override val type: PacketType get() = PacketType.FILE_SEARCH_RESULTS
+}
+
+internal object FileSearchResultsPayloadSerializer : KSerializer<FileSearchResultsPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.FileSearchResultsPayload")
+
+    override fun serialize(encoder: Encoder, value: FileSearchResultsPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("FileSearchResultsPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("requestId", value.requestId)
+                put(
+                    "results",
+                    buildJsonArray {
+                        for (result in value.results) {
+                            add(fileSearchResultToJson(result))
+                        }
+                    }
+                )
+                if (value.error != null) put("error", value.error)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): FileSearchResultsPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("FileSearchResultsPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("file_search_results payload must be a JSON object")
+
+        val allowed = setOf("requestId", "results", "error")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val requestId = (obj["requestId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field requestId")
+        val resultsElement = obj["results"] as? JsonArray
+            ?: throw ProtocolException("invalid field results")
+        val results = resultsElement.map { fileSearchResultFromJson(it) }
+        val error = if ("error" in obj) {
+            (obj["error"] as? JsonPrimitive)?.asStringOrNull()
+                ?: throw ProtocolException("invalid field error")
+        } else {
+            null
+        }
+        return FileSearchResultsPayload(requestId = requestId, results = results, error = error)
+    }
+}
+
+private fun fileSearchResultToJson(result: FileSearchResult): JsonObject = buildJsonObject {
+    put("resultId", result.resultId)
+    put("name", result.name)
+    put("folder", result.folder)
+    put("size", result.size)
+    put("modifiedAt", result.modifiedAt)
+    if (result.mime != null) put("mime", result.mime)
+}
+
+private fun fileSearchResultFromJson(element: JsonElement): FileSearchResult {
+    val obj = element as? JsonObject
+        ?: throw ProtocolException("invalid field results")
+
+    val allowed = setOf("resultId", "name", "folder", "size", "modifiedAt", "mime")
+    val extra = obj.keys.firstOrNull { it !in allowed }
+    if (extra != null) throw ProtocolException("unexpected field $extra")
+
+    val resultId = (obj["resultId"] as? JsonPrimitive)?.asStringOrNull()
+        ?: throw ProtocolException("invalid field resultId")
+    val name = (obj["name"] as? JsonPrimitive)?.asStringOrNull()
+        ?: throw ProtocolException("invalid field name")
+    val folder = (obj["folder"] as? JsonPrimitive)?.asStringOrNull()
+        ?: throw ProtocolException("invalid field folder")
+    val size = (obj["size"] as? JsonPrimitive)?.asLongOrNull()
+        ?: throw ProtocolException("invalid field size")
+    val modifiedAt = (obj["modifiedAt"] as? JsonPrimitive)?.asLongOrNull()
+        ?: throw ProtocolException("invalid field modifiedAt")
+    val mime = if ("mime" in obj) {
+        (obj["mime"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field mime")
+    } else {
+        null
+    }
+    return FileSearchResult(
+        resultId = resultId,
+        name = name,
+        folder = folder,
+        size = size,
+        modifiedAt = modifiedAt,
+        mime = mime
+    )
+}
+
+@Serializable(with = FileFetchRequestPayloadSerializer::class)
+data class FileFetchRequestPayload(val resultId: String) : PacketPayload {
+    init {
+        ProtocolValidation.requireCanonicalUuid(resultId, "resultId")
+    }
+
+    override val type: PacketType get() = PacketType.FILE_FETCH_REQUEST
+}
+
+internal object FileFetchRequestPayloadSerializer : KSerializer<FileFetchRequestPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.FileFetchRequestPayload")
+
+    override fun serialize(encoder: Encoder, value: FileFetchRequestPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("FileFetchRequestPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("resultId", value.resultId)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): FileFetchRequestPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("FileFetchRequestPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("file_fetch_request payload must be a JSON object")
+
+        val allowed = setOf("resultId")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val resultId = (obj["resultId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field resultId")
+        return FileFetchRequestPayload(resultId = resultId)
+    }
+}
+
 // MARK: - Payload: open URL / ring device
 
 @Serializable(with = OpenUrlPayloadSerializer::class)
@@ -964,6 +1194,9 @@ internal fun serializerFor(type: PacketType): KSerializer<out PacketPayload> = w
     PacketType.OPEN_URL -> OpenUrlPayload.serializer()
     PacketType.RING_DEVICE -> RingDevicePayload.serializer()
     PacketType.FILE_CANCEL -> FileCancelPayload.serializer()
+    PacketType.FILE_SEARCH_REQUEST -> FileSearchRequestPayload.serializer()
+    PacketType.FILE_SEARCH_RESULTS -> FileSearchResultsPayload.serializer()
+    PacketType.FILE_FETCH_REQUEST -> FileFetchRequestPayload.serializer()
 }
 
 internal object ControlEnvelopeSerializer : KSerializer<ControlEnvelope> {
@@ -1019,3 +1252,7 @@ internal object ControlEnvelopeSerializer : KSerializer<ControlEnvelope> {
 }
 
 private fun JsonPrimitive.asStringOrNull(): String? = if (isString) content else null
+
+private fun JsonPrimitive.asIntegerOrNull(): Int? = if (isString) null else intOrNull
+
+private fun JsonPrimitive.asLongOrNull(): Long? = if (isString) null else longOrNull

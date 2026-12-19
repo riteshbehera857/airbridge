@@ -86,7 +86,7 @@ class GoldenVectorTest {
     fun controlPacketVectors() {
         val file = load(ControlVectorFile.serializer(), "control_packets.json")
         assertEquals(1, file.protocolVersion)
-        assertEquals(19, file.vectors.size)
+        assertEquals(22, file.vectors.size)
         assertEquals(
             PacketType.entries.toSet(),
             file.vectors.map { it.envelope.type }.toSet(),
@@ -256,6 +256,216 @@ class GoldenVectorTest {
 
         val extraField =
             """{"v":1,"id":"00000000-0000-4000-8000-000000000019","ts":1797465600019,"type":"file_cancel","payload":{"transferId":"$transferId","reason":"user_cancelled","extra":true}}"""
+        assertThrows<ProtocolException> { ControlEnvelope.decode(extraField) }
+        assertThrows<ProtocolException> { vectorJson.decodeFromString(ControlEnvelope.serializer(), extraField) }
+    }
+
+    @Test
+    fun fileSearchRequestPayloadValidation() {
+        val requestId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        val uppercaseRequestId = "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"
+
+        val withLimit = FileSearchRequestPayload(requestId = requestId, query = "resume pdf", limit = 10)
+        val withLimitJson = Json.encodeToString(FileSearchRequestPayload.serializer(), withLimit)
+        assertEquals(withLimit, Json.decodeFromString(FileSearchRequestPayload.serializer(), withLimitJson))
+        assertEquals(1, FileSearchRequestPayload(requestId = requestId, query = "resume pdf", limit = 1).limit)
+        assertEquals(25, FileSearchRequestPayload(requestId = requestId, query = "resume pdf", limit = 25).limit)
+
+        val withoutLimit = FileSearchRequestPayload(requestId = requestId, query = "resume pdf")
+        val withoutLimitJson = Json.encodeToString(FileSearchRequestPayload.serializer(), withoutLimit)
+        assertFalse(withoutLimitJson.contains("limit"), "null limit must be omitted: $withoutLimitJson")
+        assertEquals(withoutLimit, Json.decodeFromString(FileSearchRequestPayload.serializer(), withoutLimitJson))
+
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(
+                FileSearchRequestPayload.serializer(),
+                """{"requestId":"$requestId","query":"resume pdf","limit":null}"""
+            )
+        }
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(
+                FileSearchRequestPayload.serializer(),
+                """{"requestId":"$requestId","query":"resume pdf","limit":0}"""
+            )
+        }
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(
+                FileSearchRequestPayload.serializer(),
+                """{"requestId":"$requestId","query":"resume pdf","limit":26}"""
+            )
+        }
+        assertThrows<ProtocolException> { FileSearchRequestPayload(requestId = requestId, query = "resume pdf", limit = 0) }
+        assertThrows<ProtocolException> { FileSearchRequestPayload(requestId = requestId, query = "resume pdf", limit = 26) }
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(
+                FileSearchRequestPayload.serializer(),
+                """{"requestId":"$requestId","query":"resume pdf","limit":10.5}"""
+            )
+        }
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(
+                FileSearchRequestPayload.serializer(),
+                """{"requestId":"$requestId","query":"resume pdf","limit":"10"}"""
+            )
+        }
+
+        assertThrows<ProtocolException> { FileSearchRequestPayload(requestId = requestId, query = "") }
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(
+                FileSearchRequestPayload.serializer(),
+                """{"requestId":"$requestId","query":""}"""
+            )
+        }
+
+        val query257 = "q".repeat(257)
+        assertEquals(257, query257.toByteArray(Charsets.UTF_8).size)
+        assertThrows<ProtocolException> { FileSearchRequestPayload(requestId = requestId, query = query257) }
+        val multiByte257 = "\u00e9".repeat(128) + "a"
+        assertEquals(257, multiByte257.toByteArray(Charsets.UTF_8).size)
+        assertThrows<ProtocolException> { FileSearchRequestPayload(requestId = requestId, query = multiByte257) }
+
+        assertThrows<ProtocolException> { FileSearchRequestPayload(requestId = uppercaseRequestId, query = "resume pdf") }
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(
+                FileSearchRequestPayload.serializer(),
+                """{"requestId":"$uppercaseRequestId","query":"resume pdf"}"""
+            )
+        }
+
+        val extraField =
+            """{"v":1,"id":"00000000-0000-4000-8000-000000000020","ts":1797465600020,"type":"file_search_request","payload":{"requestId":"$requestId","query":"resume pdf","limit":10,"extra":true}}"""
+        assertThrows<ProtocolException> { ControlEnvelope.decode(extraField) }
+        assertThrows<ProtocolException> { vectorJson.decodeFromString(ControlEnvelope.serializer(), extraField) }
+    }
+
+    @Test
+    fun fileSearchResultsPayloadValidation() {
+        val requestId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        val resultId = "11111111-aaaa-4bbb-8ccc-222222222222"
+        val result = FileSearchResult(
+            resultId = resultId,
+            name = "Resume_2026.pdf",
+            folder = "Documents/Jobs",
+            size = 245120,
+            modifiedAt = 1797400000000,
+            mime = "application/pdf"
+        )
+        val resultJson =
+            """{"resultId":"$resultId","name":"Resume_2026.pdf","folder":"Documents/Jobs","size":245120,"modifiedAt":1797400000000,"mime":"application/pdf"}"""
+
+        val withError = FileSearchResultsPayload(requestId = requestId, results = listOf(result), error = "partial")
+        val withErrorJson = Json.encodeToString(FileSearchResultsPayload.serializer(), withError)
+        assertEquals(withError, Json.decodeFromString(FileSearchResultsPayload.serializer(), withErrorJson))
+
+        val bareResult = FileSearchResult(
+            resultId = resultId,
+            name = "Resume_2026.pdf",
+            folder = "Documents/Jobs",
+            size = 245120,
+            modifiedAt = 1797400000000
+        )
+        val withoutOptionals = FileSearchResultsPayload(requestId = requestId, results = listOf(bareResult))
+        val withoutOptionalsJson = Json.encodeToString(FileSearchResultsPayload.serializer(), withoutOptionals)
+        assertFalse(withoutOptionalsJson.contains("\"error\""), "null error must be omitted: $withoutOptionalsJson")
+        assertFalse(withoutOptionalsJson.contains("\"mime\""), "null mime must be omitted: $withoutOptionalsJson")
+        assertEquals(
+            withoutOptionals,
+            Json.decodeFromString(FileSearchResultsPayload.serializer(), withoutOptionalsJson)
+        )
+
+        val emptyResults = FileSearchResultsPayload(requestId = requestId, results = emptyList())
+        assertEquals(emptyResults, Json.decodeFromString(
+            FileSearchResultsPayload.serializer(),
+            Json.encodeToString(FileSearchResultsPayload.serializer(), emptyResults)
+        ))
+
+        val results26Json = (1..26).joinToString(prefix = "[", postfix = "]") { resultJson }
+        assertThrows<ProtocolException> {
+            FileSearchResultsPayload(requestId = requestId, results = List(26) { result })
+        }
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(
+                FileSearchResultsPayload.serializer(),
+                """{"requestId":"$requestId","results":$results26Json}"""
+            )
+        }
+
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(
+                FileSearchResultsPayload.serializer(),
+                """{"requestId":"$requestId","results":[],"error":null}"""
+            )
+        }
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(
+                FileSearchResultsPayload.serializer(),
+                """{"requestId":"$requestId","results":[{"resultId":"$resultId","name":"Resume_2026.pdf","folder":"Documents/Jobs","size":245120,"modifiedAt":1797400000000,"mime":null}]}"""
+            )
+        }
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(
+                FileSearchResultsPayload.serializer(),
+                """{"requestId":"$requestId","results":[{"resultId":"$resultId","name":"Resume_2026.pdf","folder":"Documents/Jobs","size":245120,"modifiedAt":1797400000000,"mime":"application/pdf","extra":true}]}"""
+            )
+        }
+
+        assertThrows<ProtocolException> {
+            FileSearchResult(
+                resultId = resultId,
+                name = "",
+                folder = "Documents/Jobs",
+                size = 245120,
+                modifiedAt = 1797400000000
+            )
+        }
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(
+                FileSearchResultsPayload.serializer(),
+                """{"requestId":"$requestId","results":[{"resultId":"$resultId","name":"","folder":"Documents/Jobs","size":245120,"modifiedAt":1797400000000}]}"""
+            )
+        }
+
+        assertThrows<ProtocolException> {
+            FileSearchResult(
+                resultId = resultId,
+                name = "Resume_2026.pdf",
+                folder = "Documents/Jobs",
+                size = -1,
+                modifiedAt = 1797400000000
+            )
+        }
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(
+                FileSearchResultsPayload.serializer(),
+                """{"requestId":"$requestId","results":[{"resultId":"$resultId","name":"Resume_2026.pdf","folder":"Documents/Jobs","size":-1,"modifiedAt":1797400000000}]}"""
+            )
+        }
+
+        val extraField =
+            """{"v":1,"id":"00000000-0000-4000-8000-000000000021","ts":1797465600021,"type":"file_search_results","payload":{"requestId":"$requestId","results":[$resultJson],"extra":true}}"""
+        assertThrows<ProtocolException> { ControlEnvelope.decode(extraField) }
+        assertThrows<ProtocolException> { vectorJson.decodeFromString(ControlEnvelope.serializer(), extraField) }
+    }
+
+    @Test
+    fun fileFetchRequestPayloadValidation() {
+        val resultId = "11111111-aaaa-4bbb-8ccc-222222222222"
+
+        val payload = FileFetchRequestPayload(resultId = resultId)
+        val payloadJson = Json.encodeToString(FileFetchRequestPayload.serializer(), payload)
+        assertEquals(payload, Json.decodeFromString(FileFetchRequestPayload.serializer(), payloadJson))
+
+        assertThrows<ProtocolException> { FileFetchRequestPayload(resultId = "not-a-uuid") }
+        assertThrows<ProtocolException> { FileFetchRequestPayload(resultId = "11111111-AAAA-4BBB-8CCC-222222222222") }
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(
+                FileFetchRequestPayload.serializer(),
+                """{"resultId":"not-a-uuid"}"""
+            )
+        }
+
+        val extraField =
+            """{"v":1,"id":"00000000-0000-4000-8000-000000000022","ts":1797465600022,"type":"file_fetch_request","payload":{"resultId":"$resultId","extra":true}}"""
         assertThrows<ProtocolException> { ControlEnvelope.decode(extraField) }
         assertThrows<ProtocolException> { vectorJson.decodeFromString(ControlEnvelope.serializer(), extraField) }
     }

@@ -352,7 +352,7 @@ class RelayClientTransport(
                     throw RelayTransportException("not connected")
                 }
                 if (liveSocket.queueSize() < MAX_BUFFERED_BYTES) break
-                delay(15L)
+                delay(5L)
             }
             val (current, frame) = synchronized(stateLock) {
                 val currentSession = session ?: throw RelayTransportException("not connected")
@@ -405,7 +405,7 @@ class RelayClientTransport(
     companion object {
         const val INITIAL_BACKOFF_MILLIS = 2_000L
         const val MAXIMUM_BACKOFF_MILLIS = 30_000L
-        const val MAX_BUFFERED_BYTES = 1L * 1024 * 1024
+        const val MAX_BUFFERED_BYTES = 4L * 1024 * 1024
         private const val CLOSE_NORMAL = 1000
         private const val CLOSE_UNSUPPORTED = 1003
 

@@ -96,6 +96,16 @@ data class PeerStatus(
     val notificationSync: Boolean = false
 )
 
+data class MacFileSearchState(
+    val query: String = "",
+    val requestId: String? = null,
+    val searching: Boolean = false,
+    val results: List<dev.airbridge.core.FileSearchResult> = emptyList(),
+    val error: String? = null,
+    val hasSearched: Boolean = false,
+    val requestedResultIds: Set<String> = emptySet()
+)
+
 /**
  * Single source of truth shared by the UI, the foreground service and the relay bridges.
  * Everything is exposed as a [StateFlow] so Compose and the service observe the same values.
@@ -131,6 +141,9 @@ class AirBridgeState {
 
     private val _ringing = MutableStateFlow(false)
     val ringing: StateFlow<Boolean> = _ringing.asStateFlow()
+
+    private val _macFileSearch = MutableStateFlow(MacFileSearchState())
+    val macFileSearch: StateFlow<MacFileSearchState> = _macFileSearch.asStateFlow()
 
     fun setConnected(
         peerName: String,
@@ -219,6 +232,18 @@ class AirBridgeState {
 
     fun setRinging(active: Boolean) {
         _ringing.value = active
+    }
+
+    fun setMacFileSearch(state: MacFileSearchState) {
+        _macFileSearch.value = state
+    }
+
+    fun updateMacFileSearch(mutate: (MacFileSearchState) -> MacFileSearchState) {
+        _macFileSearch.update(mutate)
+    }
+
+    fun clearMacFileSearch() {
+        _macFileSearch.value = MacFileSearchState()
     }
 
     fun recordClipboardEntry(entry: ClipboardHistoryEntry) {

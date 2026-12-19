@@ -520,25 +520,33 @@ struct RelayFileChunkTests {
         defer { try? FileManager.default.removeItem(at: directory) }
 
         let chunkSize = RelayFileChunk.maxChunkBytes
-        let chunkCount = 88
-        let totalSize = chunkSize * chunkCount
+        let totalSize = 22 * 1024 * 1024
         var contents = Data()
         contents.reserveCapacity(totalSize)
         var chunks: [Data] = []
-        chunks.reserveCapacity(chunkCount)
-        for index in 0..<chunkCount {
-            var block = Data(count: chunkSize)
+        var sliceOffset = 0
+        var chunkIndex = 0
+        while sliceOffset < totalSize {
+            let blockSize = min(chunkSize, totalSize - sliceOffset)
+            let seed = UInt8((chunkIndex * 31) & 0xff)
+            var block = Data(count: blockSize)
             block.withUnsafeMutableBytes { raw in
                 guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
-                let seed = UInt8((index * 31) & 0xff)
-                for offset in 0..<chunkSize {
+                for offset in 0..<blockSize {
                     base[offset] = seed &+ UInt8(offset & 0xff)
                 }
             }
             chunks.append(block)
             contents.append(block)
+            sliceOffset += blockSize
+            chunkIndex += 1
         }
+        let chunkCount = chunks.count
+        #expect(contents.count == totalSize)
         #expect(contents.count == 22 * 1024 * 1024)
+        #expect(chunkCount == 30)
+        let lastChunk = try #require(chunks.last)
+        #expect(lastChunk.count < RelayFileChunk.maxChunkBytes)
 
         let offer = makeOffer(name: "large-video.mp4", data: contents)
         let file = try #require(offer.files.first)

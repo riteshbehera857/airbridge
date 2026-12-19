@@ -41,7 +41,7 @@ struct GoldenVectorTests {
     func controlPacketVectors() throws {
         let file = try TestSupport.loadJSON(ControlVectorFile.self, named: "control_packets.json")
         #expect(file.protocolVersion == 1)
-        #expect(file.vectors.count == 19)
+        #expect(file.vectors.count == 22)
         #expect(PacketType.allCases.count == file.vectors.count)
 
         for vector in file.vectors {
@@ -222,6 +222,130 @@ struct GoldenVectorTests {
         for raw in invalidPayloads {
             #expect(throws: (any Error).self, "expected rejection for \(raw)") {
                 try JSONDecoder().decode(FileOfferPayload.self, from: Data(raw.utf8))
+            }
+        }
+    }
+
+    @Test("FileSearchRequestPayload validation")
+    func fileSearchRequestPayloadValidation() throws {
+        let file = try TestSupport.loadJSON(ControlVectorFile.self, named: "control_packets.json")
+        let vector = try #require(file.vectors.first { $0.type == "file_search_request" })
+
+        let requestId = try #require(UUID(uuidString: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"))
+        guard case .fileSearchRequest(let decodedVector) = vector.envelope.payload else {
+            Issue.record("expected file_search_request payload, got \(vector.envelope.payload)")
+            return
+        }
+        #expect(decodedVector == FileSearchRequestPayload(
+            requestId: requestId,
+            query: "resume pdf from last week",
+            limit: 10
+        ))
+
+        let withoutLimit = FileSearchRequestPayload(requestId: requestId, query: "resume")
+        let withoutLimitString = try CanonicalJSON.string(withoutLimit)
+        #expect(withoutLimitString == "{\"query\":\"resume\",\"requestId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\"}")
+        #expect(!withoutLimitString.contains("\"limit\""))
+        #expect(
+            try JSONDecoder().decode(FileSearchRequestPayload.self, from: Data(withoutLimitString.utf8))
+                == withoutLimit
+        )
+
+        let invalidPayloads = [
+            "{\"limit\":null,\"query\":\"resume\",\"requestId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\"}",
+            "{\"limit\":0,\"query\":\"resume\",\"requestId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\"}",
+            "{\"limit\":26,\"query\":\"resume\",\"requestId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\"}",
+            "{\"query\":\"\",\"requestId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\"}",
+            "{\"query\":\"\(String(repeating: "q", count: 257))\",\"requestId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\"}",
+            "{\"query\":\"resume\",\"requestId\":\"AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE\"}",
+            "{\"query\":\"resume\",\"requestId\":\"not-a-uuid\"}",
+            "{\"extra\":true,\"query\":\"resume\",\"requestId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\"}",
+        ]
+        for raw in invalidPayloads {
+            #expect(throws: (any Error).self, "expected rejection for \(raw)") {
+                try JSONDecoder().decode(FileSearchRequestPayload.self, from: Data(raw.utf8))
+            }
+        }
+    }
+
+    @Test("FileSearchResultsPayload validation")
+    func fileSearchResultsPayloadValidation() throws {
+        let file = try TestSupport.loadJSON(ControlVectorFile.self, named: "control_packets.json")
+        let vector = try #require(file.vectors.first { $0.type == "file_search_results" })
+
+        let requestId = try #require(UUID(uuidString: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"))
+        let resultId = try #require(UUID(uuidString: "11111111-aaaa-4bbb-8ccc-222222222222"))
+        guard case .fileSearchResults(let decodedVector) = vector.envelope.payload else {
+            Issue.record("expected file_search_results payload, got \(vector.envelope.payload)")
+            return
+        }
+        #expect(decodedVector == FileSearchResultsPayload(
+            requestId: requestId,
+            results: [FileSearchResult(
+                resultId: resultId,
+                name: "Resume_2026.pdf",
+                folder: "Documents/Jobs",
+                size: 245120,
+                modifiedAt: 1797400000000,
+                mime: "application/pdf"
+            )]
+        ))
+
+        let withoutOptional = FileSearchResultsPayload(
+            requestId: requestId,
+            results: [FileSearchResult(
+                resultId: resultId,
+                name: "Resume_2026.pdf",
+                folder: "Documents/Jobs",
+                size: 245120,
+                modifiedAt: 1797400000000
+            )]
+        )
+        let withoutOptionalString = try CanonicalJSON.string(withoutOptional)
+        #expect(!withoutOptionalString.contains("\"mime\""))
+        #expect(!withoutOptionalString.contains("\"error\""))
+        #expect(
+            try JSONDecoder().decode(FileSearchResultsPayload.self, from: Data(withoutOptionalString.utf8))
+                == withoutOptional
+        )
+
+        let validResult = "{\"folder\":\"Documents/Jobs\",\"mime\":\"application/pdf\",\"modifiedAt\":1797400000000,\"name\":\"Resume_2026.pdf\",\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\",\"size\":245120}"
+        let twentySixResults = (0..<26).map { _ in validResult }.joined(separator: ",")
+        let invalidPayloads = [
+            "{\"requestId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\",\"results\":[\(twentySixResults)]}",
+            "{\"error\":null,\"requestId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\",\"results\":[\(validResult)]}",
+            "{\"requestId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\",\"results\":[{\"folder\":\"Documents/Jobs\",\"mime\":null,\"modifiedAt\":1797400000000,\"name\":\"Resume_2026.pdf\",\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\",\"size\":245120}]}",
+            "{\"requestId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\",\"results\":[{\"extra\":true,\"folder\":\"Documents/Jobs\",\"mime\":\"application/pdf\",\"modifiedAt\":1797400000000,\"name\":\"Resume_2026.pdf\",\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\",\"size\":245120}]}",
+            "{\"requestId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\",\"results\":[{\"folder\":\"Documents/Jobs\",\"mime\":\"application/pdf\",\"modifiedAt\":1797400000000,\"name\":\"\",\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\",\"size\":245120}]}",
+            "{\"requestId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\",\"results\":[{\"folder\":\"Documents/Jobs\",\"mime\":\"application/pdf\",\"modifiedAt\":1797400000000,\"name\":\"Resume_2026.pdf\",\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\",\"size\":-1}]}",
+        ]
+        for raw in invalidPayloads {
+            #expect(throws: (any Error).self, "expected rejection for \(raw)") {
+                try JSONDecoder().decode(FileSearchResultsPayload.self, from: Data(raw.utf8))
+            }
+        }
+    }
+
+    @Test("FileFetchRequestPayload validation")
+    func fileFetchRequestPayloadValidation() throws {
+        let file = try TestSupport.loadJSON(ControlVectorFile.self, named: "control_packets.json")
+        let vector = try #require(file.vectors.first { $0.type == "file_fetch_request" })
+
+        let resultId = try #require(UUID(uuidString: "11111111-aaaa-4bbb-8ccc-222222222222"))
+        guard case .fileFetchRequest(let decodedVector) = vector.envelope.payload else {
+            Issue.record("expected file_fetch_request payload, got \(vector.envelope.payload)")
+            return
+        }
+        #expect(decodedVector == FileFetchRequestPayload(resultId: resultId))
+
+        let invalidPayloads = [
+            "{\"extra\":true,\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\"}",
+            "{\"resultId\":\"11111111-AAAA-4BBB-8CCC-222222222222\"}",
+            "{\"resultId\":\"not-a-uuid\"}",
+        ]
+        for raw in invalidPayloads {
+            #expect(throws: (any Error).self, "expected rejection for \(raw)") {
+                try JSONDecoder().decode(FileFetchRequestPayload.self, from: Data(raw.utf8))
             }
         }
     }

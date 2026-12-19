@@ -40,14 +40,17 @@ final class AppController: ObservableObject {
         static let relayEnabled = "relayEnabled"
         static let relayURL = "relayURL"
         static let transportMode = "transportMode"
+        static let remoteFileSearchEnabled = "remoteFileSearchEnabled"
+        static let searchableDirectories = "searchableDirectories"
     }
 
     private static let missingRelayURLError = "Set a Relay URL in Settings first"
     private static let maxClipboardHistoryItems = 15
     private static let otpExpirySeconds: TimeInterval = 180
     private static let maxClipboardCacheImages = 25
-    private static let relayWindowChunks = 8
-    private static let relayMaxInFlightWindows = 2
+    // With 768 KiB relay chunks: 3 chunks per window (2.25 MiB), 4 windows in flight (9 MiB).
+    private static let relayWindowChunks = 3
+    private static let relayMaxInFlightWindows = 4
     private static let relayPongTimeout: Duration = .seconds(45)
 
     private final class RelayPongWaiter {
@@ -190,6 +193,16 @@ final class AppController: ObservableObject {
         }
     }
 
+    @Published var remoteFileSearchEnabled: Bool {
+        didSet { defaults.set(remoteFileSearchEnabled, forKey: PreferenceKey.remoteFileSearchEnabled) }
+    }
+
+    @Published var searchableDirectories: [URL] {
+        didSet {
+            defaults.set(searchableDirectories.map(\.path), forKey: PreferenceKey.searchableDirectories)
+        }
+    }
+
     // MARK: Fixed dependencies
 
     let identity: DeviceIdentity
@@ -204,6 +217,7 @@ final class AppController: ObservableObject {
     private let notificationBridge: MacNotificationBridge
     private let callHUD: IncomingCallHUD
     private let defaults: UserDefaults
+    private let searchResultCache = SearchResultCache()
 
     // MARK: Mutable session state
 
@@ -231,6 +245,7 @@ final class AppController: ObservableObject {
     private var seenEnvelopeIds: Set<UUID> = []
     private var resolvedEndpoints: [UUID: ServiceResolver.Endpoint] = [:]
     private var keepaliveTask: Task<Void, Never>?
+    private var fileSearchTask: Task<Void, Never>?
     private var ringResetTask: Task<Void, Never>?
     private var lastOffLanKeepalive = Date.distantPast
     private var pendingDownloadsDirectory: URL?
@@ -312,6 +327,23 @@ final class AppController: ObservableObject {
             defaults.object(forKey: PreferenceKey.bleFallbackEnabled) as? Bool ?? true
         self.relayEnabled =
             defaults.object(forKey: PreferenceKey.relayEnabled) as? Bool ?? false
+        self.remoteFileSearchEnabled =
+            defaults.object(forKey: PreferenceKey.remoteFileSearchEnabled) as? Bool ?? true
+        if let storedSearchableDirectories = defaults.stringArray(
+            forKey: PreferenceKey.searchableDirectories
+        ) {
+            var seenPaths = Set<String>()
+            var loadedDirectories: [URL] = []
+            for path in storedSearchableDirectories where !path.isEmpty {
+                let url = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+                if seenPaths.insert(url.path).inserted {
+                    loadedDirectories.append(url)
+                }
+            }
+            self.searchableDirectories = loadedDirectories
+        } else {
+            self.searchableDirectories = Self.defaultSearchableDirectories()
+        }
         self.relayURL = defaults.string(forKey: PreferenceKey.relayURL) ?? ""
         if let rawMode = defaults.string(forKey: PreferenceKey.transportMode),
            let mode = TransportMode(rawValue: rawMode) {
@@ -853,6 +885,12 @@ final class AppController: ObservableObject {
             handleFileComplete(complete)
         case .fileCancel(let cancel):
             handleRemoteFileCancel(cancel)
+        case .fileSearchRequest(let request):
+            await handleFileSearchRequest(request)
+        case .fileSearchResults:
+            break
+        case .fileFetchRequest(let request):
+            handleFileFetchRequest(request)
         case .pairRequest:
             try await reply(
                 ControlEnvelope(payload: .pairReject(PairRejectPayload(reason: .busy)))
@@ -874,6 +912,62 @@ final class AppController: ObservableObject {
                 }
             }
         }
+    }
+
+    private func handleFileSearchRequest(_ request: FileSearchRequestPayload) async {
+        if !remoteFileSearchEnabled {
+            try? await send(.fileSearchResults(FileSearchResultsPayload(
+                requestId: request.requestId,
+                results: [],
+                error: "Remote file search is turned off on this Mac"
+            )))
+            return
+        }
+        if searchableDirectories.isEmpty {
+            try? await send(.fileSearchResults(FileSearchResultsPayload(
+                requestId: request.requestId,
+                results: [],
+                error: "No searchable folders are set on this Mac"
+            )))
+            return
+        }
+
+        let roots = searchableDirectories
+        fileSearchTask?.cancel()
+        fileSearchTask = Task { [weak self] in
+            let matches = await Task.detached(priority: .userInitiated) {
+                LocalFileSearcher.search(
+                    query: request.query,
+                    in: roots,
+                    limit: request.limit ?? 10
+                )
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            let results = matches.prefix(25).map { match in
+                FileSearchResult(
+                    resultId: self.searchResultCache.store(url: match.url),
+                    name: match.name,
+                    folder: match.folder,
+                    size: match.size,
+                    modifiedAt: match.modifiedAt,
+                    mime: match.mime
+                )
+            }
+            try? await self.send(.fileSearchResults(FileSearchResultsPayload(
+                requestId: request.requestId,
+                results: results
+            )))
+        }
+    }
+
+    private func handleFileFetchRequest(_ request: FileFetchRequestPayload) {
+        guard remoteFileSearchEnabled else { return }
+        guard let url = searchResultCache.resolve(resultId: request.resultId) else { return }
+        guard let safeURL = LocalFileSearcher.isSafeCandidate(
+            url,
+            within: searchableDirectories
+        ) else { return }
+        sendFiles([safeURL])
     }
 
     private func send(_ payload: PacketPayload) async throws {
@@ -3267,6 +3361,36 @@ final class AppController: ObservableObject {
         }
     }
 
+    func addSearchableDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.message = "Choose folders your phone can search"
+        panel.prompt = "Add"
+        if panel.runModal() == .OK {
+            var seenPaths = Set(searchableDirectories.map { $0.standardizedFileURL.path })
+            for url in panel.urls {
+                let standardized = url.standardizedFileURL
+                if seenPaths.insert(standardized.path).inserted {
+                    searchableDirectories.append(standardized)
+                }
+            }
+        }
+    }
+
+    func removeSearchableDirectory(_ url: URL) {
+        let standardizedPath = url.standardizedFileURL.path
+        searchableDirectories.removeAll {
+            $0.standardizedFileURL.path == standardizedPath
+        }
+    }
+
+    func resetSearchableDirectories() {
+        searchableDirectories = Self.defaultSearchableDirectories()
+    }
+
     // MARK: Keepalive
 
     private func startKeepalive() {
@@ -3309,6 +3433,19 @@ final class AppController: ObservableObject {
 
     private static func nowMillis() -> Int64 {
         Int64((Date().timeIntervalSince1970 * 1000).rounded(.down))
+    }
+
+    private static func defaultSearchableDirectories() -> [URL] {
+        let fileManager = FileManager.default
+        let home = fileManager.homeDirectoryForCurrentUser
+        return [
+            fileManager.urls(for: .desktopDirectory, in: .userDomainMask).first
+                ?? home.appendingPathComponent("Desktop", isDirectory: true),
+            fileManager.urls(for: .documentDirectory, in: .userDomainMask).first
+                ?? home.appendingPathComponent("Documents", isDirectory: true),
+            fileManager.urls(for: .downloadsDirectory, in: .userDomainMask).first
+                ?? home.appendingPathComponent("Downloads", isDirectory: true)
+        ]
     }
 
     private static func loadOrCreateIdentity(deviceName: String) -> DeviceIdentity {

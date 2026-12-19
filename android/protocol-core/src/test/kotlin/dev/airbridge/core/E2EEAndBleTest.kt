@@ -638,13 +638,15 @@ class RelayFileChunkTest {
     @Test
     fun `large 22 MiB multi-chunk file streams in order with verified sha-256`() {
         val chunkSize = RelayFileChunk.MAX_CHUNK_BYTES
-        val chunkCount = 88
-        val totalSize = chunkSize * chunkCount
+        val totalSize = 22 * 1024 * 1024
+        val chunkCount = (totalSize + chunkSize - 1) / chunkSize
+        assertEquals(30, chunkCount)
         val contents = ByteArray(totalSize)
         for (index in 0 until chunkCount) {
             val seed = (index * 31) and 0xff
             val base = index * chunkSize
-            for (offset in 0 until chunkSize) {
+            val length = minOf(chunkSize, totalSize - base)
+            for (offset in 0 until length) {
                 contents[base + offset] = ((seed + (offset and 0xff)) and 0xff).toByte()
             }
         }
@@ -659,9 +661,12 @@ class RelayFileChunkTest {
 
         var completed: CompletedRelayFile? = null
         var offset = 0L
+        var chunksSent = 0
+        var lastChunkSize = 0
         for (index in 0 until chunkCount) {
             val start = index * chunkSize
-            val block = contents.copyOfRange(start, start + chunkSize)
+            val end = minOf(start + chunkSize, contents.size)
+            val block = contents.copyOfRange(start, end)
             val isLast = index == chunkCount - 1
             val result = receiver.ingest(
                 RelayFileChunk(transferId, fileId, offset, isLast, block),
@@ -673,7 +678,13 @@ class RelayFileChunkTest {
                 assertNull(result)
             }
             offset += block.size
+            chunksSent += 1
+            lastChunkSize = block.size
         }
+        assertEquals(30, chunksSent)
+        assertEquals(totalSize.toLong(), offset)
+        assertTrue(lastChunkSize < chunkSize, "last chunk must be shorter than a full chunk")
+        assertEquals(262_144, lastChunkSize)
 
         val finished = completed!!
         assertEquals(offer.transferId, finished.transferId.toString())

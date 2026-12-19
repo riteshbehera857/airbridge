@@ -39,7 +39,9 @@ import dev.airbridge.app.AirBridgeState
 import dev.airbridge.app.AppContainer
 import dev.airbridge.app.ClipboardEntryKind
 import dev.airbridge.app.ClipboardHistoryEntry
+import dev.airbridge.app.ConnectionState
 import dev.airbridge.app.DiscoveredDevice
+import dev.airbridge.app.MacFileSearchState
 import dev.airbridge.app.ServiceCommand
 import dev.airbridge.app.TransferDirection
 import dev.airbridge.app.TransferItem
@@ -66,13 +68,17 @@ import dev.airbridge.core.DeviceStatusPayload
 import dev.airbridge.core.FileAcceptPayload
 import dev.airbridge.core.FileCancelPayload
 import dev.airbridge.core.FileCompletePayload
+import dev.airbridge.core.FileFetchRequestPayload
 import dev.airbridge.core.FileOfferPayload
 import dev.airbridge.core.FileRejectPayload
 import dev.airbridge.core.FileRejectReason
+import dev.airbridge.core.FileSearchRequestPayload
+import dev.airbridge.core.FileSearchResultsPayload
 import dev.airbridge.core.FileTransferException
 import dev.airbridge.core.FileTransferPurpose
 import dev.airbridge.core.FileTransferService
 import dev.airbridge.core.FilenameSanitizer
+import dev.airbridge.core.Hex
 import dev.airbridge.core.LanAddressMatcher
 import dev.airbridge.core.LanEndpointHint
 import dev.airbridge.core.NotificationDismissPayload
@@ -106,6 +112,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -117,6 +124,8 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.DigestInputStream
+import java.security.MessageDigest
 import java.util.ArrayDeque
 import java.util.Collections
 import java.util.UUID
@@ -1396,6 +1405,22 @@ class AirBridgeService : Service() {
             is PairRequestPayload ->
                 respond(PairRejectPayload(PairRejectReason.BUSY), controlSession, continuity)
 
+            is FileSearchResultsPayload -> {
+                container.state.updateMacFileSearch { current ->
+                    if (payload.requestId == current.requestId) {
+                        current.copy(
+                            searching = false,
+                            results = payload.results,
+                            error = payload.error
+                        )
+                    } else {
+                        current
+                    }
+                }
+            }
+
+            is FileSearchRequestPayload, is FileFetchRequestPayload -> Unit
+
             else -> Unit
         }
     }
@@ -2663,9 +2688,12 @@ class AirBridgeService : Service() {
         val target = FilenameSanitizer
             .availablePath(FilenameSanitizer.sanitize(name), directory.toPath())
             .toFile()
+        val digest = MessageDigest.getInstance("SHA-256")
         try {
-            contentResolver.openInputStream(uri)?.use { input ->
-                target.outputStream().use { output -> input.copyTo(output) }
+            contentResolver.openInputStream(uri)?.use { rawInput ->
+                DigestInputStream(rawInput, digest).use { input ->
+                    target.outputStream().use { output -> input.copyTo(output) }
+                }
             } ?: return null
         } catch (_: Exception) {
             target.delete()
@@ -2675,7 +2703,7 @@ class AirBridgeService : Service() {
             fileId = UUID.randomUUID().toString(),
             name = target.name,
             size = target.length(),
-            sha256 = FileTransferService.hashFile(target.toPath()),
+            sha256 = Hex.encode(digest.digest()),
             file = target
         )
     }
@@ -2770,6 +2798,127 @@ class AirBridgeService : Service() {
 
             ServiceCommand.CheckLanNow -> checkLanNow()
             ServiceCommand.StopRinging -> stopRinging(notifyPeer = true)
+            is ServiceCommand.SearchMacFiles -> searchMacFiles(command.query)
+            is ServiceCommand.FetchMacFile -> fetchMacFile(command.resultId)
+            ServiceCommand.ClearMacFileSearch -> container.state.clearMacFileSearch()
+        }
+    }
+
+    private suspend fun searchMacFiles(rawQuery: String) {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) return
+        val query = truncateUtf8(trimmed, 256)
+        if (container.state.connection.value !is ConnectionState.Connected) {
+            container.state.setMacFileSearch(
+                MacFileSearchState(
+                    query = query,
+                    error = "Connect to your Mac first",
+                    hasSearched = true
+                )
+            )
+            return
+        }
+        val requestId = UUID.randomUUID().toString()
+        container.state.setMacFileSearch(
+            MacFileSearchState(
+                query = query,
+                requestId = requestId,
+                searching = true,
+                results = emptyList(),
+                error = null,
+                hasSearched = true
+            )
+        )
+        try {
+            sendPayload(FileSearchRequestPayload(requestId, query, limit = 15))
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            container.state.updateMacFileSearch { current ->
+                if (current.requestId == requestId) {
+                    current.copy(searching = false, error = "Couldn't reach your Mac")
+                } else {
+                    current
+                }
+            }
+            return
+        }
+        scope.launch {
+            delay(SEARCH_TIMEOUT_MILLIS)
+            container.state.updateMacFileSearch { current ->
+                if (current.requestId == requestId && current.searching) {
+                    current.copy(
+                        searching = false,
+                        error = "Your Mac didn't answer. Make sure AirBridge is running " +
+                            "there and Remote File Search is on."
+                    )
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchMacFile(resultId: String) {
+        val requestedName = container.state.macFileSearch.value.results
+            .firstOrNull { it.resultId == resultId }?.name
+        val requestedAt = System.currentTimeMillis()
+        container.state.updateMacFileSearch { current ->
+            current.copy(requestedResultIds = current.requestedResultIds + resultId)
+        }
+        try {
+            sendPayload(FileFetchRequestPayload(resultId))
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            container.state.updateMacFileSearch { current ->
+                if (resultId in current.requestedResultIds) {
+                    current.copy(
+                        requestedResultIds = current.requestedResultIds - resultId,
+                        error = "Couldn't reach your Mac"
+                    )
+                } else {
+                    current
+                }
+            }
+            return
+        }
+        scope.launch {
+            val deadline = requestedAt + FETCH_WATCHDOG_MILLIS
+            while (System.currentTimeMillis() < deadline) {
+                currentCoroutineContext().ensureActive()
+                if (hasIncomingTransfer(requestedName, requestedAt)) {
+                    container.state.updateMacFileSearch { current ->
+                        current.copy(requestedResultIds = current.requestedResultIds - resultId)
+                    }
+                    return@launch
+                }
+                delay(FETCH_WATCHDOG_POLL_MILLIS)
+            }
+            if (hasIncomingTransfer(requestedName, requestedAt)) {
+                container.state.updateMacFileSearch { current ->
+                    current.copy(requestedResultIds = current.requestedResultIds - resultId)
+                }
+            } else {
+                container.state.updateMacFileSearch { current ->
+                    if (resultId in current.requestedResultIds) {
+                        current.copy(
+                            requestedResultIds = current.requestedResultIds - resultId,
+                            error = "Your Mac didn't send the file. Results expire after " +
+                                "10 minutes — search again."
+                        )
+                    } else {
+                        current
+                    }
+                }
+            }
+        }
+    }
+
+    private fun hasIncomingTransfer(fileName: String?, requestedAt: Long): Boolean {
+        if (fileName == null) return false
+        return container.state.transfers.value.any { item ->
+            item.direction == TransferDirection.INCOMING &&
+                item.title == fileName &&
+                item.updatedAt >= requestedAt
         }
     }
 
@@ -2926,8 +3075,9 @@ class AirBridgeService : Service() {
         private const val MAX_CLIPBOARD_CACHE_FILES = 20
         private const val MISSING_RELAY_URL_ERROR = "Set a Relay URL in Settings first"
         private const val RELAY_FILE_COMPLETE_TIMEOUT_MILLIS = 120_000L
-        private const val RELAY_WINDOW_CHUNKS = 8
-        private const val RELAY_MAX_IN_FLIGHT_WINDOWS = 2
+        // 768 KiB relay chunks: 3 chunks = 2.25 MiB per window, 4 windows = 9 MiB in flight.
+        private const val RELAY_WINDOW_CHUNKS = 3
+        private const val RELAY_MAX_IN_FLIGHT_WINDOWS = 4
         private const val RELAY_PONG_TIMEOUT_MILLIS = 45_000L
         private const val LAN_KEEPALIVE_INTERVAL_MILLIS = 10_000L
         private const val LAN_INACTIVITY_TIMEOUT_MILLIS = 25_000L
@@ -2936,6 +3086,9 @@ class AirBridgeService : Service() {
         private const val LAN_UPGRADE_CHECK_INTERVAL_MILLIS = 15_000L
         private const val LAN_UPGRADE_COOLDOWN_MILLIS = 8_000L
         private const val LAN_PROBE_TIMEOUT_MILLIS = 2_000
+        private const val SEARCH_TIMEOUT_MILLIS = 15_000L
+        private const val FETCH_WATCHDOG_MILLIS = 20_000L
+        private const val FETCH_WATCHDOG_POLL_MILLIS = 500L
 
         fun start(context: Context) {
             val intent = Intent(context, AirBridgeService::class.java)

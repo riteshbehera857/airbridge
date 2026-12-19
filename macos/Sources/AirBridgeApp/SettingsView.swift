@@ -102,6 +102,45 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Remote File Search") {
+                Toggle(
+                    "Allow phone to search and fetch files",
+                    isOn: binding(\.remoteFileSearchEnabled)
+                )
+                Text("Your phone can search these folders and ask this Mac to send a file. Hidden files and keys are never shared.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if controller.remoteFileSearchEnabled {
+                    if controller.searchableDirectories.isEmpty {
+                        Text("No folders selected")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(controller.searchableDirectories, id: \.self) { url in
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(url.lastPathComponent)
+                                    Text((url.path as NSString).abbreviatingWithTildeInPath)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button {
+                                    controller.removeSearchableDirectory(url)
+                                } label: {
+                                    Image(systemName: "minus.circle")
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Remove folder")
+                            }
+                        }
+                    }
+                    HStack {
+                        Button("Add Folder…") { controller.addSearchableDirectory() }
+                        Button("Reset") { controller.resetSearchableDirectories() }
+                    }
+                }
+            }
+
             Section("This Mac") {
                 LabeledContent("Name", value: controller.deviceName)
                 LabeledContent("Device ID") {

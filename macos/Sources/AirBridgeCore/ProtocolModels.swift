@@ -192,6 +192,9 @@ public enum PacketType: String, Codable, CaseIterable, Sendable {
     case openUrl = "open_url"
     case ringDevice = "ring_device"
     case fileCancel = "file_cancel"
+    case fileSearchRequest = "file_search_request"
+    case fileSearchResults = "file_search_results"
+    case fileFetchRequest = "file_fetch_request"
 }
 
 // MARK: - Payload: ping / pong
@@ -870,6 +873,195 @@ extension FileCancelPayload: Codable {
     }
 }
 
+// MARK: - Payload: file search
+
+public struct FileSearchRequestPayload: Equatable, Sendable {
+    public var requestId: UUID
+    public var query: String
+    public var limit: Int?
+
+    public init(requestId: UUID, query: String, limit: Int? = nil) {
+        self.requestId = requestId
+        self.query = query
+        self.limit = limit
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestId, query, limit
+    }
+}
+
+extension FileSearchRequestPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["requestId", "query", "limit"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try container.decodeCanonicalUUID(forKey: .requestId)
+        query = try container.decode(String.self, forKey: .query)
+        try ProtocolValidation.requireText(query, in: 1...256, field: "query")
+        if container.contains(.limit) {
+            if try container.decodeNil(forKey: .limit) {
+                throw ProtocolError.invalidField("limit")
+            }
+            let value = try container.decode(Int.self, forKey: .limit)
+            guard (1...25).contains(value) else {
+                throw ProtocolError.invalidField("limit")
+            }
+            limit = value
+        } else {
+            limit = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(requestId, forKey: .requestId)
+        try container.encode(query, forKey: .query)
+        try container.encodeIfPresent(limit, forKey: .limit)
+    }
+}
+
+public struct FileSearchResult: Equatable, Sendable {
+    public var resultId: UUID
+    public var name: String
+    public var folder: String
+    public var size: Int64
+    public var modifiedAt: Int64
+    public var mime: String?
+
+    public init(
+        resultId: UUID,
+        name: String,
+        folder: String,
+        size: Int64,
+        modifiedAt: Int64,
+        mime: String? = nil
+    ) {
+        self.resultId = resultId
+        self.name = name
+        self.folder = folder
+        self.size = size
+        self.modifiedAt = modifiedAt
+        self.mime = mime
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case resultId, name, folder, size, modifiedAt, mime
+    }
+}
+
+extension FileSearchResult: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(
+            decoder,
+            allowed: ["resultId", "name", "folder", "size", "modifiedAt", "mime"]
+        )
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        resultId = try container.decodeCanonicalUUID(forKey: .resultId)
+        name = try container.decode(String.self, forKey: .name)
+        folder = try container.decode(String.self, forKey: .folder)
+        size = try container.decode(Int64.self, forKey: .size)
+        modifiedAt = try container.decode(Int64.self, forKey: .modifiedAt)
+        try ProtocolValidation.requireText(name, in: 1...255, field: "name")
+        try ProtocolValidation.requireText(folder, in: 1...256, field: "folder")
+        guard (0...ProtocolLimits.maxSafeInteger).contains(size) else {
+            throw ProtocolError.invalidField("size")
+        }
+        guard (0...ProtocolLimits.maxSafeInteger).contains(modifiedAt) else {
+            throw ProtocolError.invalidField("modifiedAt")
+        }
+        if container.contains(.mime) {
+            if try container.decodeNil(forKey: .mime) {
+                throw ProtocolError.invalidField("mime")
+            }
+            let value = try container.decode(String.self, forKey: .mime)
+            try ProtocolValidation.requireText(value, in: 1...128, field: "mime")
+            mime = value
+        } else {
+            mime = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(resultId, forKey: .resultId)
+        try container.encode(name, forKey: .name)
+        try container.encode(folder, forKey: .folder)
+        try container.encode(size, forKey: .size)
+        try container.encode(modifiedAt, forKey: .modifiedAt)
+        try container.encodeIfPresent(mime, forKey: .mime)
+    }
+}
+
+public struct FileSearchResultsPayload: Equatable, Sendable {
+    public var requestId: UUID
+    public var results: [FileSearchResult]
+    public var error: String?
+
+    public init(requestId: UUID, results: [FileSearchResult], error: String? = nil) {
+        self.requestId = requestId
+        self.results = results
+        self.error = error
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestId, results, error
+    }
+}
+
+extension FileSearchResultsPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["requestId", "results", "error"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try container.decodeCanonicalUUID(forKey: .requestId)
+        results = try container.decode([FileSearchResult].self, forKey: .results)
+        guard results.count <= 25 else {
+            throw ProtocolError.invalidField("results")
+        }
+        if container.contains(.error) {
+            if try container.decodeNil(forKey: .error) {
+                throw ProtocolError.invalidField("error")
+            }
+            let value = try container.decode(String.self, forKey: .error)
+            try ProtocolValidation.requireText(value, in: 1...256, field: "error")
+            error = value
+        } else {
+            error = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(requestId, forKey: .requestId)
+        try container.encode(results, forKey: .results)
+        try container.encodeIfPresent(error, forKey: .error)
+    }
+}
+
+public struct FileFetchRequestPayload: Equatable, Sendable {
+    public var resultId: UUID
+
+    public init(resultId: UUID) {
+        self.resultId = resultId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case resultId
+    }
+}
+
+extension FileFetchRequestPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["resultId"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        resultId = try container.decodeCanonicalUUID(forKey: .resultId)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(resultId, forKey: .resultId)
+    }
+}
+
 // MARK: - Payload: device actions
 
 public struct OpenUrlPayload: Codable, Equatable, Sendable {
@@ -963,6 +1155,9 @@ public enum PacketPayload: Equatable, Sendable {
     case openUrl(OpenUrlPayload)
     case ringDevice(RingDevicePayload)
     case fileCancel(FileCancelPayload)
+    case fileSearchRequest(FileSearchRequestPayload)
+    case fileSearchResults(FileSearchResultsPayload)
+    case fileFetchRequest(FileFetchRequestPayload)
 
     public var type: PacketType {
         switch self {
@@ -985,6 +1180,9 @@ public enum PacketPayload: Equatable, Sendable {
         case .openUrl: return .openUrl
         case .ringDevice: return .ringDevice
         case .fileCancel: return .fileCancel
+        case .fileSearchRequest: return .fileSearchRequest
+        case .fileSearchResults: return .fileSearchResults
+        case .fileFetchRequest: return .fileFetchRequest
         }
     }
 }
@@ -1087,6 +1285,18 @@ extension ControlEnvelope: Codable {
             payload = .ringDevice(try container.decode(RingDevicePayload.self, forKey: .payload))
         case .fileCancel:
             payload = .fileCancel(try container.decode(FileCancelPayload.self, forKey: .payload))
+        case .fileSearchRequest:
+            payload = .fileSearchRequest(
+                try container.decode(FileSearchRequestPayload.self, forKey: .payload)
+            )
+        case .fileSearchResults:
+            payload = .fileSearchResults(
+                try container.decode(FileSearchResultsPayload.self, forKey: .payload)
+            )
+        case .fileFetchRequest:
+            payload = .fileFetchRequest(
+                try container.decode(FileFetchRequestPayload.self, forKey: .payload)
+            )
         }
     }
 
@@ -1134,6 +1344,12 @@ extension ControlEnvelope: Codable {
         case .ringDevice(let value):
             try container.encode(value, forKey: .payload)
         case .fileCancel(let value):
+            try container.encode(value, forKey: .payload)
+        case .fileSearchRequest(let value):
+            try container.encode(value, forKey: .payload)
+        case .fileSearchResults(let value):
+            try container.encode(value, forKey: .payload)
+        case .fileFetchRequest(let value):
             try container.encode(value, forKey: .payload)
         }
     }

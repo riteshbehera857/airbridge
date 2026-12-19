@@ -308,6 +308,60 @@
         }
       },
       "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000019\",\"payload\":{\"reason\":\"user_cancelled\",\"transferId\":\"11111111-2222-4333-8444-555555555555\"},\"ts\":1797465600019,\"type\":\"file_cancel\",\"v\":1}"
+    },
+    {
+      "name": "file_search_request",
+      "type": "file_search_request",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000020",
+        "ts": 1797465600020,
+        "type": "file_search_request",
+        "payload": {
+          "limit": 10,
+          "query": "resume pdf from last week",
+          "requestId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000020\",\"payload\":{\"limit\":10,\"query\":\"resume pdf from last week\",\"requestId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\"},\"ts\":1797465600020,\"type\":\"file_search_request\",\"v\":1}"
+    },
+    {
+      "name": "file_search_results",
+      "type": "file_search_results",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000021",
+        "ts": 1797465600021,
+        "type": "file_search_results",
+        "payload": {
+          "requestId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+          "results": [
+            {
+              "folder": "Documents/Jobs",
+              "mime": "application/pdf",
+              "modifiedAt": 1797400000000,
+              "name": "Resume_2026.pdf",
+              "resultId": "11111111-aaaa-4bbb-8ccc-222222222222",
+              "size": 245120
+            }
+          ]
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000021\",\"payload\":{\"requestId\":\"aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee\",\"results\":[{\"folder\":\"Documents/Jobs\",\"mime\":\"application/pdf\",\"modifiedAt\":1797400000000,\"name\":\"Resume_2026.pdf\",\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\",\"size\":245120}]},\"ts\":1797465600021,\"type\":\"file_search_results\",\"v\":1}"
+    },
+    {
+      "name": "file_fetch_request",
+      "type": "file_fetch_request",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000022",
+        "ts": 1797465600022,
+        "type": "file_fetch_request",
+        "payload": {
+          "resultId": "11111111-aaaa-4bbb-8ccc-222222222222"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000022\",\"payload\":{\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\"},\"ts\":1797465600022,\"type\":\"file_fetch_request\",\"v\":1}"
     }
   ]
 }

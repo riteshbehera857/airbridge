@@ -32,4 +32,13 @@ sealed interface ServiceCommand {
 
     /** Stops the Find-My-Phone alarm and notifies the Mac. */
     data object StopRinging : ServiceCommand
+
+    /** Searches the paired Mac's allowed folders for a file. */
+    data class SearchMacFiles(val query: String) : ServiceCommand
+
+    /** Asks the Mac to send a previously found search result to this phone. */
+    data class FetchMacFile(val resultId: String) : ServiceCommand
+
+    /** Clears the Mac file-search state. */
+    data object ClearMacFileSearch : ServiceCommand
 }

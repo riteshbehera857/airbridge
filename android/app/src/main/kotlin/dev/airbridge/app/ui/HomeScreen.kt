@@ -1,12 +1,16 @@
 package dev.airbridge.app.ui
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -36,9 +40,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.BatteryUnknown
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.PushPin
@@ -49,17 +56,24 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LaptopMac
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.RingVolume
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.material.icons.outlined.UploadFile
@@ -68,7 +82,9 @@ import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -90,6 +106,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,6 +123,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -117,6 +135,7 @@ import dev.airbridge.app.ClipboardEntryKind
 import dev.airbridge.app.ClipboardHistoryEntry
 import dev.airbridge.app.ConnectionState
 import dev.airbridge.app.DiscoveredDevice
+import dev.airbridge.app.MacFileSearchState
 import dev.airbridge.app.PeerStatus
 import dev.airbridge.app.ServiceCommand
 import dev.airbridge.app.TransferDirection
@@ -125,6 +144,7 @@ import dev.airbridge.app.TransferState
 import dev.airbridge.app.TransportMode
 import dev.airbridge.app.transport.RelayClientTransport
 import dev.airbridge.core.ClipboardSetPayload
+import dev.airbridge.core.FileSearchResult
 import dev.airbridge.core.OpenUrlPayload
 import dev.airbridge.core.TrustedPeer
 import kotlinx.coroutines.Dispatchers
@@ -153,6 +173,8 @@ fun HomeScreen(
     val hasValidRelayUrl = RelayClientTransport.isValidBaseUrl(relayUrl.trim())
     var showOpenLinkDialog by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
+    var showMacSearchSheet by remember { mutableStateOf(false) }
+    val macFileSearch by container.state.macFileSearch.collectAsStateWithLifecycle()
     val activeHistory = remember(clipboardHistory) { clipboardHistory.filterNot { it.isExpired() } }
 
     val filePicker = rememberLauncherForActivityResult(
@@ -271,6 +293,14 @@ fun HomeScreen(
                 modifier = Modifier.weight(1f)
             )
         }
+
+        AskMacCard(
+            isConnected = connection is ConnectionState.Connected,
+            onSubmit = { text ->
+                container.submit(ServiceCommand.SearchMacFiles(text))
+                showMacSearchSheet = true
+            }
+        )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -444,6 +474,19 @@ fun HomeScreen(
             onTogglePin = { entry -> container.state.togglePinClipboardEntry(entry.id) },
             onSend = { entry -> sendHistoryEntry(context, container, entry, onShowMessage) },
             onPruneExpired = { container.state.pruneExpiredClipboardEntries() }
+        )
+    }
+
+    if (showMacSearchSheet) {
+        MacSearchResultsSheet(
+            search = macFileSearch,
+            onDismiss = {
+                showMacSearchSheet = false
+                container.submit(ServiceCommand.ClearMacFileSearch)
+            },
+            onFetch = { resultId ->
+                container.submit(ServiceCommand.FetchMacFile(resultId))
+            }
         )
     }
 }
@@ -668,6 +711,348 @@ private fun ClipboardHistorySheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AskMacCard(
+    isConnected: Boolean,
+    onSubmit: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var query by rememberSaveable { mutableStateOf("") }
+
+    fun submitSearch(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || !isConnected) return
+        query = trimmed
+        onSubmit(trimmed)
+    }
+
+    val speechIntent = remember {
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "What file do you need from your Mac?")
+        }
+    }
+    val canRecognizeSpeech = remember(context, speechIntent) {
+        val packageManager = context.packageManager
+        if (Build.VERSION.SDK_INT >= 33) {
+            packageManager.resolveActivity(
+                speechIntent,
+                PackageManager.ResolveInfoFlags.of(0L)
+            ) != null
+        } else {
+            @Suppress("DEPRECATION")
+            speechIntent.resolveActivity(packageManager) != null
+        }
+    }
+    val speechLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+            if (!spoken.isNullOrBlank()) submitSearch(spoken)
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Ask Mac for a file",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Search your Mac's folders and send a file here",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    enabled = isConnected,
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    placeholder = { Text("e.g. resume pdf from last week") },
+                    trailingIcon = if (canRecognizeSpeech) {
+                        {
+                            IconButton(
+                                onClick = { speechLauncher.launch(speechIntent) },
+                                enabled = isConnected
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Mic,
+                                    contentDescription = "Speak"
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { submitSearch(query) }),
+                    modifier = Modifier.weight(1f)
+                )
+                FilledIconButton(
+                    onClick = { submitSearch(query) },
+                    enabled = isConnected && query.isNotBlank()
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = "Search"
+                    )
+                }
+            }
+            if (!isConnected) {
+                Text(
+                    text = "Connect to your Mac to search it",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MacSearchResultsSheet(
+    search: MacFileSearchState,
+    onDismiss: () -> Unit,
+    onFetch: (String) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 20.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Results for “${search.query}”",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close"
+                    )
+                }
+            }
+
+            if (search.searching) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 36.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator()
+                    Text(
+                        text = "Searching your Mac…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    val error = search.error
+                    if (error != null) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Warning,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = error,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+
+                    if (search.hasSearched && search.results.isEmpty() && error == null) {
+                        Text(
+                            text = "No matching files. Try other words, or add folders in " +
+                                "AirBridge Settings on your Mac.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp)
+                        )
+                    }
+
+                    if (search.results.isNotEmpty()) {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 460.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
+                        ) {
+                            itemsIndexed(search.results, key = { _, result -> result.resultId }) { index, result ->
+                                MacSearchResultRow(
+                                    result = result,
+                                    requested = result.resultId in search.requestedResultIds,
+                                    onSend = { onFetch(result.resultId) }
+                                )
+                                if (index < search.results.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 4.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Sent files appear under Recent transfers.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MacSearchResultRow(
+    result: FileSearchResult,
+    requested: Boolean,
+    onSend: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            modifier = Modifier.size(40.dp),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = searchResultIcon(result),
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        Column(
+            Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = result.name,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${result.folder} · ${formatBytes(result.size)} · " +
+                    formatRelativeTime(result.modifiedAt),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        FilledTonalButton(
+            onClick = onSend,
+            enabled = !requested,
+            shape = RoundedCornerShape(50),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = if (requested) "Requested…" else "Send",
+                style = MaterialTheme.typography.labelMedium
+            )
+        }
+    }
+}
+
+private fun searchResultIcon(result: FileSearchResult): ImageVector {
+    val mime = result.mime?.lowercase() ?: ""
+    val extension = result.name.substringAfterLast('.', "").lowercase()
+    return when {
+        mime.startsWith("image/") ||
+            extension in listOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "heic") ->
+            Icons.Outlined.Image
+
+        mime.startsWith("video/") ||
+            extension in listOf("mp4", "mov", "mkv", "avi", "webm", "m4v") ->
+            Icons.Outlined.Movie
+
+        mime.startsWith("audio/") ||
+            extension in listOf("mp3", "wav", "flac", "ogg", "m4a", "aac") ->
+            Icons.Outlined.MusicNote
+
+        mime == "application/pdf" || extension == "pdf" ->
+            Icons.Outlined.PictureAsPdf
+
+        mime.startsWith("text/") || mime == "application/json" ||
+            extension in listOf(
+                "doc", "docx", "txt", "md", "rtf", "odt", "xls", "xlsx", "csv", "ppt", "pptx"
+            ) ->
+            Icons.Outlined.Description
+
+        mime.contains("zip") || mime.contains("tar") || mime.contains("gzip") ||
+            extension in listOf("zip", "tar", "gz", "bz2", "xz", "7z", "rar") ->
+            Icons.Outlined.FolderZip
+
+        else -> Icons.AutoMirrored.Outlined.InsertDriveFile
     }
 }
 

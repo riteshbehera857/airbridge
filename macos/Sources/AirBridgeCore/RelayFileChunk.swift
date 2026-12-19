@@ -48,12 +48,12 @@ public enum RelayFileReceiverError: Error, Equatable, Sendable, LocalizedError {
 /// starting with `0x7B` (`{`) is a JSON `ControlEnvelope`.
 ///
 /// ```
-/// [0x46][transferId: 16][fileId: 16][offset: 8 BE][flags: 1][chunk bytes: 0...262144]
+/// [0x46][transferId: 16][fileId: 16][offset: 8 BE][flags: 1][chunk bytes: 0...786432]
 /// ```
 public struct RelayFileChunk: Equatable, Sendable {
     public static let magic: UInt8 = 0x46
     public static let headerLength = 42
-    public static let maxChunkBytes = 262_144
+    public static let maxChunkBytes = 786_432
     public static let lastChunkFlag: UInt8 = 0x01
 
     public var transferId: UUID

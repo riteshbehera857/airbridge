@@ -60,7 +60,7 @@ sealed class RelayFileReceiverException(message: String, cause: Throwable? = nul
  * starting with `0x7B` (`{`) is a JSON `ControlEnvelope`.
  *
  * ```
- * [0x46][transferId: 16][fileId: 16][offset: 8 BE][flags: 1][chunk bytes: 0...262144]
+ * [0x46][transferId: 16][fileId: 16][offset: 8 BE][flags: 1][chunk bytes: 0...786432]
  * ```
  */
 class RelayFileChunk(
@@ -112,7 +112,7 @@ class RelayFileChunk(
     companion object {
         const val MAGIC: Byte = 0x46
         const val HEADER_LENGTH = 42
-        const val MAX_CHUNK_BYTES = 262_144
+        const val MAX_CHUNK_BYTES = 786_432
         const val LAST_CHUNK_FLAG: Byte = 0x01
 
         fun decode(bytes: ByteArray): RelayFileChunk {
