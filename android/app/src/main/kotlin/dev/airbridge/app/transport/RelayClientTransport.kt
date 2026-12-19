@@ -162,10 +162,12 @@ class RelayClientTransport(
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 // onOpen always precedes onMessage, so the socket is visible to senders
                 // even if `runOnce` has not assigned it yet.
-                synchronized(stateLock) {
-                    if (socket == null) socket = webSocket
+                // A socket that finishes opening after stop() is already closing; don't adopt it.
+                val stoppedNow = synchronized(stateLock) {
+                    if (!stopped && socket == null) socket = webSocket
+                    stopped
                 }
-                onStatus("Relay connected; waiting for the peer")
+                if (!stoppedNow) onStatus("Relay connected; waiting for the peer")
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
@@ -182,12 +184,13 @@ class RelayClientTransport(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                onStatus("Relay closed ($code): $reason")
+                // After stop() the service has already logged why; the close echo is noise.
+                if (!isStopped()) onStatus("Relay closed ($code): $reason")
                 closed.complete(Unit)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                onStatus("Relay error: ${t.message ?: t.javaClass.simpleName}")
+                if (!isStopped()) onStatus("Relay error: ${t.message ?: t.javaClass.simpleName}")
                 closed.complete(Unit)
             }
         }
@@ -207,6 +210,8 @@ class RelayClientTransport(
         closed.await()
         return synchronized(stateLock) { established }
     }
+
+    private fun isStopped(): Boolean = synchronized(stateLock) { stopped }
 
     private fun closeSocket() {
         val current = synchronized(stateLock) {

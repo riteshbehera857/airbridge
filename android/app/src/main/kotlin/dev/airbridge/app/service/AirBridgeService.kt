@@ -931,7 +931,11 @@ class AirBridgeService : Service() {
         if (shouldRunRelay) {
             startRelayIfNeeded(relayUrl, trusted.first())
         } else {
-            stopRelay()
+            val yieldsToLan = mode == TransportMode.AUTO && lanActive && relayEnabled &&
+                hasValidRelayUrl && trusted.isNotEmpty()
+            stopRelay(
+                if (yieldsToLan) "Paused while connected over LAN; resumes if LAN drops" else "Stopped"
+            )
         }
         refreshConnectionState()
     }
@@ -1039,13 +1043,14 @@ class AirBridgeService : Service() {
         transport.start()
     }
 
-    private fun stopRelay() {
+    private fun stopRelay(reason: String = "Stopped") {
         failPendingRelayPongs(RelayTransportException("Relay disconnected"))
         val transport = relayTransport ?: return
         relayTransport = null
         relayPeer = null
         relayTargetUrl = null
         relayTargetPeerId = null
+        Log.i(TAG, "Relay: $reason")
         transport.stop()
     }
 
