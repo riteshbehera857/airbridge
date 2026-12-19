@@ -336,9 +336,19 @@ private struct TransferRow: View {
                     .font(.caption)
                     .foregroundStyle(statusColor)
                     .lineLimit(1)
+                if item.canCancel {
+                    Button {
+                        controller.cancelTransfer(item.id)
+                    } label: {
+                        Image(systemName: "xmark.circle")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Cancel transfer")
+                }
             }
 
-            if let progress = item.progress {
+            if let progress = item.progress, item.isActive {
                 ProgressView(value: progress)
                     .progressViewStyle(.linear)
             } else if item.isActive {
@@ -346,14 +356,27 @@ private struct TransferRow: View {
                     .controlSize(.small)
             }
 
-            if item.state == .offered || item.localURL != nil {
+            if let telemetry = item.formattedTelemetry {
+                Text(telemetry)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+
+            if item.state == .offered || (item.state == .completed && item.localURL != nil) {
                 HStack(spacing: 8) {
                     if item.state == .offered {
                         Button("Accept") { controller.acceptTransfer(item.id) }
                         Button("Decline") { controller.declineTransfer(item.id) }
                     }
-                    if item.localURL != nil {
-                        Button("Reveal in Finder") { controller.revealTransfer(item) }
+                    if item.state == .completed, item.localURL != nil {
+                        Button("Open") { controller.openTransfer(item) }
+                        Button {
+                            controller.revealTransferInFinder(item)
+                        } label: {
+                            Label("Reveal in Finder", systemImage: "folder")
+                        }
                     }
                 }
                 .controlSize(.small)
@@ -367,6 +390,7 @@ private struct TransferRow: View {
         switch item.state {
         case .failed: return .red
         case .completed: return .green
+        case .cancelled: return .secondary
         default: return .secondary
         }
     }

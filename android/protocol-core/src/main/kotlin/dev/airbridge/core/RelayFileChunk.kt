@@ -192,6 +192,22 @@ class RelayFileReceiver {
         }
     }
 
+    /** Closes and deletes any active partial files for [transferId] and removes its offers. */
+    fun abort(transferId: String) {
+        val uuid = try {
+            UUID.fromString(transferId)
+        } catch (_: IllegalArgumentException) {
+            return
+        }
+        synchronized(lock) {
+            val matching = partials.entries.filter { it.key.transferId == uuid }
+            for ((key, partial) in matching) {
+                discard(key, partial)
+            }
+            offers.keys.removeAll { it.transferId == uuid }
+        }
+    }
+
     // MARK: Ingestion
 
     /** Accepts the next chunk. Returns the finished file when `isLastChunk` arrives. */

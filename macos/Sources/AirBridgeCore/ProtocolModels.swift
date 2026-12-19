@@ -191,6 +191,7 @@ public enum PacketType: String, Codable, CaseIterable, Sendable {
     case fileComplete = "file_complete"
     case openUrl = "open_url"
     case ringDevice = "ring_device"
+    case fileCancel = "file_cancel"
 }
 
 // MARK: - Payload: ping / pong
@@ -808,6 +809,44 @@ extension FileCompletePayload: Codable {
     }
 }
 
+public struct FileCancelPayload: Equatable, Sendable {
+    public var transferId: UUID
+    public var reason: String?
+
+    public init(transferId: UUID, reason: String? = nil) {
+        self.transferId = transferId
+        self.reason = reason
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case transferId, reason
+    }
+}
+
+extension FileCancelPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["transferId", "reason"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        transferId = try container.decodeCanonicalUUID(forKey: .transferId)
+        if container.contains(.reason) {
+            if try container.decodeNil(forKey: .reason) {
+                throw ProtocolError.invalidField("reason")
+            }
+            let value = try container.decode(String.self, forKey: .reason)
+            try ProtocolValidation.requireText(value, in: 1...256, field: "reason")
+            reason = value
+        } else {
+            reason = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(transferId, forKey: .transferId)
+        try container.encodeIfPresent(reason, forKey: .reason)
+    }
+}
+
 // MARK: - Payload: device actions
 
 public struct OpenUrlPayload: Codable, Equatable, Sendable {
@@ -900,6 +939,7 @@ public enum PacketPayload: Equatable, Sendable {
     case fileComplete(FileCompletePayload)
     case openUrl(OpenUrlPayload)
     case ringDevice(RingDevicePayload)
+    case fileCancel(FileCancelPayload)
 
     public var type: PacketType {
         switch self {
@@ -921,6 +961,7 @@ public enum PacketPayload: Equatable, Sendable {
         case .fileComplete: return .fileComplete
         case .openUrl: return .openUrl
         case .ringDevice: return .ringDevice
+        case .fileCancel: return .fileCancel
         }
     }
 }
@@ -1021,6 +1062,8 @@ extension ControlEnvelope: Codable {
             payload = .openUrl(try container.decode(OpenUrlPayload.self, forKey: .payload))
         case .ringDevice:
             payload = .ringDevice(try container.decode(RingDevicePayload.self, forKey: .payload))
+        case .fileCancel:
+            payload = .fileCancel(try container.decode(FileCancelPayload.self, forKey: .payload))
         }
     }
 
@@ -1066,6 +1109,8 @@ extension ControlEnvelope: Codable {
         case .openUrl(let value):
             try container.encode(value, forKey: .payload)
         case .ringDevice(let value):
+            try container.encode(value, forKey: .payload)
+        case .fileCancel(let value):
             try container.encode(value, forKey: .payload)
         }
     }

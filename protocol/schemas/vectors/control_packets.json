@@ -293,6 +293,21 @@
         }
       },
       "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000018\",\"payload\":{\"action\":\"start\"},\"ts\":1797465600018,\"type\":\"ring_device\",\"v\":1}"
+    },
+    {
+      "name": "file_cancel",
+      "type": "file_cancel",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000019",
+        "ts": 1797465600019,
+        "type": "file_cancel",
+        "payload": {
+          "transferId": "11111111-2222-4333-8444-555555555555",
+          "reason": "user_cancelled"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000019\",\"payload\":{\"reason\":\"user_cancelled\",\"transferId\":\"11111111-2222-4333-8444-555555555555\"},\"ts\":1797465600019,\"type\":\"file_cancel\",\"v\":1}"
     }
   ]
 }

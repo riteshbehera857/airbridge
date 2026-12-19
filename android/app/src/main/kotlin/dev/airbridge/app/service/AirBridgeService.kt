@@ -57,10 +57,12 @@ import dev.airbridge.core.ClipboardSetPayload
 import dev.airbridge.core.ControlEnvelope
 import dev.airbridge.core.DeviceStatusPayload
 import dev.airbridge.core.FileAcceptPayload
+import dev.airbridge.core.FileCancelPayload
 import dev.airbridge.core.FileCompletePayload
 import dev.airbridge.core.FileOfferPayload
 import dev.airbridge.core.FileRejectPayload
 import dev.airbridge.core.FileRejectReason
+import dev.airbridge.core.FileTransferException
 import dev.airbridge.core.FileTransferService
 import dev.airbridge.core.FilenameSanitizer
 import dev.airbridge.core.LanAddressMatcher
@@ -85,6 +87,7 @@ import dev.airbridge.core.TlsClient
 import dev.airbridge.core.TlsConnection
 import dev.airbridge.core.TlsServer
 import dev.airbridge.core.TrustedPeer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -101,6 +104,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.nio.file.Files
+import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -129,6 +134,7 @@ class AirBridgeService : Service() {
     private var callMonitor: CallMonitor? = null
     private lateinit var phoneRinger: PhoneRinger
     private val linkNotificationId = AtomicInteger(LINK_NOTIFICATION_ID_BASE)
+    private val transferNotificationId = AtomicInteger(TRANSFER_NOTIFICATION_ID_BASE)
     private var batteryReceiver: BroadcastReceiver? = null
     private var connectivityManager: ConnectivityManager? = null
     private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
@@ -167,6 +173,11 @@ class AirBridgeService : Service() {
     private val activeOutgoingRelayTransfers = ConcurrentHashMap.newKeySet<String>()
     private val pendingFileCompletes =
         ConcurrentHashMap<String, CompletableDeferred<FileCompletePayload>>()
+    private val activeTransferJobs = ConcurrentHashMap<String, Job>()
+    private val activeIncomingConnections = ConcurrentHashMap<String, TlsConnection>()
+    private val cancelledTransfers: MutableSet<String> = Collections.synchronizedSet(HashSet())
+    private val incomingCompletedBytes = ConcurrentHashMap<String, Long>()
+    private val incomingTrackers = ConcurrentHashMap<String, TransferProgressTracker>()
     private val relayBinaryInbox = Channel<ByteArray>(Channel.UNLIMITED)
     private val relayFileReceiver = RelayFileReceiver()
 
@@ -189,6 +200,30 @@ class AirBridgeService : Service() {
         val sha256: String,
         val file: File
     )
+
+    private class TransferProgressTracker(
+        private val totalBytes: Long,
+        private val onUpdate: (bytesTransferred: Long, bytesPerSecond: Long) -> Unit
+    ) {
+        private val startedAtNanos = System.nanoTime()
+        private var lastEmitNanos = 0L
+
+        fun update(bytesTransferred: Long, force: Boolean = false) {
+            val clamped = if (totalBytes > 0L) bytesTransferred.coerceIn(0L, totalBytes) else 0L
+            val now = System.nanoTime()
+            if (!force && clamped < totalBytes && now - lastEmitNanos < PROGRESS_THROTTLE_NANOS) {
+                return
+            }
+            lastEmitNanos = now
+            val elapsedNanos = (now - startedAtNanos).coerceAtLeast(1L)
+            val rate = if (clamped > 0L) {
+                ((clamped.toDouble() * 1_000_000_000.0) / elapsedNanos.toDouble()).toLong()
+            } else {
+                0L
+            }
+            onUpdate(clamped, rate)
+        }
+    }
 
     // MARK: Lifecycle
 
@@ -523,28 +558,87 @@ class AirBridgeService : Service() {
     }
 
     private suspend fun handleBulkFile(connection: TlsConnection) {
+        var activeTransferId: String? = null
+        val job = currentCoroutineContext()[Job]
         try {
             container.trustStore.peerByCertificate(connection.peerCertificateFingerprint)
                 ?: run {
                     connection.close()
                     return
                 }
-            val received = container.fileTransferService.receiveFile(connection)
+            val received = container.fileTransferService.receiveFile(
+                connection = connection,
+                onHeader = { header ->
+                    activeTransferId = header.transferId
+                    if (job != null) activeTransferJobs[header.transferId] = job
+                    activeIncomingConnections[header.transferId] = connection
+                    if (header.transferId !in cancelledTransfers) {
+                        val total = container.state.transfers.value
+                            .firstOrNull { it.id == header.transferId }?.totalBytes
+                            ?: pendingOffers[header.transferId]?.files?.sumOf { it.size }
+                            ?: header.size
+                        incomingTrackers.getOrPut(header.transferId) {
+                            TransferProgressTracker(total) { bytes, rate ->
+                                updateTransferProgress(header.transferId, bytes, rate)
+                            }
+                        }
+                        container.state.updateTransfer(header.transferId) { item ->
+                            if (item.state == TransferState.COMPLETED ||
+                                item.state == TransferState.CANCELLED
+                            ) {
+                                item
+                            } else {
+                                item.copy(state = TransferState.TRANSFERRING)
+                            }
+                        }
+                    }
+                },
+                onProgress = { written ->
+                    val transferId = activeTransferId ?: return@receiveFile
+                    if (transferId in cancelledTransfers) return@receiveFile
+                    val base = incomingCompletedBytes[transferId] ?: 0L
+                    incomingTrackers[transferId]?.update(base + written)
+                },
+                isCancelled = {
+                    val transferId = activeTransferId
+                    transferId != null && transferId in cancelledTransfers
+                }
+            )
             connection.close()
+
+            if (received.transferId in cancelledTransfers) {
+                runCatching { Files.deleteIfExists(received.path) }
+                return
+            }
 
             val source = received.path.toFile()
             val exported = FileExporter.export(this, source, source.name)
+            val mimeType = FileExporter.mimeTypeFor(source.name)
+            val cumulative = incomingCompletedBytes.merge(received.transferId, received.size, Long::plus)
+                ?: received.size
             container.state.updateTransfer(received.transferId) { item ->
-                val done = item.filesDone + 1
-                item.copy(
-                    filesDone = done,
-                    state = if (done >= item.filesTotal) {
-                        TransferState.COMPLETED
-                    } else {
-                        TransferState.TRANSFERRING
-                    },
-                    detail = exported?.toString() ?: source.parent
-                )
+                if (item.state == TransferState.CANCELLED) {
+                    item
+                } else {
+                    val done = item.filesDone + 1
+                    val finished = done >= item.filesTotal
+                    item.copy(
+                        filesDone = done,
+                        state = if (finished) TransferState.COMPLETED else TransferState.TRANSFERRING,
+                        bytesTransferred = if (finished) {
+                            item.totalBytes
+                        } else {
+                            maxOf(item.bytesTransferred, cumulative)
+                        },
+                        bytesPerSecond = if (finished) 0L else item.bytesPerSecond,
+                        openedUri = exported?.toString() ?: item.openedUri,
+                        mimeType = if (exported != null) mimeType else item.mimeType,
+                        detail = exported?.toString() ?: source.parent
+                    )
+                }
+            }
+            if (exported != null) {
+                postFileReceivedNotification(source.name, exported, mimeType)
             }
             sendPayload(
                 FileCompletePayload(
@@ -559,10 +653,28 @@ class AirBridgeService : Service() {
             if (item != null && item.filesDone >= item.filesTotal) {
                 pendingOffers.remove(received.transferId)
                 container.fileTransferService.unregisterOffer(received.transferId)
+                incomingCompletedBytes.remove(received.transferId)
+                incomingTrackers.remove(received.transferId)
+                cancelledTransfers.remove(received.transferId)
             }
         } catch (error: Exception) {
             connection.close()
+            if (error is FileTransferException.Cancelled ||
+                error is CancellationException ||
+                (activeTransferId != null && activeTransferId in cancelledTransfers)
+            ) {
+                return
+            }
+            if (activeTransferId != null) {
+                incomingCompletedBytes.remove(activeTransferId)
+                incomingTrackers.remove(activeTransferId)
+            }
             container.state.failActiveIncoming(error.message ?: "File transfer failed")
+        } finally {
+            if (activeTransferId != null) {
+                activeIncomingConnections.remove(activeTransferId)
+                activeTransferJobs.remove(activeTransferId)
+            }
         }
     }
 
@@ -1219,6 +1331,7 @@ class AirBridgeService : Service() {
                 pendingResponses.remove(payload.transferId)?.complete(payload)
 
             is FileCompletePayload -> handleFileComplete(payload)
+            is FileCancelPayload -> cancelTransfer(payload.transferId, notifyPeer = false)
             is PairRequestPayload ->
                 respond(PairRejectPayload(PairRejectReason.BUSY), controlSession, continuity)
 
@@ -1462,6 +1575,9 @@ class AirBridgeService : Service() {
     // MARK: Files
 
     private suspend fun handleFileOffer(offer: FileOfferPayload) {
+        cancelledTransfers.remove(offer.transferId)
+        incomingCompletedBytes.remove(offer.transferId)
+        incomingTrackers.remove(offer.transferId)
         pendingOffers[offer.transferId] = offer
         container.fileTransferService.registerOffer(offer)
         relayFileReceiver.registerOffer(offer)
@@ -1470,13 +1586,15 @@ class AirBridgeService : Service() {
         } else {
             "${offer.files.size} files"
         }
+        val totalBytes = offer.files.sumOf { it.size }
         container.state.upsertTransfer(
             TransferItem(
                 id = offer.transferId,
                 direction = TransferDirection.INCOMING,
                 title = title,
                 state = TransferState.OFFERED,
-                filesTotal = offer.files.size
+                filesTotal = offer.files.size,
+                totalBytes = totalBytes
             )
         )
         if (container.preferences.autoAcceptTrustedFiles.value) {
@@ -1543,16 +1661,92 @@ class AirBridgeService : Service() {
      * Tracks completed file IDs instead of a counter, because the bulk ack and
      * `file_complete` arrive on different connections and may race.
      */
+    private suspend fun cancelTransfer(transferId: String, notifyPeer: Boolean) {
+        val current = container.state.transfers.value.firstOrNull { it.id == transferId }
+        if (current?.state == TransferState.COMPLETED) return
+
+        cancelledTransfers.add(transferId)
+        activeTransferJobs.remove(transferId)?.cancel()
+        activeIncomingConnections.remove(transferId)?.let { runCatching { it.close() } }
+        pendingResponses.remove(transferId)?.cancel()
+        val prefix = "$transferId/"
+        pendingFileCompletes.keys.filter { it.startsWith(prefix) }.forEach { key ->
+            pendingFileCompletes.remove(key)?.cancel()
+        }
+        relayFileReceiver.abort(transferId)
+        container.fileTransferService.tokenStore.revokeTransfer(transferId)
+        container.fileTransferService.unregisterOffer(transferId)
+        pendingOffers.remove(transferId)
+        outgoingFiles.remove(transferId)
+        completedFiles.remove(transferId)
+        incomingCompletedBytes.remove(transferId)
+        incomingTrackers.remove(transferId)
+
+        val wasRelay = relayOfferedTransfers.remove(transferId) ||
+            activeOutgoingRelayTransfers.remove(transferId)
+
+        container.state.updateTransfer(transferId) { item ->
+            if (item.state == TransferState.COMPLETED) {
+                item
+            } else {
+                item.copy(
+                    state = TransferState.CANCELLED,
+                    bytesPerSecond = 0L,
+                    detail = "Cancelled"
+                )
+            }
+        }
+
+        if (notifyPeer) {
+            val payload = FileCancelPayload(transferId = transferId, reason = "user_cancelled")
+            if (wasRelay) {
+                val relay = relayTransport?.takeIf { it.isConnected }
+                if (relay != null) {
+                    runCatching { relay.send(ControlEnvelope.create(payload)) }
+                } else {
+                    sendPayload(payload)
+                }
+            } else {
+                sendPayload(payload)
+            }
+        }
+        yieldRelayIfIdle()
+    }
+
+    private fun updateTransferProgress(transferId: String, bytesTransferred: Long, bytesPerSecond: Long) {
+        if (transferId in cancelledTransfers) return
+        container.state.updateTransfer(transferId) { item ->
+            if (item.state == TransferState.COMPLETED ||
+                item.state == TransferState.CANCELLED ||
+                item.state == TransferState.FAILED
+            ) {
+                item
+            } else {
+                item.copy(
+                    state = TransferState.TRANSFERRING,
+                    bytesTransferred = bytesTransferred,
+                    bytesPerSecond = bytesPerSecond
+                )
+            }
+        }
+    }
+
     private fun markFileComplete(transferId: String, fileId: String) {
         val completed = completedFiles.getOrPut(transferId) { ConcurrentHashMap.newKeySet() }
         completed.add(fileId)
         val done = completed.size
         container.state.updateTransfer(transferId) { item ->
-            val finished = done >= item.filesTotal
-            item.copy(
-                filesDone = done.coerceAtMost(item.filesTotal),
-                state = if (finished) TransferState.COMPLETED else TransferState.TRANSFERRING
-            )
+            if (item.state == TransferState.CANCELLED) {
+                item
+            } else {
+                val finished = done >= item.filesTotal
+                item.copy(
+                    filesDone = done.coerceAtMost(item.filesTotal),
+                    state = if (finished) TransferState.COMPLETED else TransferState.TRANSFERRING,
+                    bytesTransferred = if (finished) item.totalBytes else item.bytesTransferred,
+                    bytesPerSecond = if (finished) 0L else item.bytesPerSecond
+                )
+            }
         }
         if (done >= (container.state.transfers.value.firstOrNull { it.id == transferId }?.filesTotal ?: 1)) {
             outgoingFiles.remove(transferId)
@@ -1586,16 +1780,22 @@ class AirBridgeService : Service() {
         }
         val transferId = UUID.randomUUID().toString()
         val title = if (files.size == 1) files.first().name else "${files.size} files"
+        val totalBytes = files.sumOf { it.size }
         container.state.upsertTransfer(
             TransferItem(
                 id = transferId,
                 direction = TransferDirection.OUTGOING,
                 title = title,
                 state = TransferState.WAITING,
-                filesTotal = files.size
+                filesTotal = files.size,
+                totalBytes = totalBytes
             )
         )
         outgoingFiles[transferId] = prepared.associateBy { it.fileId }
+        currentCoroutineContext()[Job]?.let { activeTransferJobs[transferId] = it }
+        val tracker = TransferProgressTracker(totalBytes) { bytes, rate ->
+            updateTransferProgress(transferId, bytes, rate)
+        }
         val response = CompletableDeferred<PacketPayload>()
         pendingResponses[transferId] = response
         val offer = FileOfferPayload(transferId, files)
@@ -1609,6 +1809,7 @@ class AirBridgeService : Service() {
             } catch (error: Exception) {
                 activeOutgoingRelayTransfers.remove(transferId)
                 pendingResponses.remove(transferId)
+                activeTransferJobs.remove(transferId)
                 failOutgoingTransfer(transferId, error)
                 container.state.setError(error.message ?: "Relay send failed")
                 return
@@ -1618,47 +1819,88 @@ class AirBridgeService : Service() {
         try {
             val reply = withTimeoutOrNull(30_000) { response.await() }
             pendingResponses.remove(transferId)
+            if (transferId in cancelledTransfers) return
             if (reply == null) {
                 container.state.updateTransfer(transferId) {
-                    it.copy(state = TransferState.FAILED, detail = "The Mac did not answer")
+                    if (it.state == TransferState.CANCELLED || it.state == TransferState.COMPLETED) {
+                        it
+                    } else {
+                        it.copy(state = TransferState.FAILED, detail = "The Mac did not answer")
+                    }
                 }
                 return
             }
             when (reply) {
                 is FileAcceptPayload -> {
                     container.state.updateTransfer(transferId) {
-                        it.copy(state = TransferState.TRANSFERRING, filesTotal = reply.files.size)
+                        if (it.state == TransferState.CANCELLED || it.state == TransferState.COMPLETED) {
+                            it
+                        } else {
+                            it.copy(state = TransferState.TRANSFERRING, filesTotal = reply.files.size)
+                        }
                     }
                     if (controlSession != null) {
+                        var completedBytes = 0L
                         for (accepted in reply.files) {
+                            if (transferId in cancelledTransfers) break
                             val file = outgoingFiles[transferId]?.get(accepted.fileId) ?: continue
+                            val baseBytes = completedBytes
                             try {
-                                sendOneBulkFile(controlSession, transferId, accepted, file)
+                                sendOneBulkFile(
+                                    controlSession = controlSession,
+                                    transferId = transferId,
+                                    accepted = accepted,
+                                    prepared = file,
+                                    onProgress = { sent -> tracker.update(baseBytes + sent) },
+                                    isCancelled = { transferId in cancelledTransfers }
+                                )
+                                completedBytes += file.size
+                                tracker.update(completedBytes, force = true)
                             } catch (error: Exception) {
+                                if (error is FileTransferException.Cancelled ||
+                                    error is CancellationException ||
+                                    transferId in cancelledTransfers
+                                ) {
+                                    break
+                                }
                                 failOutgoingTransfer(transferId, error)
                                 break
                             }
                         }
                     } else {
                         try {
-                            sendAcceptedFilesOverRelay(relay!!, transferId, reply)
+                            sendAcceptedFilesOverRelay(relay!!, transferId, reply, tracker)
                         } catch (error: Exception) {
-                            failOutgoingTransfer(transferId, error)
+                            if (error !is FileTransferException.Cancelled &&
+                                error !is CancellationException &&
+                                transferId !in cancelledTransfers
+                            ) {
+                                failOutgoingTransfer(transferId, error)
+                            }
                         }
                     }
                 }
 
                 is FileRejectPayload ->
                     container.state.updateTransfer(transferId) {
-                        it.copy(
-                            state = TransferState.FAILED,
-                            detail = "The Mac declined (${reply.reason.wire})"
-                        )
+                        if (it.state == TransferState.CANCELLED || it.state == TransferState.COMPLETED) {
+                            it
+                        } else {
+                            it.copy(
+                                state = TransferState.FAILED,
+                                detail = "The Mac declined (${reply.reason.wire})"
+                            )
+                        }
                     }
 
                 else -> Unit
             }
+        } catch (error: CancellationException) {
+            if (transferId !in cancelledTransfers) throw error
         } finally {
+            activeTransferJobs.remove(transferId)
+            pendingResponses.remove(transferId)
+            cancelledTransfers.remove(transferId)
             if (isRelayTransfer) {
                 activeOutgoingRelayTransfers.remove(transferId)
                 yieldRelayIfIdle()
@@ -1669,7 +1911,15 @@ class AirBridgeService : Service() {
     private fun failOutgoingTransfer(transferId: String, error: Exception) {
         outgoingFiles.remove(transferId)
         container.state.updateTransfer(transferId) {
-            it.copy(state = TransferState.FAILED, detail = error.message ?: "Transfer failed")
+            if (it.state == TransferState.CANCELLED || it.state == TransferState.COMPLETED) {
+                it
+            } else {
+                it.copy(
+                    state = TransferState.FAILED,
+                    bytesPerSecond = 0L,
+                    detail = error.message ?: "Transfer failed"
+                )
+            }
         }
     }
 
@@ -1677,21 +1927,33 @@ class AirBridgeService : Service() {
     private suspend fun sendAcceptedFilesOverRelay(
         relay: RelayClientTransport,
         transferId: String,
-        accepted: FileAcceptPayload
+        accepted: FileAcceptPayload,
+        tracker: TransferProgressTracker
     ) {
+        var completedBytes = 0L
         for (acceptedFile in accepted.files) {
+            if (transferId in cancelledTransfers) throw FileTransferException.Cancelled()
             val file = outgoingFiles[transferId]?.get(acceptedFile.fileId) ?: continue
+            val baseBytes = completedBytes
             val key = "${transferId}/${acceptedFile.fileId}"
             val completion = CompletableDeferred<FileCompletePayload>()
             pendingFileCompletes[key] = completion
             try {
-                sendOneRelayFile(relay, transferId, acceptedFile.fileId, file)
+                sendOneRelayFile(
+                    relay = relay,
+                    transferId = transferId,
+                    fileId = acceptedFile.fileId,
+                    prepared = file,
+                    onProgress = { sent -> tracker.update(baseBytes + sent) }
+                )
                 val result = withTimeoutOrNull(RELAY_FILE_COMPLETE_TIMEOUT_MILLIS) {
                     completion.await()
                 } ?: throw IllegalStateException("The Mac did not confirm the file")
                 if (!result.ok) {
                     throw IllegalStateException(result.error ?: "The Mac could not save the file")
                 }
+                completedBytes += file.size
+                tracker.update(completedBytes, force = true)
             } finally {
                 pendingFileCompletes.remove(key)
             }
@@ -1702,11 +1964,13 @@ class AirBridgeService : Service() {
         relay: RelayClientTransport,
         transferId: String,
         fileId: String,
-        prepared: PreparedFile
+        prepared: PreparedFile,
+        onProgress: (Long) -> Unit
     ) {
         val transferUuid = UUID.fromString(transferId)
         val fileUuid = UUID.fromString(fileId)
         val size = prepared.file.length()
+        if (transferId in cancelledTransfers) throw FileTransferException.Cancelled()
         if (size == 0L) {
             relay.sendRawPayload(
                 RelayFileChunk(
@@ -1717,12 +1981,14 @@ class AirBridgeService : Service() {
                     data = ByteArray(0)
                 ).encode()
             )
+            onProgress(0L)
             return
         }
         prepared.file.inputStream().use { input ->
             var offset = 0L
             val buffer = ByteArray(RelayFileChunk.MAX_CHUNK_BYTES)
             while (offset < size) {
+                if (transferId in cancelledTransfers) throw FileTransferException.Cancelled()
                 val read = input.read(buffer)
                 if (read <= 0) throw IllegalStateException("Could not read ${prepared.name}")
                 val isLast = offset + read >= size
@@ -1736,6 +2002,7 @@ class AirBridgeService : Service() {
                     ).encode()
                 )
                 offset += read
+                onProgress(offset)
                 if (isLast) break
             }
         }
@@ -1749,24 +2016,58 @@ class AirBridgeService : Service() {
             return
         }
         val transferId = chunk.transferId.toString()
+        if (transferId in cancelledTransfers) return
         try {
+            val total = container.state.transfers.value
+                .firstOrNull { it.id == transferId }?.totalBytes
+                ?: pendingOffers[transferId]?.files?.sumOf { it.size }
+                ?: 0L
+            val tracker = incomingTrackers.getOrPut(transferId) {
+                TransferProgressTracker(total) { bytes, rate ->
+                    updateTransferProgress(transferId, bytes, rate)
+                }
+            }
             val completed = relayFileReceiver.ingest(
                 chunk,
                 container.incomingDirectory.toPath()
-            ) ?: return
+            )
+            val base = incomingCompletedBytes[transferId] ?: 0L
+            tracker.update(base + chunk.offset + chunk.data.size, force = chunk.isLastChunk)
+            if (completed == null) return
+
+            if (transferId in cancelledTransfers) {
+                runCatching { Files.deleteIfExists(completed.path) }
+                return
+            }
+
             val source = completed.path.toFile()
             val exported = FileExporter.export(this, source, source.name)
+            val mimeType = FileExporter.mimeTypeFor(source.name)
+            val cumulative = incomingCompletedBytes.merge(transferId, completed.size, Long::plus)
+                ?: completed.size
             container.state.updateTransfer(transferId) { item ->
-                val done = item.filesDone + 1
-                item.copy(
-                    filesDone = done,
-                    state = if (done >= item.filesTotal) {
-                        TransferState.COMPLETED
-                    } else {
-                        TransferState.TRANSFERRING
-                    },
-                    detail = exported?.toString() ?: completed.path.parent?.toString()
-                )
+                if (item.state == TransferState.CANCELLED) {
+                    item
+                } else {
+                    val done = item.filesDone + 1
+                    val finished = done >= item.filesTotal
+                    item.copy(
+                        filesDone = done,
+                        state = if (finished) TransferState.COMPLETED else TransferState.TRANSFERRING,
+                        bytesTransferred = if (finished) {
+                            item.totalBytes
+                        } else {
+                            maxOf(item.bytesTransferred, cumulative)
+                        },
+                        bytesPerSecond = if (finished) 0L else item.bytesPerSecond,
+                        openedUri = exported?.toString() ?: item.openedUri,
+                        mimeType = if (exported != null) mimeType else item.mimeType,
+                        detail = exported?.toString() ?: completed.path.parent?.toString()
+                    )
+                }
+            }
+            if (exported != null) {
+                postFileReceivedNotification(source.name, exported, mimeType)
             }
             sendRelayPayload(
                 FileCompletePayload(
@@ -1778,10 +2079,15 @@ class AirBridgeService : Service() {
             )
             finishRelayTransferIfComplete(transferId)
         } catch (error: Exception) {
+            if (transferId in cancelledTransfers) return
             val message = error.message ?: "File transfer failed"
             container.state.setError(message)
             container.state.updateTransfer(transferId) {
-                it.copy(state = TransferState.FAILED, detail = message)
+                if (it.state == TransferState.CANCELLED || it.state == TransferState.COMPLETED) {
+                    it
+                } else {
+                    it.copy(state = TransferState.FAILED, bytesPerSecond = 0L, detail = message)
+                }
             }
             try {
                 sendRelayPayload(
@@ -1799,6 +2105,8 @@ class AirBridgeService : Service() {
             container.fileTransferService.unregisterOffer(transferId)
             relayFileReceiver.unregisterOffer(chunk.transferId)
             relayOfferedTransfers.remove(transferId)
+            incomingCompletedBytes.remove(transferId)
+            incomingTrackers.remove(transferId)
             yieldRelayIfIdle()
         }
     }
@@ -1810,6 +2118,9 @@ class AirBridgeService : Service() {
         container.fileTransferService.unregisterOffer(transferId)
         relayFileReceiver.unregisterOffer(UUID.fromString(transferId))
         relayOfferedTransfers.remove(transferId)
+        incomingCompletedBytes.remove(transferId)
+        incomingTrackers.remove(transferId)
+        cancelledTransfers.remove(transferId)
         yieldRelayIfIdle()
     }
 
@@ -1826,7 +2137,9 @@ class AirBridgeService : Service() {
         controlSession: ControlSession,
         transferId: String,
         accepted: AcceptedFile,
-        prepared: PreparedFile
+        prepared: PreparedFile,
+        onProgress: (Long) -> Unit,
+        isCancelled: () -> Boolean
     ) {
         val endpoint = controlSession.endpoint ?: endpointFor(controlSession.peer.deviceId)
         if (endpoint == null) {
@@ -1849,9 +2162,13 @@ class AirBridgeService : Service() {
                 fileId = accepted.fileId,
                 transferToken = accepted.transferToken,
                 sha256 = prepared.sha256,
-                connection = connection
+                connection = connection,
+                onProgress = onProgress,
+                isCancelled = isCancelled
             )
-            markFileComplete(transferId, accepted.fileId)
+            if (!isCancelled()) {
+                markFileComplete(transferId, accepted.fileId)
+            }
         } finally {
             connection.close()
         }
@@ -1911,6 +2228,7 @@ class AirBridgeService : Service() {
             }
             is ServiceCommand.AcceptFileOffer -> acceptFileOffer(command.transferId)
             is ServiceCommand.DeclineFileOffer -> declineFileOffer(command.transferId)
+            is ServiceCommand.CancelTransfer -> cancelTransfer(command.transferId, notifyPeer = true)
             is ServiceCommand.Connect -> {
                 if (!allowsLan() || activeSession() != null) return
                 val device = container.state.discoveredDevices.value
@@ -1993,6 +2311,49 @@ class AirBridgeService : Service() {
         }
     }
 
+    private fun postFileReceivedNotification(displayName: String, uri: Uri, mimeType: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        val channel = NotificationChannel(
+            TRANSFERS_CHANNEL_ID,
+            "File transfers",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Files received from your paired Mac"
+        }
+        manager.createNotificationChannel(channel)
+
+        val openIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val notificationId = transferNotificationId.getAndIncrement()
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            notificationId,
+            openIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notification = NotificationCompat.Builder(this, TRANSFERS_CHANNEL_ID)
+            .setSmallIcon(dev.airbridge.app.R.drawable.ic_notification)
+            .setContentTitle("Received from Mac")
+            .setContentText(displayName)
+            .setContentIntent(pendingIntent)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setAutoCancel(true)
+            .build()
+        try {
+            manager.notify(notificationId, notification)
+        } catch (error: SecurityException) {
+            Log.w(TAG, "could not post transfer notification", error)
+        }
+    }
+
     private fun handleRingDevice(payload: RingDevicePayload) {
         when (payload.action) {
             RingAction.START -> {
@@ -2040,8 +2401,11 @@ class AirBridgeService : Service() {
         private const val TAG = "AirBridgeService"
         const val CHANNEL_ID = "airbridge_connection"
         const val LINKS_CHANNEL_ID = "airbridge_links"
+        const val TRANSFERS_CHANNEL_ID = "airbridge_transfers"
         const val NOTIFICATION_ID = 41
         private const val LINK_NOTIFICATION_ID_BASE = 100
+        private const val TRANSFER_NOTIFICATION_ID_BASE = 200
+        private const val PROGRESS_THROTTLE_NANOS = 150_000_000L
         const val ACTION_STOP_RING = "dev.airbridge.app.action.STOP_RING"
         private const val CLIPBOARD_LABEL = "AirBridge"
         private const val MISSING_RELAY_URL_ERROR = "Set a Relay URL in Settings first"

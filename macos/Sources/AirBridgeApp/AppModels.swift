@@ -88,6 +88,7 @@ struct TransferItem: Identifiable, Equatable, Sendable {
         case transferring
         case awaitingConfirmation
         case completed
+        case cancelled
         case failed(String)
     }
 
@@ -97,6 +98,10 @@ struct TransferItem: Identifiable, Equatable, Sendable {
     var state: State
     var filesDone: Int
     var filesTotal: Int
+    var bytesTransferred: Int64 = 0
+    var totalBytes: Int64 = 0
+    var bytesPerSecond: Int64 = 0
+    var startedAt: Date = Date()
     var localURL: URL?
     var updatedAt: Date
 
@@ -107,6 +112,10 @@ struct TransferItem: Identifiable, Equatable, Sendable {
         state: State,
         filesDone: Int = 0,
         filesTotal: Int,
+        bytesTransferred: Int64 = 0,
+        totalBytes: Int64 = 0,
+        bytesPerSecond: Int64 = 0,
+        startedAt: Date = Date(),
         localURL: URL? = nil
     ) {
         self.id = id
@@ -115,6 +124,10 @@ struct TransferItem: Identifiable, Equatable, Sendable {
         self.state = state
         self.filesDone = filesDone
         self.filesTotal = filesTotal
+        self.bytesTransferred = bytesTransferred
+        self.totalBytes = totalBytes
+        self.bytesPerSecond = bytesPerSecond
+        self.startedAt = startedAt
         self.localURL = localURL
         self.updatedAt = Date()
     }
@@ -122,18 +135,56 @@ struct TransferItem: Identifiable, Equatable, Sendable {
     var isActive: Bool {
         switch state {
         case .offered, .accepted, .transferring, .awaitingConfirmation: return true
-        case .completed, .failed: return false
+        case .completed, .cancelled, .failed: return false
+        }
+    }
+
+    var canCancel: Bool {
+        switch state {
+        case .accepted, .transferring, .awaitingConfirmation: return true
+        case .offered, .completed, .cancelled, .failed: return false
         }
     }
 
     var progress: Double? {
         switch state {
         case .transferring, .awaitingConfirmation, .completed:
+            if totalBytes > 0 {
+                return min(1, max(0, Double(bytesTransferred) / Double(totalBytes)))
+            }
             guard filesTotal > 0 else { return nil }
             return min(1, Double(filesDone) / Double(filesTotal))
         default:
             return nil
         }
+    }
+
+    var formattedTelemetry: String? {
+        switch state {
+        case .transferring, .awaitingConfirmation:
+            guard totalBytes > 0 else { return nil }
+            let done = Self.formatBytes(min(bytesTransferred, totalBytes))
+            let total = Self.formatBytes(totalBytes)
+            if state == .transferring, bytesPerSecond > 0 {
+                return "\(done) / \(total) · \(Self.formatBytes(bytesPerSecond))/s"
+            }
+            return "\(done) / \(total)"
+        case .completed:
+            guard totalBytes > 0 else { return nil }
+            return Self.formatBytes(totalBytes)
+        default:
+            return nil
+        }
+    }
+
+    private static func formatBytes(_ count: Int64) -> String {
+        guard count > 0 else { return "0 B" }
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowedUnits = [.useBytes, .useKB, .useMB, .useGB]
+        formatter.includesUnit = true
+        formatter.isAdaptive = true
+        return formatter.string(fromByteCount: count)
     }
 
     var statusText: String {
@@ -149,6 +200,8 @@ struct TransferItem: Identifiable, Equatable, Sendable {
             return "Waiting for phone…"
         case .completed:
             return direction == .incoming ? "Received" : "Sent"
+        case .cancelled:
+            return "Cancelled"
         case .failed(let message):
             return message
         }

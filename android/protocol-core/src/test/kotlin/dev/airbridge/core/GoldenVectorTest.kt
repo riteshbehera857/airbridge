@@ -86,7 +86,7 @@ class GoldenVectorTest {
     fun controlPacketVectors() {
         val file = load(ControlVectorFile.serializer(), "control_packets.json")
         assertEquals(1, file.protocolVersion)
-        assertEquals(18, file.vectors.size)
+        assertEquals(19, file.vectors.size)
         assertEquals(
             PacketType.entries.toSet(),
             file.vectors.map { it.envelope.type }.toSet(),
@@ -213,6 +213,70 @@ class GoldenVectorTest {
             """{"v":1,"id":"00000000-0000-4000-8000-000000000018","ts":1797465600018,"type":"ring_device","payload":{"action":"start","extra":1}}"""
         assertThrows<ProtocolException> { ControlEnvelope.decode(extraField) }
         assertThrows<ProtocolException> { vectorJson.decodeFromString(ControlEnvelope.serializer(), extraField) }
+    }
+
+    @Test
+    fun fileCancelPayloadValidation() {
+        val transferId = "11111111-2222-4333-8444-555555555555"
+
+        val withReason = FileCancelPayload(transferId = transferId, reason = "user_cancelled")
+        val withReasonJson = Json.encodeToString(FileCancelPayload.serializer(), withReason)
+        assertEquals(withReason, Json.decodeFromString(FileCancelPayload.serializer(), withReasonJson))
+
+        val withoutReason = FileCancelPayload(transferId = transferId)
+        val withoutReasonJson = Json.encodeToString(FileCancelPayload.serializer(), withoutReason)
+        assertFalse(withoutReasonJson.contains("reason"), "null reason must be omitted: $withoutReasonJson")
+        assertEquals(withoutReason, Json.decodeFromString(FileCancelPayload.serializer(), withoutReasonJson))
+
+        val boundary256 = "r".repeat(256)
+        assertEquals(boundary256, FileCancelPayload(transferId = transferId, reason = boundary256).reason)
+
+        val tooLong257 = "r".repeat(257)
+        assertThrows<ProtocolException> { FileCancelPayload(transferId = transferId, reason = tooLong257) }
+        val multiByte257 = "\u00e9".repeat(128) + "a"
+        assertEquals(257, multiByte257.toByteArray(Charsets.UTF_8).size)
+        assertThrows<ProtocolException> { FileCancelPayload(transferId = transferId, reason = multiByte257) }
+
+        assertThrows<ProtocolException> { FileCancelPayload(transferId = transferId, reason = "") }
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(
+                FileCancelPayload.serializer(),
+                """{"transferId":"$transferId","reason":""}"""
+            )
+        }
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(
+                FileCancelPayload.serializer(),
+                """{"transferId":"$transferId","reason":null}"""
+            )
+        }
+
+        assertThrows<ProtocolException> { FileCancelPayload(transferId = "not-a-uuid") }
+        assertThrows<ProtocolException> { FileCancelPayload(transferId = "6F9D2A4E-8B1C-4E7A-9D3F-2C5B8A1E4F60") }
+
+        val extraField =
+            """{"v":1,"id":"00000000-0000-4000-8000-000000000019","ts":1797465600019,"type":"file_cancel","payload":{"transferId":"$transferId","reason":"user_cancelled","extra":true}}"""
+        assertThrows<ProtocolException> { ControlEnvelope.decode(extraField) }
+        assertThrows<ProtocolException> { vectorJson.decodeFromString(ControlEnvelope.serializer(), extraField) }
+    }
+
+    @Test
+    fun transferTokenStoreRevokeTransfer() {
+        val store = TransferTokenStore()
+        val t1 = "6f9d2a4e-8b1c-4e7a-9d3f-2c5b8a1e4f60"
+        val t2 = "66666666-7777-4888-8999-000000000000"
+        val f1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        val f2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
+        val tok1 = store.issue(t1, f1)
+        val tok2 = store.issue(t1, f2)
+        val tokOther = store.issue(t2, f1)
+
+        store.revokeTransfer(t1.uppercase())
+
+        assertFalse(store.consume(t1, f1, tok1.token))
+        assertFalse(store.consume(t1, f2, tok2.token))
+        assertTrue(store.consume(t2, f1, tokOther.token))
     }
 
     private fun <T> load(serializer: kotlinx.serialization.KSerializer<T>, name: String): T =

@@ -101,7 +101,8 @@ sealed class FileTransferException(message: String, cause: Throwable? = null) :
 
             is SizeMismatch -> BulkTransferErrorCode.SIZE_MISMATCH
             is HashMismatch -> BulkTransferErrorCode.HASH_MISMATCH
-            is IoFailure, is NoSpace, is PeerRejected, is InvalidHeaderLength, is InvalidAckLength ->
+            is IoFailure, is NoSpace, is PeerRejected, is InvalidHeaderLength, is InvalidAckLength,
+            is Cancelled ->
                 BulkTransferErrorCode.IO_ERROR
         }
 
@@ -132,6 +133,8 @@ sealed class FileTransferException(message: String, cause: Throwable? = null) :
         FileTransferException("peer rejected transfer: ${error ?: "unknown"}")
 
     data object NoSpace : FileTransferException("not enough space")
+
+    class Cancelled : FileTransferException("transfer cancelled")
 }
 
 // MARK: - Transfer tokens
@@ -183,6 +186,11 @@ class TransferTokenStore(
 
     fun revoke(transferId: String, fileId: String) {
         synchronized(lock) { tokens.remove(key(transferId, fileId)) }
+    }
+
+    fun revokeTransfer(transferId: String) {
+        val prefix = "${transferId.lowercase()}|"
+        synchronized(lock) { tokens.keys.removeAll { it.startsWith(prefix) } }
     }
 
     fun removeAll() {
@@ -242,7 +250,9 @@ class FileTransferService(
         transferToken: String,
         sha256: String? = null,
         connection: TlsConnection,
-        ackTimeoutMillis: Int = 30_000
+        ackTimeoutMillis: Int = 30_000,
+        onProgress: ((Long) -> Unit)? = null,
+        isCancelled: (() -> Boolean)? = null
     ): BulkAck {
         val fileSize = Files.size(source)
         val digest = sha256 ?: hashFile(source)
@@ -258,12 +268,19 @@ class FileTransferService(
         if (headerBytes.size !in 1..FrameCodec.MAX_BULK_HEADER_SIZE) {
             throw FileTransferException.InvalidHeaderLength(headerBytes.size.toLong())
         }
+        if (isCancelled?.invoke() == true) {
+            throw FileTransferException.Cancelled()
+        }
         connection.send(FrameCodec.encodeLengthPrefix(headerBytes.size.toLong()) + headerBytes)
 
         Files.newInputStream(source).use { input ->
             val buffer = ByteArray(chunkSize)
             var remaining = fileSize
+            var sent = 0L
             while (remaining > 0) {
+                if (isCancelled?.invoke() == true) {
+                    throw FileTransferException.Cancelled()
+                }
                 val want = minOf(buffer.size.toLong(), remaining).toInt()
                 val read = input.read(buffer, 0, want)
                 if (read <= 0) {
@@ -271,6 +288,8 @@ class FileTransferService(
                 }
                 connection.send(if (read == buffer.size) buffer else buffer.copyOf(read))
                 remaining -= read
+                sent += read
+                onProgress?.invoke(sent)
             }
         }
 
@@ -305,7 +324,10 @@ class FileTransferService(
         maximumFileSize: Long = ProtocolLimits.MAX_SAFE_INTEGER,
         headerTimeoutMillis: Int = 10_000,
         idleTimeoutMillis: Int = 30_000,
-        ackTimeoutMillis: Int = 30_000
+        ackTimeoutMillis: Int = 30_000,
+        onProgress: ((Long) -> Unit)? = null,
+        isCancelled: (() -> Boolean)? = null,
+        onHeader: ((BulkFileHeader) -> Unit)? = null
     ): ReceivedFile {
         val headerLength = FrameCodec.decodeLengthPrefix(
             connection.receiveExactly(FrameCodec.LENGTH_PREFIX_SIZE, headerTimeoutMillis)
@@ -367,6 +389,11 @@ class FileTransferService(
             )
         }
 
+        onHeader?.invoke(header)
+        if (isCancelled?.invoke() == true) {
+            throw FileTransferException.Cancelled()
+        }
+
         Files.createDirectories(destinationDirectory)
         val temporary = destinationDirectory.resolve(".airbridge-${UUID.randomUUID()}.part")
         val digest = Sha256.newDigest()
@@ -381,17 +408,25 @@ class FileTransferService(
                     StandardOpenOption.WRITE
                 ).use { output ->
                     while (written < header.size) {
+                        if (isCancelled?.invoke() == true) {
+                            throw FileTransferException.Cancelled()
+                        }
                         val want = minOf(chunkSize.toLong(), header.size - written).toInt()
                         val chunk = connection.receive(want, idleTimeoutMillis)
+                        if (isCancelled?.invoke() == true) {
+                            throw FileTransferException.Cancelled()
+                        }
                         digest.update(chunk)
                         output.write(chunk)
                         written += chunk.size
+                        onProgress?.invoke(written)
                     }
                 }
             } catch (error: Exception) {
-                val mapped = when (error) {
-                    is FileTransferException -> error
-                    is TlsTransportException -> FileTransferException.SizeMismatch(
+                val mapped = when {
+                    error is FileTransferException -> error
+                    isCancelled?.invoke() == true -> FileTransferException.Cancelled()
+                    error is TlsTransportException -> FileTransferException.SizeMismatch(
                         header.size,
                         written
                     )
@@ -401,8 +436,14 @@ class FileTransferService(
                         error
                     )
                 }
-                trySendAck(BulkAck.failure(mapped.errorCode), connection, ackTimeoutMillis)
+                if (mapped !is FileTransferException.Cancelled) {
+                    trySendAck(BulkAck.failure(mapped.errorCode), connection, ackTimeoutMillis)
+                }
                 throw mapped
+            }
+
+            if (isCancelled?.invoke() == true) {
+                throw FileTransferException.Cancelled()
             }
 
             val actualHash = Hex.encode(digest.digest())

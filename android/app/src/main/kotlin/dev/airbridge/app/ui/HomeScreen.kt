@@ -2,6 +2,8 @@ package dev.airbridge.app.ui
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -35,6 +37,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.Bluetooth
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Download
@@ -56,6 +59,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -100,6 +104,7 @@ import dev.airbridge.app.transport.RelayClientTransport
 import dev.airbridge.core.ClipboardSetPayload
 import dev.airbridge.core.OpenUrlPayload
 import dev.airbridge.core.TrustedPeer
+import java.util.Locale
 
 @Composable
 fun HomeScreen(
@@ -122,9 +127,9 @@ fun HomeScreen(
     var showOpenLinkDialog by remember { mutableStateOf(false) }
 
     val filePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) container.submit(ServiceCommand.SendFiles(listOf(uri)))
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) container.submit(ServiceCommand.SendFiles(uris))
     }
 
     val subtitle = when {
@@ -345,7 +350,12 @@ fun HomeScreen(
                             TransferRow(
                                 item = item,
                                 onAccept = { container.submit(ServiceCommand.AcceptFileOffer(item.id)) },
-                                onDecline = { container.submit(ServiceCommand.DeclineFileOffer(item.id)) }
+                                onDecline = { container.submit(ServiceCommand.DeclineFileOffer(item.id)) },
+                                onCancel = { container.submit(ServiceCommand.CancelTransfer(item.id)) },
+                                onOpen = {
+                                    val uriString = item.openedUri ?: return@TransferRow
+                                    openReceivedFile(context, uriString, item.mimeType, onShowMessage)
+                                }
                             )
                             if (index < visibleTransfers.lastIndex) {
                                 HorizontalDivider(
@@ -1035,28 +1045,45 @@ private fun DeviceRow(
 private fun TransferRow(
     item: TransferItem,
     onAccept: () -> Unit,
-    onDecline: () -> Unit
+    onDecline: () -> Unit,
+    onCancel: () -> Unit,
+    onOpen: () -> Unit
 ) {
     val isIncoming = item.direction == TransferDirection.INCOMING
+    val canOpen = item.state == TransferState.COMPLETED && item.openedUri != null
+    val canCancel = item.state == TransferState.WAITING || item.state == TransferState.TRANSFERRING
     val badgeContainer = when (item.state) {
         TransferState.FAILED -> MaterialTheme.colorScheme.errorContainer
         TransferState.COMPLETED -> AirBridgeTheme.colors.successContainer
+        TransferState.CANCELLED -> MaterialTheme.colorScheme.surfaceContainerHighest
         else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
     }
     val badgeContent = when (item.state) {
         TransferState.FAILED -> MaterialTheme.colorScheme.onErrorContainer
         TransferState.COMPLETED -> AirBridgeTheme.colors.successContent
+        TransferState.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> MaterialTheme.colorScheme.onPrimaryContainer
     }
     val statusColor = when (item.state) {
         TransferState.FAILED -> MaterialTheme.colorScheme.error
         TransferState.COMPLETED -> AirBridgeTheme.colors.successContent
+        TransferState.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val telemetryText = when (item.state) {
+        TransferState.TRANSFERRING -> {
+            val base = "${formatBytes(item.bytesTransferred)} / ${formatBytes(item.totalBytes)}"
+            if (item.bytesPerSecond > 0L) "$base · ${formatBytes(item.bytesPerSecond)}/s" else base
+        }
+
+        TransferState.COMPLETED -> formatBytes(item.totalBytes)
+        else -> null
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (canOpen) Modifier.clickable(onClick = onOpen) else Modifier)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -1093,6 +1120,17 @@ private fun TransferRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (telemetryText != null) {
+                    Text(
+                        telemetryText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             if (item.filesTotal > 1) {
                 Surface(
@@ -1109,28 +1147,69 @@ private fun TransferRow(
                     )
                 }
             }
+            if (canCancel) {
+                IconButton(
+                    onClick = onCancel,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Cancel transfer",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            if (canOpen) {
+                FilledTonalButton(
+                    onClick = onOpen,
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Text("Open", style = MaterialTheme.typography.labelMedium)
+                }
+            }
         }
 
-        if (item.state == TransferState.WAITING || item.state == TransferState.TRANSFERRING) {
-            if (item.filesTotal > 1 && item.state == TransferState.TRANSFERRING) {
-                LinearProgressIndicator(
-                    progress = { (item.filesDone.toFloat() / item.filesTotal).coerceIn(0f, 1f) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(50)),
-                    strokeCap = StrokeCap.Round,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                )
-            } else {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(50)),
-                    strokeCap = StrokeCap.Round,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                )
+        if (canCancel) {
+            when {
+                item.state == TransferState.TRANSFERRING && item.totalBytes > 0L -> {
+                    LinearProgressIndicator(
+                        progress = {
+                            (item.bytesTransferred.toFloat() / item.totalBytes.toFloat())
+                                .coerceIn(0f, 1f)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50)),
+                        strokeCap = StrokeCap.Round,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                    )
+                }
+
+                item.state == TransferState.TRANSFERRING && item.filesTotal > 1 -> {
+                    LinearProgressIndicator(
+                        progress = { (item.filesDone.toFloat() / item.filesTotal).coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50)),
+                        strokeCap = StrokeCap.Round,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                    )
+                }
+
+                else -> {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50)),
+                        strokeCap = StrokeCap.Round,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                    )
+                }
             }
         }
 
@@ -1197,6 +1276,34 @@ private fun stateLabel(item: TransferItem): String = when (item.state) {
     TransferState.TRANSFERRING -> "Transferring…"
     TransferState.COMPLETED -> "Completed"
     TransferState.FAILED -> item.detail ?: "Failed"
+    TransferState.CANCELLED -> "Cancelled"
+}
+
+private fun formatBytes(bytes: Long): String {
+    val safe = bytes.coerceAtLeast(0L)
+    return when {
+        safe < 1024L -> "$safe B"
+        safe < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", safe / 1024.0)
+        safe < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.1f MB", safe / (1024.0 * 1024.0))
+        else -> String.format(Locale.US, "%.2f GB", safe / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+private fun openReceivedFile(
+    context: Context,
+    uriString: String,
+    mimeType: String?,
+    onShowMessage: (String) -> Unit
+) {
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(Uri.parse(uriString), mimeType ?: "*/*")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    try {
+        context.startActivity(intent)
+    } catch (_: Exception) {
+        onShowMessage("No app available to open this file")
+    }
 }
 
 private fun formatRelativeTime(timestampMillis: Long): String {

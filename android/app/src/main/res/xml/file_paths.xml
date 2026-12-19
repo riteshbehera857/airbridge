@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path name="external_downloads" path="Download/AirBridge/" />
+    <files-path name="internal_downloads" path="downloads/AirBridge/" />
+    <external-path name="public_downloads" path="Download/AirBridge/" />
+</paths>

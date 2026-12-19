@@ -249,6 +249,15 @@ public final class TransferTokenStore: @unchecked Sendable {
         lock.unlock()
     }
 
+    public func revokeTransfer(_ transferId: UUID) {
+        let prefix = "\(transferId.uuidString.lowercased())|"
+        lock.lock()
+        defer { lock.unlock() }
+        for storageKey in Array(tokens.keys) where storageKey.hasPrefix(prefix) {
+            tokens.removeValue(forKey: storageKey)
+        }
+    }
+
     public func removeAll() {
         lock.lock()
         tokens.removeAll()
@@ -323,7 +332,8 @@ public final class FileTransferService: @unchecked Sendable {
         sha256: String? = nil,
         over connection: TLSConnection,
         headerTimeout: TimeInterval = 10,
-        ackTimeout: TimeInterval = 30
+        ackTimeout: TimeInterval = 30,
+        onProgress: (@Sendable (Int64) -> Void)? = nil
     ) async throws -> BulkAck {
         let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
         let fileSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
@@ -346,12 +356,14 @@ public final class FileTransferService: @unchecked Sendable {
         defer { try? handle.close() }
         var remaining = fileSize
         while remaining > 0 {
+            try Task.checkCancellation()
             let chunk = try handle.read(upToCount: Int(min(Int64(chunkSize), remaining))) ?? Data()
             guard !chunk.isEmpty else {
                 throw FileTransferError.sizeMismatch(expected: fileSize, actual: fileSize - remaining)
             }
             try await connection.send(chunk)
             remaining -= Int64(chunk.count)
+            onProgress?(fileSize - remaining)
         }
 
         let ackLengthData = try await connection.receiveExactly(
@@ -378,7 +390,8 @@ public final class FileTransferService: @unchecked Sendable {
         maximumFileSize: Int64 = ProtocolLimits.maxSafeInteger,
         headerTimeout: TimeInterval = 10,
         idleTimeout: TimeInterval = 30,
-        ackTimeout: TimeInterval = 30
+        ackTimeout: TimeInterval = 30,
+        onProgress: (@Sendable (Int64) -> Void)? = nil
     ) async throws -> ReceivedFile {
         let headerLengthData = try await connection.receiveExactly(
             FrameCodec.lengthPrefixSize,
@@ -445,6 +458,7 @@ public final class FileTransferService: @unchecked Sendable {
         var written: Int64 = 0
         do {
             while written < header.size {
+                try Task.checkCancellation()
                 let want = Int(min(Int64(chunkSize), header.size - written))
                 let chunk = try await connection.receive(
                     maxLength: want,
@@ -456,8 +470,12 @@ public final class FileTransferService: @unchecked Sendable {
                 hasher.update(data: chunk)
                 try handle.write(contentsOf: chunk)
                 written += Int64(chunk.count)
+                onProgress?(written)
             }
             try handle.close()
+        } catch is CancellationError {
+            try? handle.close()
+            throw CancellationError()
         } catch {
             try? handle.close()
             let mapped: FileTransferError

@@ -41,7 +41,7 @@ struct GoldenVectorTests {
     func controlPacketVectors() throws {
         let file = try TestSupport.loadJSON(ControlVectorFile.self, named: "control_packets.json")
         #expect(file.protocolVersion == 1)
-        #expect(file.vectors.count == 18)
+        #expect(file.vectors.count == 19)
         #expect(PacketType.allCases.count == file.vectors.count)
 
         for vector in file.vectors {
@@ -135,6 +135,42 @@ struct GoldenVectorTests {
                 RingDevicePayload.self,
                 from: Data("{\"action\":\"start\",\"extra\":true}".utf8)
             )
+        }
+    }
+
+    @Test("FileCancelPayload validation")
+    func fileCancelPayloadValidation() throws {
+        let transferId = try #require(UUID(uuidString: "11111111-2222-4333-8444-555555555555"))
+
+        let withReason = FileCancelPayload(transferId: transferId, reason: "user_cancelled")
+        let withReasonData = try CanonicalJSON.encode(withReason)
+        #expect(try JSONDecoder().decode(FileCancelPayload.self, from: withReasonData) == withReason)
+
+        let withoutReason = FileCancelPayload(transferId: transferId)
+        let withoutReasonString = try CanonicalJSON.string(withoutReason)
+        #expect(withoutReasonString == "{\"transferId\":\"11111111-2222-4333-8444-555555555555\"}")
+        #expect(
+            try JSONDecoder().decode(FileCancelPayload.self, from: Data(withoutReasonString.utf8))
+                == withoutReason
+        )
+
+        let maxReason = String(repeating: "r", count: 256)
+        let atBoundary = FileCancelPayload(transferId: transferId, reason: maxReason)
+        let atBoundaryData = try CanonicalJSON.encode(atBoundary)
+        #expect(try JSONDecoder().decode(FileCancelPayload.self, from: atBoundaryData) == atBoundary)
+
+        let invalidPayloads = [
+            "{\"transferId\":\"11111111-2222-4333-8444-555555555555\",\"reason\":\"\"}",
+            "{\"transferId\":\"11111111-2222-4333-8444-555555555555\",\"reason\":null}",
+            "{\"transferId\":\"11111111-2222-4333-8444-555555555555\",\"reason\":\"\(String(repeating: "x", count: 257))\"}",
+            "{\"transferId\":\"11111111-2222-4333-8444-555555555555\",\"extra\":true}",
+            "{\"transferId\":\"11111111-2222-4333-8444-55555555555A\"}",
+            "{\"transferId\":\"not-a-uuid\"}",
+        ]
+        for raw in invalidPayloads {
+            #expect(throws: (any Error).self, "expected rejection for \(raw)") {
+                try JSONDecoder().decode(FileCancelPayload.self, from: Data(raw.utf8))
+            }
         }
     }
 }

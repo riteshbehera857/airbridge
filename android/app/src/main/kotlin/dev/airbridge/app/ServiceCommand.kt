@@ -13,6 +13,8 @@ sealed interface ServiceCommand {
 
     data class DeclineFileOffer(val transferId: String) : ServiceCommand
 
+    data class CancelTransfer(val transferId: String) : ServiceCommand
+
     data class Connect(val deviceId: String, val host: String, val port: Int) : ServiceCommand
 
     data class Disconnect(val deviceId: String) : ServiceCommand

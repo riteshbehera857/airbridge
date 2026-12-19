@@ -55,7 +55,7 @@ sealed interface PairingState {
 
 enum class TransferDirection { INCOMING, OUTGOING }
 
-enum class TransferState { OFFERED, WAITING, TRANSFERRING, COMPLETED, FAILED }
+enum class TransferState { OFFERED, WAITING, TRANSFERRING, COMPLETED, FAILED, CANCELLED }
 
 data class TransferItem(
     val id: String,
@@ -64,6 +64,11 @@ data class TransferItem(
     val state: TransferState,
     val filesDone: Int = 0,
     val filesTotal: Int = 1,
+    val bytesTransferred: Long = 0L,
+    val totalBytes: Long = 0L,
+    val bytesPerSecond: Long = 0L,
+    val openedUri: String? = null,
+    val mimeType: String? = null,
     val detail: String? = null,
     val updatedAt: Long = System.currentTimeMillis()
 )

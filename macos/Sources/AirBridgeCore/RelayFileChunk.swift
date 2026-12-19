@@ -210,6 +210,21 @@ public final class RelayFileReceiver: @unchecked Sendable {
         }
     }
 
+    /// Discards any in-progress temporary files and registered offers for `transferId`.
+    public func abort(transferId: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        let partialKeys = partials.keys.filter { $0.transferId == transferId }
+        for key in partialKeys {
+            if let partial = partials[key] {
+                discard(key: key, partial: partial)
+            }
+        }
+        for key in Array(offers.keys) where key.transferId == transferId {
+            offers.removeValue(forKey: key)
+        }
+    }
+
     // MARK: Ingestion
 
     /// Accepts the next chunk. Returns the finished file when `isLastChunk` arrives.

@@ -329,4 +329,175 @@ struct LoopbackIntegrationTests {
         let files = try FileManager.default.contentsOfDirectory(atPath: destination.path)
         #expect(files.isEmpty, "partial files must be deleted, found \(files)")
     }
+
+    @Test("Bulk transfer reports cumulative progress and revokeTransfer clears only target tokens")
+    func bulkProgressAndRevokeTransfer() async throws {
+        let store = TransferTokenStore()
+        let cancelledTransfer = UUID()
+        let otherTransfer = UUID()
+        let fileA = UUID()
+        let fileB = UUID()
+        let fileOther = UUID()
+
+        let tokenA = store.issue(transferId: cancelledTransfer, fileId: fileA)
+        let tokenB = store.issue(transferId: cancelledTransfer, fileId: fileB)
+        let tokenOther = store.issue(transferId: otherTransfer, fileId: fileOther)
+
+        store.revokeTransfer(cancelledTransfer)
+        #expect(!store.consume(transferId: cancelledTransfer, fileId: fileA, token: tokenA.token))
+        #expect(!store.consume(transferId: cancelledTransfer, fileId: fileB, token: tokenB.token))
+        #expect(store.consume(transferId: otherTransfer, fileId: fileOther, token: tokenOther.token))
+
+        let hostIdentity = try DeviceIdentity()
+        let clientIdentity = try DeviceIdentity()
+        let hostTLS = try hostIdentity.tlsIdentity()
+        let clientTLS = try clientIdentity.tlsIdentity()
+
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("airbridge-progress-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: destination) }
+
+        let source = FileManager.default.temporaryDirectory
+            .appendingPathComponent("airbridge-progress-src-\(UUID().uuidString).bin")
+        let contents = Data((0..<200_000).map { UInt8($0 % 253) })
+        try contents.write(to: source)
+        defer { try? FileManager.default.removeItem(at: source) }
+        let sourceHash = SHA256Hash.hex(contents)
+
+        let transferId = UUID()
+        let fileId = UUID()
+        let offered = OfferedFile(
+            fileId: fileId,
+            name: "progress.bin",
+            size: Int64(contents.count),
+            sha256: sourceHash
+        )
+        let service = FileTransferService(destinationDirectory: destination)
+        service.registerOffer(FileOfferPayload(transferId: transferId, files: [offered]))
+        let token = service.tokenStore.issue(transferId: transferId, fileId: fileId)
+
+        let progressLock = NSLock()
+        nonisolated(unsafe) var sentProgress: [Int64] = []
+        nonisolated(unsafe) var receivedProgress: [Int64] = []
+
+        let gate = AsyncGate<ReceivedFile>()
+        let listener = try TLSListener(
+            port: 0,
+            identity: hostTLS,
+            verification: .pairing(expectedFingerprint: clientIdentity.fingerprint),
+            requiredLocalEndpoint: .hostPort(host: "127.0.0.1", port: .any)
+        ) { connection in
+            Task {
+                defer { connection.close() }
+                do {
+                    _ = try await connection.receiveChannel()
+                    let received = try await service.receiveFile(
+                        from: connection,
+                        onProgress: { bytes in
+                            progressLock.withLock {
+                                receivedProgress.append(bytes)
+                            }
+                        }
+                    )
+                    gate.resolve(.success(received))
+                } catch {
+                    gate.resolve(.failure(error))
+                }
+            }
+        }
+
+        let port = try await listener.start()
+        defer { listener.stop() }
+
+        let client = try await TLSClient.connect(
+            host: "127.0.0.1",
+            port: port,
+            identity: clientTLS,
+            verification: .pairing(expectedFingerprint: hostIdentity.fingerprint)
+        )
+        defer { client.close() }
+
+        try await client.sendChannel(.bulkFile)
+        _ = try await service.sendFile(
+            at: source,
+            transferId: transferId,
+            fileId: fileId,
+            transferToken: token.token,
+            over: client,
+            onProgress: { bytes in
+                progressLock.withLock {
+                    sentProgress.append(bytes)
+                }
+            }
+        )
+        _ = try await gate.wait(timeout: 30)
+
+        let (finalSent, finalReceived) = progressLock.withLock {
+            (sentProgress, receivedProgress)
+        }
+
+        #expect(!finalSent.isEmpty)
+        #expect(finalSent.last == Int64(contents.count))
+        #expect(zip(finalSent, finalSent.dropFirst()).allSatisfy { $0 <= $1 })
+
+        #expect(!finalReceived.isEmpty)
+        #expect(finalReceived.last == Int64(contents.count))
+        #expect(zip(finalReceived, finalReceived.dropFirst()).allSatisfy { $0 <= $1 })
+    }
+
+    @Test("RelayFileReceiver abort deletes partial temp file and unregisters offer")
+    func relayAbortDeletesPartial() throws {
+        let destination = FileManager.default.temporaryDirectory
+            .appendingPathComponent("airbridge-relay-abort-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: destination) }
+
+        let transferId = UUID()
+        let fileId = UUID()
+        let payload = Data(repeating: 0xAB, count: 128)
+        let offer = FileOfferPayload(
+            transferId: transferId,
+            files: [OfferedFile(
+                fileId: fileId,
+                name: "aborted.bin",
+                size: 256,
+                sha256: SHA256Hash.hex(payload + payload)
+            )]
+        )
+        let receiver = RelayFileReceiver()
+        receiver.registerOffer(offer)
+
+        let chunk = try RelayFileChunk(
+            transferId: transferId,
+            fileId: fileId,
+            offset: 0,
+            isLastChunk: false,
+            data: payload
+        )
+        _ = try receiver.ingest(chunk, destinationDirectory: destination)
+
+        let beforeAbort = try FileManager.default.contentsOfDirectory(atPath: destination.path)
+            .filter { $0.hasSuffix(".part") }
+        #expect(beforeAbort.count == 1)
+
+        receiver.abort(transferId: transferId)
+
+        let afterAbort = try FileManager.default.contentsOfDirectory(atPath: destination.path)
+            .filter { $0.hasSuffix(".part") }
+        #expect(afterAbort.isEmpty)
+
+        #expect(throws: RelayFileReceiverError.unknownFile(fileId)) {
+            _ = try receiver.ingest(
+                try RelayFileChunk(
+                    transferId: transferId,
+                    fileId: fileId,
+                    offset: UInt64(payload.count),
+                    isLastChunk: true,
+                    data: payload
+                ),
+                destinationDirectory: destination
+            )
+        }
+    }
 }

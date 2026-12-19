@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.annotation.RequiresApi
+import androidx.core.content.FileProvider
 import dev.airbridge.core.FilenameSanitizer
 import java.io.File
 import java.nio.file.Files
@@ -19,7 +20,7 @@ object FileExporter {
         if (Build.VERSION.SDK_INT >= 29) {
             exportWithMediaStore(context, source, safeName)
         } else {
-            exportLegacy(source, safeName)
+            exportLegacy(context, source, safeName)
         }
     } catch (_: Exception) {
         null
@@ -53,17 +54,26 @@ object FileExporter {
     }
 
     @Suppress("DEPRECATION")
-    private fun exportLegacy(source: File, name: String): Uri {
+    private fun exportLegacy(context: Context, source: File, name: String): Uri {
         val downloads = Environment.getExternalStoragePublicDirectory(
             Environment.DIRECTORY_DOWNLOADS
         )
         val directory = File(downloads, FOLDER).apply { mkdirs() }
         val target = FilenameSanitizer.availablePath(name, directory.toPath())
         Files.copy(source.toPath(), target, StandardCopyOption.REPLACE_EXISTING)
-        return Uri.fromFile(target.toFile())
+        val targetFile = target.toFile()
+        return try {
+            FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                targetFile
+            )
+        } catch (_: IllegalArgumentException) {
+            Uri.fromFile(targetFile)
+        }
     }
 
-    private fun mimeTypeFor(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+    fun mimeTypeFor(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
         "jpg", "jpeg" -> "image/jpeg"
         "png" -> "image/png"
         "gif" -> "image/gif"

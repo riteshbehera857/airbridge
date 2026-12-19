@@ -353,7 +353,10 @@ enum class PacketType(val wire: String) {
     OPEN_URL("open_url"),
 
     @SerialName("ring_device")
-    RING_DEVICE("ring_device");
+    RING_DEVICE("ring_device"),
+
+    @SerialName("file_cancel")
+    FILE_CANCEL("file_cancel");
 
     companion object {
         fun fromWire(wire: String): PacketType? = entries.firstOrNull { it.wire == wire }
@@ -618,6 +621,56 @@ data class FileCompletePayload(
     override val type: PacketType get() = PacketType.FILE_COMPLETE
 }
 
+@Serializable(with = FileCancelPayloadSerializer::class)
+data class FileCancelPayload(
+    val transferId: String,
+    val reason: String? = null
+) : PacketPayload {
+    init {
+        ProtocolValidation.requireCanonicalUuid(transferId, "transferId")
+        if (reason != null) ProtocolValidation.requireByteLength(reason, 1..256, "reason")
+    }
+
+    override val type: PacketType get() = PacketType.FILE_CANCEL
+}
+
+internal object FileCancelPayloadSerializer : KSerializer<FileCancelPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.FileCancelPayload")
+
+    override fun serialize(encoder: Encoder, value: FileCancelPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("FileCancelPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("transferId", value.transferId)
+                if (value.reason != null) put("reason", value.reason)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): FileCancelPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("FileCancelPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("file_cancel payload must be a JSON object")
+
+        val allowed = setOf("transferId", "reason")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val transferId = (obj["transferId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field transferId")
+        val reason = if ("reason" in obj) {
+            (obj["reason"] as? JsonPrimitive)?.asStringOrNull()
+                ?: throw ProtocolException("invalid field reason")
+        } else {
+            null
+        }
+        return FileCancelPayload(transferId = transferId, reason = reason)
+    }
+}
+
 // MARK: - Payload: open URL / ring device
 
 @Serializable(with = OpenUrlPayloadSerializer::class)
@@ -832,6 +885,7 @@ internal fun serializerFor(type: PacketType): KSerializer<out PacketPayload> = w
     PacketType.FILE_COMPLETE -> FileCompletePayload.serializer()
     PacketType.OPEN_URL -> OpenUrlPayload.serializer()
     PacketType.RING_DEVICE -> RingDevicePayload.serializer()
+    PacketType.FILE_CANCEL -> FileCancelPayload.serializer()
 }
 
 internal object ControlEnvelopeSerializer : KSerializer<ControlEnvelope> {
