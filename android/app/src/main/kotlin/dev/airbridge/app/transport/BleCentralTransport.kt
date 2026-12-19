@@ -31,6 +31,7 @@ import dev.airbridge.core.BleUuids
 import dev.airbridge.core.ControlEnvelope
 import dev.airbridge.core.DeviceIdentity
 import dev.airbridge.core.E2EESession
+import dev.airbridge.core.LanEndpointHint
 import dev.airbridge.core.RelayRole
 import dev.airbridge.core.TrustStore
 import dev.airbridge.core.TrustedPeer
@@ -62,6 +63,7 @@ class BleCentralTransport(
     private val onConnected: (TrustedPeer) -> Unit = {},
     private val onDisconnected: () -> Unit = {},
     private val onEnvelope: (ControlEnvelope, TrustedPeer) -> Unit = { _, _ -> },
+    private val onBinaryPayload: (ByteArray, TrustedPeer) -> Unit = { _, _ -> },
     private val onStatus: (String) -> Unit = {}
 ) : ContinuityTransport {
 
@@ -512,6 +514,8 @@ class BleCentralTransport(
 
         var envelope: ControlEnvelope? = null
         var envelopePeer: TrustedPeer? = null
+        var binaryPayload: ByteArray? = null
+        var binaryPeer: TrustedPeer? = null
         var failed = false
         synchronized(lock) {
             val current = session
@@ -521,8 +525,13 @@ class BleCentralTransport(
             } else {
                 try {
                     val plaintext = current.open(message)
-                    envelope = ControlEnvelope.decodeIfKnown(plaintext)
-                    envelopePeer = peer
+                    if (plaintext.isNotEmpty() && plaintext[0] == LanEndpointHint.MAGIC) {
+                        binaryPayload = plaintext
+                        binaryPeer = peer
+                    } else {
+                        envelope = ControlEnvelope.decodeIfKnown(plaintext)
+                        envelopePeer = peer
+                    }
                 } catch (error: Exception) {
                     onStatus("Encrypted record rejected: ${error.message}")
                     failed = true
@@ -535,14 +544,23 @@ class BleCentralTransport(
             return
         }
         envelope?.let { message -> envelopePeer?.let { onEnvelope(message, it) } }
+        binaryPayload?.let { data -> binaryPeer?.let { onBinaryPayload(data, it) } }
     }
 
     // MARK: Sending
 
     override suspend fun send(envelope: ControlEnvelope) {
+        sendRawPayload(envelope.canonicalJsonBytes())
+    }
+
+    /**
+     * Seals an arbitrary plaintext (for example a [LanEndpointHint]) and enqueues it
+     * on the GATT write queue. Shares [lock] with [send] so AEAD counters never reorder.
+     */
+    suspend fun sendRawPayload(data: ByteArray) {
         synchronized(lock) {
             val current = session ?: throw BleTransportException("not connected")
-            enqueueMessageLocked(current.seal(envelope.canonicalJsonBytes()))
+            enqueueMessageLocked(current.seal(data))
         }
     }
 

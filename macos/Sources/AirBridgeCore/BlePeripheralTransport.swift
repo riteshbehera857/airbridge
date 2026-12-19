@@ -70,6 +70,7 @@ public final class BlePeripheralTransport: NSObject, @unchecked Sendable {
     public typealias PeerHandler = @Sendable (TrustedPeer) -> Void
     public typealias VoidHandler = @Sendable () -> Void
     public typealias EnvelopeHandler = @Sendable (ControlEnvelope, TrustedPeer) -> Void
+    public typealias BinaryPayloadHandler = @Sendable (Data, TrustedPeer) -> Void
 
     private let identity: DeviceIdentity
     private let trustStore: any TrustStore
@@ -80,6 +81,7 @@ public final class BlePeripheralTransport: NSObject, @unchecked Sendable {
     private let onConnected: PeerHandler?
     private let onDisconnected: VoidHandler?
     private let onEnvelope: EnvelopeHandler?
+    private let onBinaryPayload: BinaryPayloadHandler?
 
     // Snapshots readable from any thread.
     private var snapshotState: BluetoothState = .unknown
@@ -106,7 +108,8 @@ public final class BlePeripheralTransport: NSObject, @unchecked Sendable {
         onStateChange: StateHandler? = nil,
         onConnected: PeerHandler? = nil,
         onDisconnected: VoidHandler? = nil,
-        onEnvelope: EnvelopeHandler? = nil
+        onEnvelope: EnvelopeHandler? = nil,
+        onBinaryPayload: BinaryPayloadHandler? = nil
     ) {
         self.identity = identity
         self.trustStore = trustStore
@@ -114,6 +117,7 @@ public final class BlePeripheralTransport: NSObject, @unchecked Sendable {
         self.onConnected = onConnected
         self.onDisconnected = onDisconnected
         self.onEnvelope = onEnvelope
+        self.onBinaryPayload = onBinaryPayload
         super.init()
     }
 
@@ -175,13 +179,23 @@ public final class BlePeripheralTransport: NSObject, @unchecked Sendable {
     /// Returns once the chunks are queued; actual delivery drains through
     /// `peripheralManagerIsReady(toUpdateSubscribers:)` when the ATT queue is full.
     public func send(_ envelope: ControlEnvelope) async throws {
+        try await sendPlaintext(try envelope.canonicalJSON())
+    }
+
+    /// Encrypts an arbitrary plaintext (for example a `LanEndpointHint`) into the
+    /// E2EE record stream and queues it for TX notification. Shares the serial
+    /// queue with ``send(_:)`` so AEAD counters never reorder.
+    public func sendRawPayload(_ data: Data) async throws {
+        try await sendPlaintext(data)
+    }
+
+    private func sendPlaintext(_ plaintext: Data) async throws {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
                 do {
                     guard var current = session else {
                         throw BleTransportError.notConnected
                     }
-                    let plaintext = try envelope.canonicalJSON()
                     let record = try current.seal(plaintext)
                     session = current
                     try enqueueMessage(record)
@@ -315,6 +329,11 @@ public final class BlePeripheralTransport: NSObject, @unchecked Sendable {
         do {
             let plaintext = try current.open(message)
             session = current
+            if plaintext.first == LanEndpointHint.magic {
+                // Binary continuity payload: LAN reachability hint.
+                onBinaryPayload?(plaintext, peer)
+                return
+            }
             let envelope = try ControlEnvelope.decode(from: plaintext)
             onEnvelope?(envelope, peer)
         } catch {

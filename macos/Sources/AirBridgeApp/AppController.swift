@@ -1,6 +1,7 @@
 import AppKit
 import Combine
 import Foundation
+import Network
 import UniformTypeIdentifiers
 import AirBridgeCore
 
@@ -37,6 +38,17 @@ final class AppController: ObservableObject {
         static let bleFallbackEnabled = "bleFallbackEnabled"
         static let relayEnabled = "relayEnabled"
         static let relayURL = "relayURL"
+    }
+
+    private enum TransportTiming {
+        static let lanKeepaliveInterval: Duration = .seconds(10)
+        static let lanInactivityTimeout: TimeInterval = 25
+        static let lanReceiveTimeout: TimeInterval = 30
+        static let offLanKeepaliveInterval: TimeInterval = 30
+        static let lanUpgradeCheckInterval: Duration = .seconds(15)
+        static let lanUpgradeCooldown: TimeInterval = 8
+        static let lanProbeTimeout: TimeInterval = 2.0
+        static let pathChangePingTimeout: Duration = .seconds(3)
     }
 
     private enum OutgoingResponse {
@@ -132,7 +144,7 @@ final class AppController: ObservableObject {
 
     private let tlsIdentity: TLSIdentity?
     private let trustStore: FileTrustStore
-    private let browser: BonjourBrowser
+    private var browser: BonjourBrowser
     private let clipboardMonitor: ClipboardMonitor
     private let notificationBridge: MacNotificationBridge
     private let callHUD: IncomingCallHUD
@@ -152,9 +164,11 @@ final class AppController: ObservableObject {
     private var outgoingResponses: [UUID: OutgoingResponse] = [:]
     private var outgoingPendingFiles: [UUID: Set<UUID>] = [:]
     private var relayOfferedTransfers: Set<UUID> = []
+    private var activeOutgoingRelayTransfers: Set<UUID> = []
     private var seenEnvelopeIds: Set<UUID> = []
     private var resolvedEndpoints: [UUID: ServiceResolver.Endpoint] = [:]
     private var keepaliveTask: Task<Void, Never>?
+    private var lastOffLanKeepalive = Date.distantPast
     private var pendingDownloadsDirectory: URL?
     private var started = false
 
@@ -166,6 +180,14 @@ final class AppController: ObservableObject {
     private var relayTransportURL: String?
     private var relayTargetPeerId: UUID?
     private var updatingOffLanTransports = false
+
+    // Intelligent transport switching: LAN discovery, hints and upgrades.
+    private var pathMonitor: NWPathMonitor?
+    private var lastLanIPv4s: [String] = []
+    private var lanHints: [UUID: LanEndpointHint] = [:]
+    private var lastLanUpgradeAttempt: [UUID: Date] = [:]
+    private var lanUpgradeInFlight: Set<UUID> = []
+    private var lanUpgradeCheckTask: Task<Void, Never>?
 
     // MARK: Init
 
@@ -233,13 +255,18 @@ final class AppController: ObservableObject {
         if clipboardSyncEnabled {
             clipboardMonitor.start()
         }
+        lastLanIPv4s = LocalNetworkAddress.allPrivateIPv4s()
         startBrowser()
+        startPathMonitor()
         startKeepalive()
+        startLanUpgradeChecks()
         updateOffLanTransports()
         await startListener()
     }
 
     func quit() {
+        lanUpgradeCheckTask?.cancel()
+        pathMonitor?.cancel()
         NSApplication.shared.terminate(nil)
     }
 
@@ -251,30 +278,55 @@ final class AppController: ObservableObject {
         }
         do {
             let serviceInfo = try AirBridgeServiceInfo(identity: identity, name: deviceName)
-            let listener = try TLSListener(
-                port: 0,
-                identity: tlsIdentity,
-                // The QR host cannot pin a not-yet-paired client certificate at the TLS
-                // layer, so the listener admits handshakes and this app enforces trust:
-                // pairing requires a live QR session, everything else requires a pinned
-                // certificate from the TrustStore (see authenticateTrusted).
-                verification: .pairing(expectedFingerprint: nil),
-                serviceInfo: serviceInfo
-            ) { [weak self] connection in
-                guard let self else {
-                    connection.close()
+            var lastFailure: Error?
+            // Prefer the stable port so hints and the pairing QR stay valid;
+            // fall back to an ephemeral port only when it cannot be bound.
+            for candidate in [AirBridgeDefaults.defaultPort, 0] {
+                do {
+                    let listener = try makeListener(
+                        port: candidate,
+                        serviceInfo: serviceInfo,
+                        tlsIdentity: tlsIdentity
+                    )
+                    let port = try await listener.start()
+                    self.listener = listener
+                    self.listenerPort = port
+                    if activeControlSession == nil {
+                        status = .searching
+                    }
+                    Task { await self.sendLanEndpointHintToOffLanTransports() }
                     return
+                } catch {
+                    lastFailure = error
                 }
-                Task { await self.handleIncomingConnection(connection) }
             }
-            self.listener = listener
-            self.listenerPort = try await listener.start()
-            if activeControlSession == nil {
-                status = .searching
-            }
+            throw lastFailure ?? AppError.listenerUnavailable
         } catch {
             status = .stopped
             lastError = error.localizedDescription
+        }
+    }
+
+    private func makeListener(
+        port: UInt16,
+        serviceInfo: AirBridgeServiceInfo,
+        tlsIdentity: TLSIdentity
+    ) throws -> TLSListener {
+        try TLSListener(
+            port: port,
+            identity: tlsIdentity,
+            // The QR host cannot pin a not-yet-paired client certificate at the TLS
+            // layer, so the listener admits handshakes and this app enforces trust:
+            // pairing requires a live QR session, everything else requires a pinned
+            // certificate from the TrustStore (see authenticateTrusted).
+            verification: .pairing(expectedFingerprint: nil),
+            serviceInfo: serviceInfo
+        ) { [weak self] connection in
+            guard let self else {
+                connection.close()
+                return
+            }
+            Task { await self.handleIncomingConnection(connection) }
         }
     }
 
@@ -295,6 +347,100 @@ final class AppController: ObservableObject {
             resolvedEndpoints.removeAll()
         }
         discoveredDevices = relevant
+
+        guard activeControlSession == nil, !hasActiveRelayTransfer else { return }
+        let trustedIds = Set(trustedPeers.map(\.deviceId))
+        let candidateIds = relevant.compactMap { service -> UUID? in
+            guard let deviceId = service.txt?.deviceId, trustedIds.contains(deviceId) else {
+                return nil
+            }
+            return deviceId
+        }
+        guard !candidateIds.isEmpty else { return }
+        Task {
+            for deviceId in candidateIds {
+                if self.activeControlSession != nil || self.hasActiveRelayTransfer { break }
+                await self.attemptLanUpgrade(to: deviceId)
+            }
+        }
+    }
+
+    private func restartBrowser() {
+        resolvedEndpoints.removeAll()
+        browser.stop()
+        browser = BonjourBrowser()
+        startBrowser()
+    }
+
+    private func startPathMonitor() {
+        pathMonitor?.cancel()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let satisfied = path.status == .satisfied
+            Task { @MainActor in
+                self?.handleNetworkPathUpdate(pathSatisfied: satisfied)
+            }
+        }
+        pathMonitor = monitor
+        monitor.start(queue: DispatchQueue(label: "dev.airbridge.path.monitor"))
+    }
+
+    private func handleNetworkPathUpdate(pathSatisfied: Bool) {
+        let currentIPv4s = LocalNetworkAddress.allPrivateIPv4s()
+        let previousIPv4s = lastLanIPv4s
+        let ipsChanged = currentIPv4s != previousIPv4s
+        let lanAppeared = previousIPv4s.isEmpty && !currentIPv4s.isEmpty
+        lastLanIPv4s = currentIPv4s
+
+        if let session = activeControlSession {
+            if currentIPv4s.isEmpty {
+                resolvedEndpoints.removeAll()
+                session.connection.close()
+                return
+            }
+            guard ipsChanged || !pathSatisfied else { return }
+            resolvedEndpoints.removeAll()
+            if ipsChanged {
+                restartBrowser()
+            }
+            probeSessionLiveness(session)
+            return
+        }
+
+        if currentIPv4s.isEmpty {
+            if ipsChanged {
+                resolvedEndpoints.removeAll()
+            }
+            return
+        }
+
+        guard lanAppeared || ipsChanged else { return }
+        restartBrowser()
+        Task {
+            await self.sendLanEndpointHintToOffLanTransports()
+            await self.attemptLanUpgrade(ignoreCooldown: true)
+        }
+    }
+
+    private func probeSessionLiveness(_ session: ControlSession) {
+        let pingSentAt = Date()
+        let ping = ControlEnvelope(
+            payload: .ping(PingPayload(nonce: SecureRandom.hexToken(byteCount: 4)))
+        )
+        Task { [weak self] in
+            do {
+                try await session.connection.send(ping)
+            } catch {
+                session.connection.close()
+                return
+            }
+            try? await Task.sleep(for: TransportTiming.pathChangePingTimeout)
+            guard let self,
+                  self.activeControlSession === session,
+                  session.lastActivity < pingSentAt
+            else { return }
+            session.connection.close()
+        }
     }
 
     private func endpoint(for deviceId: UUID) async throws -> ServiceResolver.Endpoint {
@@ -422,7 +568,9 @@ final class AppController: ObservableObject {
     private func runControlLoop(_ session: ControlSession) async {
         do {
             while !Task.isCancelled {
-                let envelope = try await session.connection.receiveEnvelope(timeout: 120)
+                let envelope = try await session.connection.receiveEnvelope(
+                    timeout: TransportTiming.lanReceiveTimeout
+                )
                 session.lastActivity = Date()
                 try await dispatch(envelope, on: session)
             }
@@ -592,9 +740,11 @@ final class AppController: ObservableObject {
             stopBle()
         }
 
-        // Relay yields to a live LAN control session and comes back when it drops.
+        // Relay yields to a live LAN control session once no relay file transfer is active,
+        // and comes back when it drops.
+        let keepRelayForTransfer = activeControlSession != nil && hasActiveRelayTransfer
         if relayEnabled, relayURLValue != nil, !trustedPeers.isEmpty,
-           activeControlSession == nil {
+           activeControlSession == nil || keepRelayForTransfer {
             startRelayIfNeeded()
         } else {
             stopRelay()
@@ -619,6 +769,11 @@ final class AppController: ObservableObject {
             },
             onEnvelope: { [weak self] envelope, _ in
                 Task { @MainActor in await self?.dispatchOffLan(envelope) }
+            },
+            onBinaryPayload: { [weak self] data, peer in
+                Task { @MainActor in
+                    await self?.handleBinaryPayload(data, peer: peer, via: .bluetooth)
+                }
             }
         )
         bleTransport = transport
@@ -664,7 +819,7 @@ final class AppController: ObservableObject {
             },
             onBinaryPayload: { [weak self] data, peer in
                 Task { @MainActor in
-                    await self?.handleRelayBinaryPayload(data, peer: peer)
+                    await self?.handleBinaryPayload(data, peer: peer, via: .relay)
                 }
             }
         )
@@ -691,15 +846,257 @@ final class AppController: ObservableObject {
         }
         try? trustStore.updateLastSeen(deviceId: peer.deviceId, at: Self.nowMillis())
         refreshActiveTransport()
+        Task { await self.sendLanEndpointHint(via: transport) }
     }
 
     private func handleOffLanDisconnected(via transport: ActiveTransport) {
+        let removedPeerId: UUID?
         switch transport {
-        case .bluetooth: blePeer = nil
-        case .relay: relayPeer = nil
-        case .lan: return
+        case .bluetooth:
+            removedPeerId = blePeer?.deviceId
+            blePeer = nil
+        case .relay:
+            removedPeerId = relayPeer?.deviceId
+            relayPeer = nil
+            activeOutgoingRelayTransfers.removeAll()
+        case .lan:
+            return
+        }
+        if let removedPeerId,
+           blePeer?.deviceId != removedPeerId,
+           relayPeer?.deviceId != removedPeerId {
+            lanHints[removedPeerId] = nil
         }
         refreshActiveTransport()
+    }
+
+    // MARK: Intelligent LAN upgrade
+
+    private var hasActiveRelayTransfer: Bool {
+        guard relayTransport != nil else { return false }
+        if activeOutgoingRelayTransfers.contains(where: { id in
+            transfers.first(where: { $0.id == id })?.isActive == true
+        }) {
+            return true
+        }
+        return relayOfferedTransfers.contains { id in
+            transfers.first(where: { $0.id == id })?.isActive == true
+        }
+    }
+
+    private func yieldRelayIfIdle() {
+        if activeControlSession != nil, relayTransport != nil, !hasActiveRelayTransfer {
+            updateOffLanTransports()
+        }
+    }
+
+    private func makeLanEndpointHintData() -> Data? {
+        guard let port = listenerPort, port > 0 else { return nil }
+        let hosts = Array(LocalNetworkAddress.allPrivateIPv4s().prefix(LanEndpointHint.maxHosts))
+        guard !hosts.isEmpty else { return nil }
+        guard let hint = try? LanEndpointHint(hosts: hosts, port: port),
+              let data = try? hint.encode()
+        else { return nil }
+        return data
+    }
+
+    private func sendLanEndpointHint(via transport: ActiveTransport) async {
+        guard let data = makeLanEndpointHintData() else { return }
+        switch transport {
+        case .bluetooth:
+            if let ble = bleTransport, ble.isConnected {
+                try? await ble.sendRawPayload(data)
+            }
+        case .relay:
+            if let relay = relayTransport, await relay.isConnected {
+                try? await relay.sendRawPayload(data)
+            }
+        case .lan:
+            break
+        }
+    }
+
+    private func sendLanEndpointHintToOffLanTransports() async {
+        guard let data = makeLanEndpointHintData() else { return }
+        if let ble = bleTransport, ble.isConnected {
+            try? await ble.sendRawPayload(data)
+        }
+        if let relay = relayTransport, await relay.isConnected {
+            try? await relay.sendRawPayload(data)
+        }
+    }
+
+    private func handleBinaryPayload(
+        _ data: Data,
+        peer: TrustedPeer,
+        via transport: ActiveTransport
+    ) async {
+        if data.first == LanEndpointHint.magic {
+            await handleLanEndpointHint(data, from: peer)
+            return
+        }
+        guard transport == .relay else { return }
+        await handleRelayBinaryPayload(data, peer: peer)
+    }
+
+    private func handleLanEndpointHint(_ data: Data, from peer: TrustedPeer) async {
+        guard let hint = try? LanEndpointHint.decode(data) else { return }
+        if hint.hosts.isEmpty {
+            lanHints[peer.deviceId] = nil
+            return
+        }
+        lanHints[peer.deviceId] = hint
+        guard activeControlSession == nil, !hasActiveRelayTransfer else { return }
+        await attemptLanUpgrade(to: peer.deviceId, preferredHint: hint)
+    }
+
+    private func startLanUpgradeChecks() {
+        lanUpgradeCheckTask?.cancel()
+        lanUpgradeCheckTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: TransportTiming.lanUpgradeCheckInterval)
+                guard let self else { return }
+                await self.runPeriodicLanUpgradeCheck()
+            }
+        }
+    }
+
+    private func runPeriodicLanUpgradeCheck() async {
+        guard activeControlSession == nil,
+              blePeer != nil || relayPeer != nil,
+              !hasActiveRelayTransfer,
+              !LocalNetworkAddress.allPrivateIPv4s().isEmpty
+        else { return }
+        await attemptLanUpgrade(ignoreCooldown: false)
+    }
+
+    func checkLanNow() {
+        guard activeControlSession == nil else { return }
+        restartBrowser()
+        Task {
+            await self.sendLanEndpointHintToOffLanTransports()
+            await self.attemptLanUpgrade(ignoreCooldown: true)
+        }
+    }
+
+    private func attemptLanUpgrade(ignoreCooldown: Bool = false) async {
+        guard activeControlSession == nil, !hasActiveRelayTransfer else { return }
+        var seen = Set<UUID>()
+        var candidateIds: [UUID] = []
+        for id in [blePeer?.deviceId, relayPeer?.deviceId].compactMap({ $0 }) {
+            if seen.insert(id).inserted { candidateIds.append(id) }
+        }
+        let trustedIds = Set(trustedPeers.map(\.deviceId))
+        for service in discoveredDevices {
+            guard let id = service.txt?.deviceId,
+                  trustedIds.contains(id),
+                  seen.insert(id).inserted
+            else { continue }
+            candidateIds.append(id)
+        }
+        for deviceId in candidateIds {
+            if activeControlSession != nil || hasActiveRelayTransfer { break }
+            await attemptLanUpgrade(to: deviceId, ignoreCooldown: ignoreCooldown)
+        }
+    }
+
+    private func attemptLanUpgrade(
+        to deviceId: UUID,
+        preferredHint: LanEndpointHint? = nil,
+        ignoreCooldown: Bool = false
+    ) async {
+        guard activeControlSession == nil,
+              !hasActiveRelayTransfer,
+              !lanUpgradeInFlight.contains(deviceId),
+              let tlsIdentity,
+              let peer = try? trustStore.peer(deviceId: deviceId)
+        else { return }
+
+        let now = Date()
+        if !ignoreCooldown,
+           let last = lastLanUpgradeAttempt[deviceId],
+           now.timeIntervalSince(last) < TransportTiming.lanUpgradeCooldown {
+            return
+        }
+
+        let localHosts = LocalNetworkAddress.allPrivateIPv4s()
+        guard !localHosts.isEmpty else { return }
+
+        lastLanUpgradeAttempt[deviceId] = now
+        lanUpgradeInFlight.insert(deviceId)
+        defer { lanUpgradeInFlight.remove(deviceId) }
+
+        if let hint = preferredHint ?? lanHints[deviceId] {
+            let candidates = LanAddressMatcher.prioritizeCandidates(
+                remoteHosts: hint.hosts,
+                localHosts: localHosts
+            )
+            for host in candidates {
+                guard activeControlSession == nil, !hasActiveRelayTransfer else { return }
+                if let connection = try? await TLSClient.connect(
+                    host: host,
+                    port: hint.port,
+                    identity: tlsIdentity,
+                    verification: .trusted(trustStore),
+                    timeout: TransportTiming.lanProbeTimeout
+                ) {
+                    await installProbedControlConnection(connection, peer: peer)
+                    return
+                }
+            }
+        }
+
+        guard activeControlSession == nil,
+              !hasActiveRelayTransfer,
+              discoveredDevices.contains(where: { $0.txt?.deviceId == deviceId })
+        else { return }
+
+        do {
+            let resolved = try await endpoint(for: deviceId)
+            guard activeControlSession == nil, !hasActiveRelayTransfer else { return }
+            let connection = try await TLSClient.connect(
+                host: resolved.host,
+                port: resolved.port,
+                identity: tlsIdentity,
+                verification: .trusted(trustStore),
+                timeout: TransportTiming.lanProbeTimeout
+            )
+            await installProbedControlConnection(connection, peer: peer)
+        } catch {
+            resolvedEndpoints[deviceId] = nil
+        }
+    }
+
+    private func installProbedControlConnection(
+        _ connection: TLSConnection,
+        peer: TrustedPeer
+    ) async {
+        guard !hasActiveRelayTransfer else {
+            connection.close()
+            return
+        }
+        do {
+            try await connection.sendChannel(.control)
+        } catch {
+            connection.close()
+            return
+        }
+
+        let candidate = ControlSession(
+            connection: connection,
+            peer: peer,
+            initiatorId: identity.deviceId
+        )
+        let session = install(candidate)
+        guard session === candidate else { return }
+        Task { await self.runControlLoop(candidate) }
+        do {
+            try await connection.send(ControlEnvelope(
+                payload: .ping(PingPayload(nonce: SecureRandom.hexToken(byteCount: 4)))
+            ))
+        } catch {
+            connection.close()
+        }
     }
 
     /// Handles a Continuity envelope that arrived over BLE or the relay.
@@ -1033,6 +1430,8 @@ final class AppController: ObservableObject {
         }
         refreshTrustedPeers()
         resolvedEndpoints[peer.deviceId] = nil
+        lanHints[peer.deviceId] = nil
+        lastLanUpgradeAttempt[peer.deviceId] = nil
         if activeControlSession?.peer.deviceId == peer.deviceId {
             activeControlSession?.connection.close()
         }
@@ -1147,8 +1546,10 @@ final class AppController: ObservableObject {
             }
         } catch {
             outgoingPendingFiles[transferId] = nil
+            activeOutgoingRelayTransfers.remove(transferId)
             updateTransfer(transferId) { $0.state = .failed(error.localizedDescription) }
             lastError = error.localizedDescription
+            yieldRelayIfIdle()
         }
     }
 
@@ -1234,6 +1635,7 @@ final class AppController: ObservableObject {
         files: [OfferedFile],
         urlByFileId: [UUID: URL]
     ) async throws {
+        activeOutgoingRelayTransfers.insert(transferId)
         try await relay.send(
             ControlEnvelope(payload: .fileOffer(FileOfferPayload(
                 transferId: transferId,
@@ -1350,6 +1752,7 @@ final class AppController: ObservableObject {
             pendingOffers[chunk.transferId] = nil
             relayFileReceiver.unregisterOffer(transferId: chunk.transferId)
             relayOfferedTransfers.remove(chunk.transferId)
+            yieldRelayIfIdle()
         }
     }
 
@@ -1362,6 +1765,7 @@ final class AppController: ObservableObject {
         fileTransferService.unregisterOffer(transferId: transferId)
         relayFileReceiver.unregisterOffer(transferId: transferId)
         relayOfferedTransfers.remove(transferId)
+        yieldRelayIfIdle()
     }
 
     /// `file_complete.error` is capped at 256 UTF-8 bytes by the protocol.
@@ -1462,6 +1866,7 @@ final class AppController: ObservableObject {
             self.relayOfferedTransfers.remove(id)
             self.pendingOffers[id] = nil
             self.updateTransfer(id) { $0.state = .failed("Declined") }
+            self.yieldRelayIfIdle()
         }
     }
 
@@ -1511,9 +1916,11 @@ final class AppController: ObservableObject {
     private func handleFileComplete(_ complete: FileCompletePayload) {
         if !complete.ok {
             outgoingPendingFiles[complete.transferId] = nil
+            activeOutgoingRelayTransfers.remove(complete.transferId)
             updateTransfer(complete.transferId) {
                 $0.state = .failed(complete.error ?? "Transfer failed")
             }
+            yieldRelayIfIdle()
             return
         }
 
@@ -1521,7 +1928,9 @@ final class AppController: ObservableObject {
         pending.remove(complete.fileId)
         outgoingPendingFiles[complete.transferId] = pending
         if pending.isEmpty {
+            activeOutgoingRelayTransfers.remove(complete.transferId)
             updateTransfer(complete.transferId) { $0.state = .completed }
+            yieldRelayIfIdle()
         }
     }
 
@@ -1590,7 +1999,7 @@ final class AppController: ObservableObject {
     private func startKeepalive() {
         keepaliveTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
+                try? await Task.sleep(for: TransportTiming.lanKeepaliveInterval)
                 guard let self else { return }
                 await self.keepaliveTick()
             }
@@ -1602,15 +2011,23 @@ final class AppController: ObservableObject {
             payload: .ping(PingPayload(nonce: SecureRandom.hexToken(byteCount: 4)))
         )
         if let session = activeControlSession {
-            if Date().timeIntervalSince(session.lastActivity) > 90 {
+            if Date().timeIntervalSince(session.lastActivity) > TransportTiming.lanInactivityTimeout {
                 session.connection.close()
                 return
             }
-            try? await session.connection.send(ping)
+            do {
+                try await session.connection.send(ping)
+            } catch {
+                session.connection.close()
+            }
             return
         }
         // Keep BLE/relay sessions warm too; failures are handled by the transport.
-        guard activeTransport != nil else { return }
+        let now = Date()
+        guard activeTransport != nil,
+              now.timeIntervalSince(lastOffLanKeepalive) >= TransportTiming.offLanKeepaliveInterval
+        else { return }
+        lastOffLanKeepalive = now
         try? await sendOffLan(ping)
     }
 

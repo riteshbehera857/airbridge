@@ -85,7 +85,17 @@ struct MenuBarPopoverView: View {
                             .padding(.vertical, 2)
                             .background(Capsule().fill(Color.accentColor.opacity(0.12)))
                             .foregroundStyle(Color.accentColor)
+                            .lineLimit(1)
                             .help("Active transport")
+                        if transport == .relay || transport == .bluetooth {
+                            Button("Try LAN") {
+                                controller.checkLanNow()
+                            }
+                            .buttonStyle(.link)
+                            .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                            .help("Retry direct Wi-Fi connection now")
+                        }
                     }
                 }
             }

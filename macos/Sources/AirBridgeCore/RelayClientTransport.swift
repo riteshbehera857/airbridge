@@ -212,7 +212,9 @@ public actor RelayClientTransport {
         if var session = e2ee, let peer = connectedPeer {
             let plaintext = try session.open(payload)
             e2ee = session
-            if plaintext.first == RelayFileChunk.magic {
+            // Binary plaintext is either a relay file chunk (0x46) or a LAN
+            // endpoint hint (0x4C); both go to the binary handler.
+            if plaintext.first == RelayFileChunk.magic || plaintext.first == LanEndpointHint.magic {
                 onBinaryPayload?(plaintext, peer)
                 return false
             }

@@ -580,3 +580,139 @@ private fun vectorPath(name: String): Path {
     }
     error("could not locate protocol/schemas/vectors from ${Path.of("").toAbsolutePath()}")
 }
+
+// MARK: - LAN endpoint hints
+
+class LanEndpointHintTest {
+    private fun hintBytes(json: String): ByteArray =
+        byteArrayOf(LanEndpointHint.MAGIC) + json.toByteArray(Charsets.UTF_8)
+
+    @Test
+    fun `default LAN port and magic are stable`() {
+        assertEquals(47821, AirBridgeDefaults.DEFAULT_PORT)
+        assertEquals(0x4C.toByte(), LanEndpointHint.MAGIC)
+    }
+
+    @Test
+    fun `encode and decode round-trip with a fixed byte layout`() {
+        val hint = LanEndpointHint(listOf("192.168.1.7", "10.0.0.5"), 47821)
+        val encoded = hint.encode()
+        assertEquals(0x4C.toByte(), encoded[0])
+        assertArrayEquals(
+            "{\"hosts\":[\"192.168.1.7\",\"10.0.0.5\"],\"port\":47821}"
+                .toByteArray(Charsets.UTF_8),
+            encoded.copyOfRange(1, encoded.size)
+        )
+        assertEquals(hint, LanEndpointHint.decode(encoded))
+    }
+
+    @Test
+    fun `an empty host list still round-trips`() {
+        val hint = LanEndpointHint(emptyList(), 47821)
+        assertEquals(hint, LanEndpointHint.decode(hint.encode()))
+    }
+
+    @Test
+    fun `constructor rejects invalid input`() {
+        assertThrows<LanEndpointHintException.InvalidPort> {
+            LanEndpointHint(listOf("192.168.1.7"), 0)
+        }
+        assertThrows<LanEndpointHintException.InvalidHost> {
+            LanEndpointHint(listOf("127.0.0.1"), 47821)
+        }
+        assertThrows<LanEndpointHintException.TooManyHosts> {
+            LanEndpointHint((1..9).map { "192.168.1.$it" }, 47821)
+        }
+    }
+
+    @Test
+    fun `decode rejects malformed or unsafe hints`() {
+        assertThrows<LanEndpointHintException.Empty> {
+            LanEndpointHint.decode(ByteArray(0))
+        }
+        assertThrows<LanEndpointHintException.InvalidMagic> {
+            LanEndpointHint.decode(byteArrayOf(0x46) + "{}".toByteArray(Charsets.UTF_8))
+        }
+        assertThrows<LanEndpointHintException.MalformedPayload> {
+            LanEndpointHint.decode(hintBytes("not json"))
+        }
+        assertThrows<LanEndpointHintException.MalformedPayload> {
+            LanEndpointHint.decode(hintBytes("{\"hosts\":\"192.168.1.7\",\"port\":47821}"))
+        }
+        assertThrows<LanEndpointHintException.MalformedPayload> {
+            LanEndpointHint.decode(hintBytes("{\"hosts\":[1],\"port\":47821}"))
+        }
+        assertThrows<LanEndpointHintException.MalformedPayload> {
+            LanEndpointHint.decode(hintBytes("{\"hosts\":[\"192.168.1.7\"],\"port\":true}"))
+        }
+        assertThrows<LanEndpointHintException.MalformedPayload> {
+            LanEndpointHint.decode(hintBytes("{\"hosts\":[\"192.168.1.7\"],\"port\":\"47821\"}"))
+        }
+        assertThrows<LanEndpointHintException.InvalidPort> {
+            LanEndpointHint.decode(hintBytes("{\"hosts\":[\"192.168.1.7\"],\"port\":0}"))
+        }
+        assertThrows<LanEndpointHintException.InvalidPort> {
+            LanEndpointHint.decode(hintBytes("{\"hosts\":[\"192.168.1.7\"],\"port\":65536}"))
+        }
+        for (host in listOf("127.0.0.1", "169.254.10.2", "8.8.8.8", "::1")) {
+            assertThrows<LanEndpointHintException.InvalidHost> {
+                LanEndpointHint.decode(hintBytes("{\"hosts\":[\"$host\"],\"port\":47821}"))
+            }
+        }
+        val nineHosts = (1..9).joinToString(",") { "\"192.168.1.$it\"" }
+        assertThrows<LanEndpointHintException.TooManyHosts> {
+            LanEndpointHint.decode(hintBytes("{\"hosts\":[$nineHosts],\"port\":47821}"))
+        }
+    }
+
+    @Test
+    fun `only RFC 1918 IPv4 addresses count as private`() {
+        for (address in listOf(
+            "10.0.0.1", "10.255.255.255", "172.16.0.1", "172.31.255.254",
+            "192.168.0.1", "192.168.255.255"
+        )) {
+            assertTrue(LanAddressMatcher.isPrivateIPv4(address), "$address should be private")
+        }
+        for (address in listOf(
+            "172.15.255.255", "172.32.0.0", "11.0.0.1", "192.169.0.1",
+            "127.0.0.1", "169.254.1.1", "8.8.8.8", "0.0.0.0", "255.255.255.255",
+            "192.168.1", "192.168.1.256", "192.168.01.1",
+            "::1", "fe80::1", "example.com", ""
+        )) {
+            assertTrue(!LanAddressMatcher.isPrivateIPv4(address), "$address should not be private")
+        }
+    }
+
+    @Test
+    fun `slash-24 comparison needs two valid IPv4 addresses`() {
+        assertTrue(LanAddressMatcher.sharesSlash24("192.168.1.7", "192.168.1.200"))
+        assertTrue(!LanAddressMatcher.sharesSlash24("192.168.1.7", "192.168.2.7"))
+        assertTrue(!LanAddressMatcher.sharesSlash24("192.168.1.7", "not-an-ip"))
+    }
+
+    @Test
+    fun `candidates prefer the local slash-24, keep the rest and deduplicate`() {
+        assertEquals(
+            listOf("192.168.1.9", "10.0.0.5", "172.16.4.4"),
+            LanAddressMatcher.prioritizeCandidates(
+                remoteHosts = listOf(
+                    "10.0.0.5", "192.168.1.9", "10.0.0.5", "172.16.4.4", "8.8.8.8"
+                ),
+                localHosts = listOf("192.168.1.20")
+            )
+        )
+        // No private local address: suppress every probe.
+        assertTrue(
+            LanAddressMatcher.prioritizeCandidates(
+                remoteHosts = listOf("192.168.1.9", "10.0.0.5"),
+                localHosts = emptyList()
+            ).isEmpty()
+        )
+        assertTrue(
+            LanAddressMatcher.prioritizeCandidates(
+                remoteHosts = listOf("192.168.1.9"),
+                localHosts = listOf("127.0.0.1", "8.8.8.8")
+            ).isEmpty()
+        )
+    }
+}

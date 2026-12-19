@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -105,7 +106,12 @@ fun HomeScreen(
             }
         }
 
-        ConnectionCard(connection, peerStatus, onScan)
+        ConnectionCard(
+            connection = connection,
+            peerStatus = peerStatus,
+            onScan = onScan,
+            onTryLan = { container.submit(ServiceCommand.CheckLanNow) }
+        )
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FilledTonalButton(
@@ -162,7 +168,8 @@ fun HomeScreen(
 private fun ConnectionCard(
     connection: ConnectionState,
     peerStatus: PeerStatus,
-    onScan: () -> Unit
+    onScan: () -> Unit,
+    onTryLan: () -> Unit
 ) {
     ElevatedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -190,6 +197,20 @@ private fun ConnectionCard(
                     modifier = Modifier.weight(1f)
                 )
                 if (connection is ConnectionState.Connected) {
+                    if (connection.transport == ActiveTransport.RELAY ||
+                        connection.transport == ActiveTransport.BLUETOOTH
+                    ) {
+                        TextButton(
+                            onClick = onTryLan,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Text(
+                                "Try LAN",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
+                    }
                     TransportBadge(connection.transport)
                 } else {
                     TextButton(onClick = onScan) { Text("Pair") }

@@ -19,4 +19,7 @@ sealed interface ServiceCommand {
 
     /** Re-evaluates the off-LAN transports after a preference or permission change. */
     data object RefreshTransports : ServiceCommand
+
+    /** Restarts mDNS, sends a fresh LAN hint over off-LAN links, and probes LAN immediately. */
+    data object CheckLanNow : ServiceCommand
 }

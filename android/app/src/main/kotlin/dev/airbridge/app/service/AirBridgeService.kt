@@ -13,6 +13,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -39,6 +44,7 @@ import dev.airbridge.app.transport.RelayClientTransport
 import dev.airbridge.app.ui.MainActivity
 import dev.airbridge.app.util.truncateUtf8
 import dev.airbridge.core.AcceptedFile
+import dev.airbridge.core.AirBridgeDefaults
 import dev.airbridge.core.BatteryStatus
 import dev.airbridge.core.CallActionPayload
 import dev.airbridge.core.CallStatePayload
@@ -53,6 +59,8 @@ import dev.airbridge.core.FileRejectPayload
 import dev.airbridge.core.FileRejectReason
 import dev.airbridge.core.FileTransferService
 import dev.airbridge.core.FilenameSanitizer
+import dev.airbridge.core.LanAddressMatcher
+import dev.airbridge.core.LanEndpointHint
 import dev.airbridge.core.NotificationDismissPayload
 import dev.airbridge.core.NotificationReplyPayload
 import dev.airbridge.core.OfferedFile
@@ -84,6 +92,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -104,12 +114,22 @@ class AirBridgeService : Service() {
     private var startedForeground = false
 
     private var server: TlsServer? = null
+    @Volatile
+    private var localPort: Int? = null
+    private val mdnsLock = Any()
     private var mdns: MdnsDiscovery? = null
     private var callMonitor: CallMonitor? = null
     private var batteryReceiver: BroadcastReceiver? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile
+    private var lastLanIPv4s: List<String> = emptyList()
+    @Volatile
+    private var lastOffLanKeepalive: Long = 0L
     private var serviceJob: Job? = null
     private var commandJob: Job? = null
     private var keepaliveJob: Job? = null
+    private var lanUpgradeJob: Job? = null
     private var clipboardJob: Job? = null
 
     // Off-LAN continuity links (PROTOCOL §15/§16), priority LAN > Bluetooth > Relay.
@@ -134,10 +154,15 @@ class AirBridgeService : Service() {
 
     /** Relay-origin file offers, so accept/reject/complete replies go back over the relay. */
     private val relayOfferedTransfers = ConcurrentHashMap.newKeySet<String>()
+    private val activeOutgoingRelayTransfers = ConcurrentHashMap.newKeySet<String>()
     private val pendingFileCompletes =
         ConcurrentHashMap<String, CompletableDeferred<FileCompletePayload>>()
     private val relayBinaryInbox = Channel<ByteArray>(Channel.UNLIMITED)
     private val relayFileReceiver = RelayFileReceiver()
+
+    private val lanHints = ConcurrentHashMap<String, LanEndpointHint>()
+    private val lastLanUpgradeAttempt = ConcurrentHashMap<String, Long>()
+    private val lanUpgradeInFlight = ConcurrentHashMap.newKeySet<String>()
 
     private data class ControlSession(
         val connection: TlsConnection,
@@ -178,6 +203,9 @@ class AirBridgeService : Service() {
 
     override fun onDestroy() {
         container.state.setServiceRunning(false)
+        unregisterWifiNetworkCallback()
+        lanUpgradeJob?.cancel()
+        lanUpgradeJob = null
         stopBle()
         stopRelay()
         scope.cancel()
@@ -186,11 +214,16 @@ class AirBridgeService : Service() {
         } catch (_: Exception) {
             // Already closed.
         }
+        server = null
+        localPort = null
         synchronized(sessionLock) {
             session?.connection?.close()
             session = null
         }
-        mdns?.stop()
+        synchronized(mdnsLock) {
+            mdns?.stop()
+            mdns = null
+        }
         callMonitor?.stop()
         batteryReceiver?.let { receiver ->
             runCatching { unregisterReceiver(receiver) }
@@ -282,11 +315,14 @@ class AirBridgeService : Service() {
             }
         }
 
+        lastLanIPv4s = localPrivateIPv4s()
         keepaliveJob = scope.launch { keepaliveLoop() }
+        lanUpgradeJob = scope.launch { lanUpgradeLoop() }
         clipboardJob = scope.launch { clipboardLoop() }
         scope.launch { continuityLoop() }
         scope.launch { relayBinaryLoop() }
         scope.launch { observeTransportPreferences() }
+        registerWifiNetworkCallback()
         registerBatteryReceiver()
 
         callMonitor = CallMonitor(this) { callState, number ->
@@ -333,41 +369,72 @@ class AirBridgeService : Service() {
 
     private suspend fun runServer() {
         try {
-            val localServer = TlsServer(
-                identity = container.identity,
-                verification = PeerVerification.Pairing(expectedFingerprint = null),
-                bindHost = "0.0.0.0",
-                port = 0
-            )
+            val localServer = bindServer()
             server = localServer
-            val discovery = MdnsDiscovery(
-                context = this,
-                selfDeviceId = container.identity.deviceId.toString(),
-                onServiceFound = { device ->
-                    container.state.upsertDiscovered(device)
-                    maybeConnect(device)
-                },
-                onServiceLost = { deviceId -> container.state.removeDiscovered(deviceId) }
-            )
-            mdns = discovery
-            discovery.register(
-                serviceName = container.deviceName,
-                port = localServer.port,
-                txt = mapOf(
-                    "v" to "1",
-                    "id" to container.identity.deviceId.toString(),
-                    "name" to container.deviceName,
-                    "os" to "android",
-                    "fp" to container.identity.fingerprintPrefix
-                )
-            )
-            discovery.discover()
+            localPort = localServer.port
+            val discovery = startMdnsDiscovery(localServer.port)
+            synchronized(mdnsLock) { mdns = discovery }
+            scope.launch { sendLanEndpointHintToOffLanTransports() }
             acceptLoop(localServer)
         } catch (error: Exception) {
             Log.w(TAG, "service loop stopped", error)
             container.state.setError(error.message ?: "The AirBridge service stopped")
             container.state.setServiceRunning(false)
         }
+    }
+
+    private fun bindServer(): TlsServer {
+        var lastError: Exception? = null
+        for (candidate in intArrayOf(AirBridgeDefaults.DEFAULT_PORT, 0)) {
+            try {
+                return TlsServer(
+                    identity = container.identity,
+                    verification = PeerVerification.Pairing(expectedFingerprint = null),
+                    bindHost = "0.0.0.0",
+                    port = candidate
+                )
+            } catch (error: Exception) {
+                lastError = error
+                Log.w(TAG, "could not bind TLS server on port $candidate", error)
+            }
+        }
+        throw lastError ?: IllegalStateException("could not bind TLS server")
+    }
+
+    private fun startMdnsDiscovery(port: Int): MdnsDiscovery? = try {
+        val discovery = MdnsDiscovery(
+            context = this,
+            selfDeviceId = container.identity.deviceId.toString(),
+            onServiceFound = { device ->
+                container.state.upsertDiscovered(device)
+                maybeConnect(device)
+            },
+            onServiceLost = { deviceId -> container.state.removeDiscovered(deviceId) }
+        )
+        discovery.register(
+            serviceName = container.deviceName,
+            port = port,
+            txt = mapOf(
+                "v" to "1",
+                "id" to container.identity.deviceId.toString(),
+                "name" to container.deviceName,
+                "os" to "android",
+                "fp" to container.identity.fingerprintPrefix
+            )
+        )
+        discovery.discover()
+        discovery
+    } catch (error: Exception) {
+        Log.w(TAG, "could not start mDNS discovery", error)
+        null
+    }
+
+    private fun restartMdnsDiscovery() {
+        val port = localPort ?: server?.port ?: return
+        val previous = synchronized(mdnsLock) { mdns.also { mdns = null } }
+        previous?.stop()
+        val discovery = startMdnsDiscovery(port)
+        synchronized(mdnsLock) { mdns = discovery }
     }
 
     private suspend fun acceptLoop(localServer: TlsServer) {
@@ -554,7 +621,7 @@ class AirBridgeService : Service() {
     private suspend fun runControlLoop(controlSession: ControlSession) {
         try {
             while (currentCoroutineContext().isActive) {
-                val envelope = controlSession.connection.receiveEnvelope(120_000)
+                val envelope = controlSession.connection.receiveEnvelope(LAN_RECEIVE_TIMEOUT_MILLIS)
                 controlSession.lastActivity = System.currentTimeMillis()
                 dispatch(envelope, controlSession)
             }
@@ -572,6 +639,7 @@ class AirBridgeService : Service() {
             if (!force && now - (connectAttempts[device.deviceId] ?: 0L) < 10_000) return@launch
             if (container.trustStore.peer(device.deviceId) == null) return@launch
             if (activeSession() != null) return@launch
+            if (hasActiveRelayTransfer()) return@launch
 
             var started = false
             synchronized(sessionLock) {
@@ -614,11 +682,13 @@ class AirBridgeService : Service() {
             stopBle()
         }
 
-        // The relay yields to a live LAN session and resumes when it drops.
+        // The relay yields to a live LAN session once no relay file transfer is active,
+        // and resumes when it drops.
+        val keepRelayForTransfer = lanActive && hasActiveRelayTransfer()
         if (relayEnabled &&
             RelayClientTransport.isValidBaseUrl(relayUrl) &&
             trusted.isNotEmpty() &&
-            !lanActive
+            (!lanActive || keepRelayForTransfer)
         ) {
             startRelayIfNeeded(relayUrl, trusted.first())
         } else {
@@ -644,13 +714,23 @@ class AirBridgeService : Service() {
                     container.trustStore.updateLastSeen(peer.deviceId, System.currentTimeMillis())
                 }
                 refreshConnectionState()
+                scope.launch { sendLanEndpointHint(ActiveTransport.BLUETOOTH) }
             },
             onDisconnected = {
+                val removedId = blePeer?.deviceId
                 blePeer = null
+                if (removedId != null && relayPeer?.deviceId != removedId) {
+                    lanHints.remove(removedId)
+                }
                 refreshConnectionState()
             },
             onEnvelope = { envelope, _ ->
                 bleTransport?.let { continuityInbox.trySend(envelope to it) }
+            },
+            onBinaryPayload = { data, peer ->
+                if (data.isNotEmpty() && data[0] == LanEndpointHint.MAGIC) {
+                    scope.launch { handleLanEndpointHint(data, peer) }
+                }
             },
             onStatus = { message -> Log.i(TAG, "BLE: $message") }
         )
@@ -685,9 +765,15 @@ class AirBridgeService : Service() {
                     )
                 }
                 refreshConnectionState()
+                scope.launch { sendLanEndpointHint(ActiveTransport.RELAY) }
             },
             onDisconnected = {
+                val removedId = relayPeer?.deviceId
                 relayPeer = null
+                activeOutgoingRelayTransfers.clear()
+                if (removedId != null && blePeer?.deviceId != removedId) {
+                    lanHints.remove(removedId)
+                }
                 refreshConnectionState()
             },
             onEnvelope = { envelope, _ ->
@@ -696,7 +782,13 @@ class AirBridgeService : Service() {
                 }
                 relayTransport?.let { continuityInbox.trySend(envelope to it) }
             },
-            onBinaryPayload = { data, _ -> relayBinaryInbox.trySend(data) },
+            onBinaryPayload = { data, peer ->
+                if (data.isNotEmpty() && data[0] == LanEndpointHint.MAGIC) {
+                    scope.launch { handleLanEndpointHint(data, peer) }
+                } else {
+                    relayBinaryInbox.trySend(data)
+                }
+            },
             onStatus = { message -> Log.i(TAG, "Relay: $message") }
         )
         relayTransport = transport
@@ -733,6 +825,278 @@ class AirBridgeService : Service() {
             ActiveTransport.RELAY -> relayPeer!!
         }
         container.state.setConnected(peer.name, peer.deviceId, transport)
+    }
+
+    // MARK: Intelligent LAN switching
+
+    private fun registerWifiNetworkCallback() {
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return
+        connectivityManager = manager
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                handleWifiNetworkChanged()
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                handleWifiNetworkChanged()
+            }
+
+            override fun onLost(network: Network) {
+                lastLanIPv4s = localPrivateIPv4s()
+                val lan = activeSession()
+                if (lan != null) {
+                    Log.i(TAG, "Wi-Fi lost; closing LAN session for immediate failover")
+                    runCatching { lan.connection.close() }
+                    clearSession(lan)
+                }
+            }
+        }
+        wifiNetworkCallback = callback
+        try {
+            manager.registerNetworkCallback(request, callback)
+        } catch (error: Exception) {
+            Log.w(TAG, "could not register Wi-Fi network callback", error)
+            wifiNetworkCallback = null
+        }
+    }
+
+    private fun unregisterWifiNetworkCallback() {
+        wifiNetworkCallback?.let { callback ->
+            runCatching { connectivityManager?.unregisterNetworkCallback(callback) }
+        }
+        wifiNetworkCallback = null
+        connectivityManager = null
+    }
+
+    private fun handleWifiNetworkChanged() {
+        val current = localPrivateIPv4s()
+        val changed = current != lastLanIPv4s
+        lastLanIPv4s = current
+        if (!changed || current.isEmpty()) return
+        if (activeSession() != null) return
+        scope.launch {
+            restartMdnsDiscovery()
+            sendLanEndpointHintToOffLanTransports()
+            attemptLanUpgrade(ignoreCooldown = true)
+        }
+    }
+
+    private fun localPrivateIPv4s(): List<String> = try {
+        val preferred = mutableListOf<String>()
+        val other = mutableListOf<String>()
+        val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
+        while (interfaces.hasMoreElements()) {
+            val iface = interfaces.nextElement()
+            if (!iface.isUp || iface.isLoopback) continue
+            val name = iface.name.lowercase()
+            if (name.startsWith("rmnet") ||
+                name.startsWith("ccmni") ||
+                name.startsWith("pdp") ||
+                name.startsWith("wwan") ||
+                name.startsWith("tun") ||
+                name.startsWith("tap") ||
+                name.startsWith("ppp") ||
+                name.startsWith("ipsec") ||
+                name.startsWith("wg") ||
+                name.startsWith("dummy")
+            ) {
+                continue
+            }
+            val target = if (name.startsWith("wlan") || name.startsWith("eth")) {
+                preferred
+            } else {
+                other
+            }
+            val addresses = iface.inetAddresses
+            while (addresses.hasMoreElements()) {
+                val address = addresses.nextElement()
+                if (address is Inet4Address && !address.isLoopbackAddress) {
+                    val host = address.hostAddress ?: continue
+                    if (LanAddressMatcher.isPrivateIPv4(host)) {
+                        target.add(host)
+                    }
+                }
+            }
+        }
+        (preferred + other).distinct()
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    private fun hasActiveRelayTransfer(): Boolean {
+        if (relayTransport == null) return false
+        val activeIds = container.state.transfers.value
+            .filter {
+                it.state == TransferState.OFFERED ||
+                    it.state == TransferState.WAITING ||
+                    it.state == TransferState.TRANSFERRING
+            }
+            .map { it.id }
+            .toSet()
+        return activeOutgoingRelayTransfers.any { it in activeIds } ||
+            relayOfferedTransfers.any { it in activeIds }
+    }
+
+    private fun yieldRelayIfIdle() {
+        if (activeSession() != null && relayTransport != null && !hasActiveRelayTransfer()) {
+            updateOffLanTransports()
+        }
+    }
+
+    private fun makeLanEndpointHintBytes(): ByteArray? {
+        val port = localPort ?: return null
+        if (port !in 1..65535) return null
+        val hosts = localPrivateIPv4s().take(LanEndpointHint.MAX_HOSTS)
+        if (hosts.isEmpty()) return null
+        return try {
+            LanEndpointHint(hosts, port).encode()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun sendLanEndpointHint(transport: ActiveTransport) {
+        val data = makeLanEndpointHintBytes() ?: return
+        when (transport) {
+            ActiveTransport.BLUETOOTH -> {
+                val ble = bleTransport?.takeIf { it.isConnected } ?: return
+                runCatching { ble.sendRawPayload(data) }
+            }
+
+            ActiveTransport.RELAY -> {
+                val relay = relayTransport?.takeIf { it.isConnected } ?: return
+                runCatching { relay.sendRawPayload(data) }
+            }
+
+            ActiveTransport.LAN -> Unit
+        }
+    }
+
+    private suspend fun sendLanEndpointHintToOffLanTransports() {
+        val data = makeLanEndpointHintBytes() ?: return
+        bleTransport?.takeIf { it.isConnected }?.let { ble ->
+            runCatching { ble.sendRawPayload(data) }
+        }
+        relayTransport?.takeIf { it.isConnected }?.let { relay ->
+            runCatching { relay.sendRawPayload(data) }
+        }
+    }
+
+    private suspend fun handleLanEndpointHint(data: ByteArray, peer: TrustedPeer) {
+        val hint = try {
+            LanEndpointHint.decode(data)
+        } catch (_: Exception) {
+            return
+        }
+        if (hint.hosts.isEmpty()) {
+            lanHints.remove(peer.deviceId)
+            return
+        }
+        lanHints[peer.deviceId] = hint
+        if (activeSession() != null || hasActiveRelayTransfer()) return
+        attemptLanUpgrade(peer.deviceId, preferredHint = hint, ignoreCooldown = false)
+    }
+
+    private suspend fun lanUpgradeLoop() {
+        while (currentCoroutineContext().isActive) {
+            delay(LAN_UPGRADE_CHECK_INTERVAL_MILLIS)
+            if (activeSession() != null) continue
+            if (blePeer == null && relayPeer == null) continue
+            if (hasActiveRelayTransfer()) continue
+            if (localPrivateIPv4s().isEmpty()) continue
+            attemptLanUpgrade(ignoreCooldown = false)
+        }
+    }
+
+    private suspend fun attemptLanUpgrade(ignoreCooldown: Boolean = false) {
+        if (activeSession() != null || hasActiveRelayTransfer()) return
+        val seen = LinkedHashSet<String>()
+        listOfNotNull(blePeer?.deviceId, relayPeer?.deviceId).forEach { seen.add(it) }
+        val trustedIds = container.state.trustedPeers.value.map { it.deviceId }.toSet()
+        container.state.discoveredDevices.value.forEach { device ->
+            if (device.deviceId in trustedIds) seen.add(device.deviceId)
+        }
+        for (deviceId in seen) {
+            if (activeSession() != null || hasActiveRelayTransfer()) break
+            attemptLanUpgrade(deviceId, ignoreCooldown = ignoreCooldown)
+        }
+    }
+
+    private suspend fun attemptLanUpgrade(
+        deviceId: String,
+        preferredHint: LanEndpointHint? = null,
+        ignoreCooldown: Boolean = false
+    ) {
+        if (activeSession() != null || hasActiveRelayTransfer()) return
+        if (container.trustStore.peer(deviceId) == null) return
+
+        val now = System.currentTimeMillis()
+        if (!ignoreCooldown &&
+            now - (lastLanUpgradeAttempt[deviceId] ?: 0L) < LAN_UPGRADE_COOLDOWN_MILLIS
+        ) {
+            return
+        }
+        val localHosts = localPrivateIPv4s()
+        if (localHosts.isEmpty()) return
+        if (!lanUpgradeInFlight.add(deviceId)) return
+        lastLanUpgradeAttempt[deviceId] = now
+        try {
+            val hint = preferredHint ?: lanHints[deviceId]
+            if (hint != null) {
+                val candidates = LanAddressMatcher.prioritizeCandidates(hint.hosts, localHosts)
+                for (host in candidates) {
+                    if (activeSession() != null || hasActiveRelayTransfer()) return
+                    if (tryUpgradeConnect(deviceId, host, hint.port)) return
+                }
+            }
+            if (activeSession() != null || hasActiveRelayTransfer()) return
+            val endpoint = endpointFor(deviceId) ?: return
+            tryUpgradeConnect(deviceId, endpoint.first, endpoint.second)
+        } finally {
+            lanUpgradeInFlight.remove(deviceId)
+        }
+    }
+
+    private suspend fun tryUpgradeConnect(deviceId: String, host: String, port: Int): Boolean {
+        val peer = container.trustStore.peer(deviceId) ?: return false
+        val connection = try {
+            TlsClient.connect(
+                host = host,
+                port = port,
+                identity = container.identity,
+                verification = PeerVerification.Trusted(container.trustStore),
+                timeoutMillis = LAN_PROBE_TIMEOUT_MILLIS
+            )
+        } catch (_: Exception) {
+            return false
+        }
+        if (activeSession() != null || hasActiveRelayTransfer()) {
+            connection.close()
+            return false
+        }
+        return try {
+            connection.sendChannel(ChannelDiscriminator.CONTROL)
+            val candidate = ControlSession(
+                connection = connection,
+                peer = peer,
+                initiatorId = container.identity.deviceId,
+                endpoint = host to port
+            )
+            if (install(candidate)) {
+                scope.launch { runControlLoop(candidate) }
+                sendDeviceStatus()
+                sendPayload(PingPayload(SecureRandomHex.token(4)), candidate)
+                true
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            connection.close()
+            false
+        }
     }
 
     // MARK: Dispatch
@@ -952,19 +1316,26 @@ class AirBridgeService : Service() {
 
     private suspend fun keepaliveLoop() {
         while (currentCoroutineContext().isActive) {
-            delay(30_000)
+            delay(LAN_KEEPALIVE_INTERVAL_MILLIS)
             val controlSession = activeSession()
             if (controlSession != null) {
-                if (System.currentTimeMillis() - controlSession.lastActivity > 90_000) {
+                if (System.currentTimeMillis() - controlSession.lastActivity >
+                    LAN_INACTIVITY_TIMEOUT_MILLIS
+                ) {
                     controlSession.connection.close()
+                    clearSession(controlSession)
                     continue
                 }
                 sendPayload(PingPayload(SecureRandomHex.token(4)), controlSession)
+                sendDeviceStatus()
             } else {
                 if (!hasAnyLink()) continue
+                val now = System.currentTimeMillis()
+                if (now - lastOffLanKeepalive < OFF_LAN_KEEPALIVE_INTERVAL_MILLIS) continue
+                lastOffLanKeepalive = now
                 sendPayload(PingPayload(SecureRandomHex.token(4)))
+                sendDeviceStatus()
             }
-            sendDeviceStatus()
         }
     }
 
@@ -1014,6 +1385,7 @@ class AirBridgeService : Service() {
         container.fileTransferService.unregisterOffer(transferId)
         runCatching { relayFileReceiver.unregisterOffer(UUID.fromString(transferId)) }
         relayOfferedTransfers.remove(transferId)
+        yieldRelayIfIdle()
         container.state.updateTransfer(transferId) {
             it.copy(state = TransferState.FAILED, detail = "Declined")
         }
@@ -1102,12 +1474,15 @@ class AirBridgeService : Service() {
         val response = CompletableDeferred<PacketPayload>()
         pendingResponses[transferId] = response
         val offer = FileOfferPayload(transferId, files)
+        val isRelayTransfer = controlSession == null
         if (controlSession != null) {
             sendPayload(offer, controlSession)
         } else {
+            activeOutgoingRelayTransfers.add(transferId)
             try {
                 relay!!.send(ControlEnvelope.create(offer))
             } catch (error: Exception) {
+                activeOutgoingRelayTransfers.remove(transferId)
                 pendingResponses.remove(transferId)
                 failOutgoingTransfer(transferId, error)
                 container.state.setError(error.message ?: "Relay send failed")
@@ -1115,47 +1490,54 @@ class AirBridgeService : Service() {
             }
         }
 
-        val reply = withTimeoutOrNull(30_000) { response.await() }
-        pendingResponses.remove(transferId)
-        if (reply == null) {
-            container.state.updateTransfer(transferId) {
-                it.copy(state = TransferState.FAILED, detail = "The Mac did not answer")
-            }
-            return
-        }
-        when (reply) {
-            is FileAcceptPayload -> {
+        try {
+            val reply = withTimeoutOrNull(30_000) { response.await() }
+            pendingResponses.remove(transferId)
+            if (reply == null) {
                 container.state.updateTransfer(transferId) {
-                    it.copy(state = TransferState.TRANSFERRING, filesTotal = reply.files.size)
+                    it.copy(state = TransferState.FAILED, detail = "The Mac did not answer")
                 }
-                if (controlSession != null) {
-                    for (accepted in reply.files) {
-                        val file = outgoingFiles[transferId]?.get(accepted.fileId) ?: continue
+                return
+            }
+            when (reply) {
+                is FileAcceptPayload -> {
+                    container.state.updateTransfer(transferId) {
+                        it.copy(state = TransferState.TRANSFERRING, filesTotal = reply.files.size)
+                    }
+                    if (controlSession != null) {
+                        for (accepted in reply.files) {
+                            val file = outgoingFiles[transferId]?.get(accepted.fileId) ?: continue
+                            try {
+                                sendOneBulkFile(controlSession, transferId, accepted, file)
+                            } catch (error: Exception) {
+                                failOutgoingTransfer(transferId, error)
+                                break
+                            }
+                        }
+                    } else {
                         try {
-                            sendOneBulkFile(controlSession, transferId, accepted, file)
+                            sendAcceptedFilesOverRelay(relay!!, transferId, reply)
                         } catch (error: Exception) {
                             failOutgoingTransfer(transferId, error)
-                            break
                         }
                     }
-                } else {
-                    try {
-                        sendAcceptedFilesOverRelay(relay!!, transferId, reply)
-                    } catch (error: Exception) {
-                        failOutgoingTransfer(transferId, error)
+                }
+
+                is FileRejectPayload ->
+                    container.state.updateTransfer(transferId) {
+                        it.copy(
+                            state = TransferState.FAILED,
+                            detail = "The Mac declined (${reply.reason.wire})"
+                        )
                     }
-                }
+
+                else -> Unit
             }
-
-            is FileRejectPayload ->
-                container.state.updateTransfer(transferId) {
-                    it.copy(
-                        state = TransferState.FAILED,
-                        detail = "The Mac declined (${reply.reason.wire})"
-                    )
-                }
-
-            else -> Unit
+        } finally {
+            if (isRelayTransfer) {
+                activeOutgoingRelayTransfers.remove(transferId)
+                yieldRelayIfIdle()
+            }
         }
     }
 
@@ -1292,6 +1674,7 @@ class AirBridgeService : Service() {
             container.fileTransferService.unregisterOffer(transferId)
             relayFileReceiver.unregisterOffer(chunk.transferId)
             relayOfferedTransfers.remove(transferId)
+            yieldRelayIfIdle()
         }
     }
 
@@ -1302,6 +1685,7 @@ class AirBridgeService : Service() {
         container.fileTransferService.unregisterOffer(transferId)
         relayFileReceiver.unregisterOffer(UUID.fromString(transferId))
         relayOfferedTransfers.remove(transferId)
+        yieldRelayIfIdle()
     }
 
     private suspend fun sendRelayPayload(payload: PacketPayload) {
@@ -1421,6 +1805,14 @@ class AirBridgeService : Service() {
 
             is ServiceCommand.Disconnect -> disconnect(command.deviceId)
             ServiceCommand.RefreshTransports -> updateOffLanTransports()
+            ServiceCommand.CheckLanNow -> {
+                if (activeSession() != null) return
+                scope.launch {
+                    restartMdnsDiscovery()
+                    sendLanEndpointHintToOffLanTransports()
+                    attemptLanUpgrade(ignoreCooldown = true)
+                }
+            }
         }
     }
 
@@ -1442,6 +1834,13 @@ class AirBridgeService : Service() {
         const val NOTIFICATION_ID = 41
         private const val CLIPBOARD_LABEL = "AirBridge"
         private const val RELAY_FILE_COMPLETE_TIMEOUT_MILLIS = 30_000L
+        private const val LAN_KEEPALIVE_INTERVAL_MILLIS = 10_000L
+        private const val LAN_INACTIVITY_TIMEOUT_MILLIS = 25_000L
+        private const val LAN_RECEIVE_TIMEOUT_MILLIS = 30_000
+        private const val OFF_LAN_KEEPALIVE_INTERVAL_MILLIS = 30_000L
+        private const val LAN_UPGRADE_CHECK_INTERVAL_MILLIS = 15_000L
+        private const val LAN_UPGRADE_COOLDOWN_MILLIS = 8_000L
+        private const val LAN_PROBE_TIMEOUT_MILLIS = 2_000
 
         fun start(context: Context) {
             val intent = Intent(context, AirBridgeService::class.java)

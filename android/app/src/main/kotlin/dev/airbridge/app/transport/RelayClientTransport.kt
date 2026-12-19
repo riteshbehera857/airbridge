@@ -2,6 +2,7 @@ package dev.airbridge.app.transport
 
 import dev.airbridge.core.ControlEnvelope
 import dev.airbridge.core.DeviceIdentity
+import dev.airbridge.core.LanEndpointHint
 import dev.airbridge.core.RelayFileChunk
 import dev.airbridge.core.RelayFrame
 import dev.airbridge.core.RelayRole
@@ -265,7 +266,9 @@ class RelayClientTransport(
             if (currentSession != null && currentPeer != null) {
                 try {
                     val plaintext = currentSession.open(payload)
-                    if (plaintext.isNotEmpty() && plaintext[0] == RelayFileChunk.MAGIC) {
+                    if (plaintext.isNotEmpty() &&
+                        (plaintext[0] == RelayFileChunk.MAGIC || plaintext[0] == LanEndpointHint.MAGIC)
+                    ) {
                         binaryPayload = plaintext
                         binaryPeer = currentPeer
                     } else {

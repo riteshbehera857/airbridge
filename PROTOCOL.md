@@ -810,6 +810,7 @@ Encrypted records carry one of two plaintext forms, distinguished by their first
 | --- | --- |
 | `0x7B` (`{`) | UTF-8 JSON `ControlEnvelope` (Section 4). |
 | `0x46` (`F`) | Binary relay file chunk (below). |
+| `0x4C` (`L`) | LAN endpoint hint (below). |
 
 A relay file chunk is:
 
@@ -825,6 +826,25 @@ A relay file chunk is:
 - Chunks are sent in order. A receiver streams them into a temporary file, rejects a
   non-contiguous offset or a total larger than the offered `size`, and verifies the exact
   size and `sha256` once the last chunk arrives before moving the file into place.
+
+A LAN endpoint hint is:
+
+```
+[0x4C][UTF-8 JSON {"hosts":["192.168.1.7"],"port":47821}]
+```
+
+- `hosts` is a JSON array of at most 8 dotted-quad IPv4 strings. Every entry MUST be a
+  private RFC 1918 address (10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16). Loopback,
+  link-local, public addresses and IPv6 MUST be rejected. The array MAY be empty when
+  the sender currently has no private LAN address.
+- `port` is a JSON integer in 1...65535: the sender's LAN listener port. The default port
+  is 47821.
+- The hint is advisory and is only sent inside an E2EE record (Section 15.4), so it is
+  authenticated by the session. A receiver MUST validate every address and port again and
+  MUST NOT treat the hint as proof that the endpoint is reachable; it probes the candidate
+  with its own authenticated TLS connection.
+- The same `0x4C` plaintext is carried over BLE GATT (Sections 16.2 and 16.3) so a
+  BLE-connected peer can upgrade to LAN as well.
 
 ### 16.2 BLE GATT
 

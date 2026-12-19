@@ -1,15 +1,32 @@
 import Darwin
 import dnssd
 import Foundation
+import AirBridgeCore
 
 // MARK: - Local network address
 
 /// Finds the LAN address a phone can reach, for embedding in the pairing QR.
 enum LocalNetworkAddress {
+    /// Interfaces most likely to carry the user's LAN, in preference order.
+    private static let preferredInterfaces = ["en0", "en1", "bridge0"]
+
     static func primaryIPv4() -> String? {
+        ipv4Candidates().first?.address
+    }
+
+    /// Every active, non-loopback private RFC 1918 IPv4 address, deduplicated and
+    /// ordered with en0/en1/bridge0 first.
+    static func allPrivateIPv4s() -> [String] {
+        var seen = Set<String>()
+        return ipv4Candidates()
+            .map(\.address)
+            .filter { LanAddressMatcher.isPrivateIPv4($0) && seen.insert($0).inserted }
+    }
+
+    private static func ipv4Candidates() -> [(name: String, address: String)] {
         var interfaceList: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&interfaceList) == 0, let first = interfaceList else {
-            return nil
+            return []
         }
         defer { freeifaddrs(interfaceList) }
 
@@ -42,12 +59,16 @@ enum LocalNetworkAddress {
             }
         }
 
-        for preferred in ["en0", "en1", "bridge0"] {
-            if let match = candidates.first(where: { $0.name == preferred }) {
-                return match.address
+        return candidates.enumerated()
+            .sorted { lhs, rhs in
+                let leftRank = preferredInterfaces.firstIndex(of: lhs.element.name)
+                    ?? preferredInterfaces.count
+                let rightRank = preferredInterfaces.firstIndex(of: rhs.element.name)
+                    ?? preferredInterfaces.count
+                if leftRank != rightRank { return leftRank < rightRank }
+                return lhs.offset < rhs.offset
             }
-        }
-        return candidates.first?.address
+            .map(\.element)
     }
 }
 

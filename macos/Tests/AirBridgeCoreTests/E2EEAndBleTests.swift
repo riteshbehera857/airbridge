@@ -723,3 +723,145 @@ struct TransportPlumbingTests {
         }
     }
 }
+
+// MARK: - LAN endpoint hints
+
+@Suite("LAN endpoint hints")
+struct LanEndpointHintTests {
+    private func hintData(_ json: String) -> Data {
+        var data = Data([LanEndpointHint.magic])
+        data.append(Data(json.utf8))
+        return data
+    }
+
+    @Test("Default LAN port and magic are stable")
+    func constants() {
+        #expect(AirBridgeDefaults.defaultPort == 47821)
+        #expect(LanEndpointHint.magic == 0x4C)
+    }
+
+    @Test("Encode/decode round-trips with a fixed byte layout")
+    func roundTrip() throws {
+        let hint = try LanEndpointHint(hosts: ["192.168.1.7", "10.0.0.5"], port: 47821)
+        let encoded = try hint.encode()
+        #expect(encoded.first == 0x4C)
+        #expect(
+            Data(encoded.dropFirst())
+                == Data(#"{"hosts":["192.168.1.7","10.0.0.5"],"port":47821}"#.utf8)
+        )
+        #expect(try LanEndpointHint.decode(encoded) == hint)
+    }
+
+    @Test("An empty host list still round-trips")
+    func emptyHosts() throws {
+        let hint = try LanEndpointHint(hosts: [], port: 47821)
+        #expect(try LanEndpointHint.decode(try hint.encode()) == hint)
+    }
+
+    @Test("Constructor rejects invalid input")
+    func constructorValidation() {
+        #expect(throws: LanEndpointHintError.invalidPort(0)) {
+            try LanEndpointHint(hosts: ["192.168.1.7"], port: 0)
+        }
+        #expect(throws: LanEndpointHintError.invalidHost("127.0.0.1")) {
+            try LanEndpointHint(hosts: ["127.0.0.1"], port: 47821)
+        }
+        #expect(throws: LanEndpointHintError.tooManyHosts(9)) {
+            try LanEndpointHint(
+                hosts: (1...9).map { "192.168.1.\($0)" },
+                port: 47821
+            )
+        }
+    }
+
+    @Test("Decode rejects malformed or unsafe hints")
+    func decodeRejects() {
+        #expect(throws: LanEndpointHintError.empty) {
+            try LanEndpointHint.decode(Data())
+        }
+        #expect(throws: LanEndpointHintError.invalidMagic(0x46)) {
+            try LanEndpointHint.decode(Data([0x46]) + Data("{}".utf8))
+        }
+        #expect(throws: LanEndpointHintError.malformedPayload) {
+            try LanEndpointHint.decode(hintData("not json"))
+        }
+        #expect(throws: LanEndpointHintError.malformedPayload) {
+            try LanEndpointHint.decode(hintData(#"{"hosts":"192.168.1.7","port":47821}"#))
+        }
+        #expect(throws: LanEndpointHintError.malformedPayload) {
+            try LanEndpointHint.decode(hintData(#"{"hosts":[1],"port":47821}"#))
+        }
+        #expect(throws: LanEndpointHintError.malformedPayload) {
+            try LanEndpointHint.decode(hintData(#"{"hosts":["192.168.1.7"],"port":true}"#))
+        }
+        #expect(throws: LanEndpointHintError.malformedPayload) {
+            try LanEndpointHint.decode(hintData(#"{"hosts":["192.168.1.7"],"port":"47821"}"#))
+        }
+        #expect(throws: LanEndpointHintError.invalidPort(0)) {
+            try LanEndpointHint.decode(hintData(#"{"hosts":["192.168.1.7"],"port":0}"#))
+        }
+        #expect(throws: LanEndpointHintError.invalidPort(65536)) {
+            try LanEndpointHint.decode(hintData(#"{"hosts":["192.168.1.7"],"port":65536}"#))
+        }
+        for host in ["127.0.0.1", "169.254.10.2", "8.8.8.8", "::1"] {
+            #expect(throws: LanEndpointHintError.invalidHost(host)) {
+                try LanEndpointHint.decode(
+                    hintData(#"{"hosts":["\#(host)"],"port":47821}"#)
+                )
+            }
+        }
+        let nineHosts = (1...9).map { "192.168.1.\($0)" }
+        let json = "{\"hosts\":[\(nineHosts.map { "\"\($0)\"" }.joined(separator: ","))],\"port\":47821}"
+        #expect(throws: LanEndpointHintError.tooManyHosts(9)) {
+            try LanEndpointHint.decode(hintData(json))
+        }
+    }
+
+    @Test("Only RFC 1918 IPv4 addresses count as private")
+    func rfc1918() {
+        for address in [
+            "10.0.0.1", "10.255.255.255", "172.16.0.1", "172.31.255.254",
+            "192.168.0.1", "192.168.255.255"
+        ] {
+            #expect(LanAddressMatcher.isPrivateIPv4(address), "\(address) should be private")
+        }
+        for address in [
+            "172.15.255.255", "172.32.0.0", "11.0.0.1", "192.169.0.1",
+            "127.0.0.1", "169.254.1.1", "8.8.8.8", "0.0.0.0", "255.255.255.255",
+            "192.168.1", "192.168.1.256", "192.168.01.1",
+            "::1", "fe80::1", "example.com", ""
+        ] {
+            #expect(!LanAddressMatcher.isPrivateIPv4(address), "\(address) should not be private")
+        }
+    }
+
+    @Test("Slash-24 comparison needs two valid IPv4 addresses")
+    func slash24() {
+        #expect(LanAddressMatcher.sharesSlash24("192.168.1.7", "192.168.1.200"))
+        #expect(!LanAddressMatcher.sharesSlash24("192.168.1.7", "192.168.2.7"))
+        #expect(!LanAddressMatcher.sharesSlash24("192.168.1.7", "not-an-ip"))
+    }
+
+    @Test("Candidates prefer the local /24, keep the rest and deduplicate")
+    func prioritize() {
+        #expect(
+            LanAddressMatcher.prioritizeCandidates(
+                remoteHosts: ["10.0.0.5", "192.168.1.9", "10.0.0.5", "172.16.4.4", "8.8.8.8"],
+                localHosts: ["192.168.1.20"]
+            ) == ["192.168.1.9", "10.0.0.5", "172.16.4.4"]
+        )
+        // No private local address: suppress every probe.
+        #expect(
+            LanAddressMatcher.prioritizeCandidates(
+                remoteHosts: ["192.168.1.9", "10.0.0.5"],
+                localHosts: []
+            ).isEmpty
+        )
+        #expect(
+            LanAddressMatcher.prioritizeCandidates(
+                remoteHosts: ["192.168.1.9"],
+                localHosts: ["127.0.0.1", "8.8.8.8"]
+            ).isEmpty
+        )
+    }
+}
