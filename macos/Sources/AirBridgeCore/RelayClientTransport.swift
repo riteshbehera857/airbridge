@@ -207,9 +207,12 @@ public actor RelayClientTransport {
     // MARK: Handshake and records
 
     private func peerReady(room: RelayRoom) async throws {
-        guard e2ee == nil, var state = handshake else { return }
+        if e2ee != nil {
+            finishConnection()
+        }
+        var state = E2EEHandshakeState(role: room.role)
+        handshake = state
         guard room.role == .initiator else {
-            handshake = state
             return
         }
         let hello = try state.makeInitiatorHello(identity: identity)

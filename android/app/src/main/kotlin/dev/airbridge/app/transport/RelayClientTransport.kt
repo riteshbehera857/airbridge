@@ -233,19 +233,26 @@ class RelayClientTransport(
     }
 
     private fun handlePeerReady() {
-        val hello = synchronized(stateLock) {
-            if (session != null) return
-            val driver = handshake ?: return
-            // Only the initiator opens the handshake; the responder waits for `hello`.
-            if (driver.role != RelayRole.INITIATOR) return
-            try {
-                driver.makeInitiatorHello(identity)
-            } catch (error: Exception) {
-                onStatus("Could not start the handshake: ${error.message}")
-                null
+        var notifyDisconnected = false
+        var hello: ByteArray? = null
+        synchronized(stateLock) {
+            if (session != null) {
+                notifyDisconnected = finishConnectionLocked()
             }
-        } ?: return
-        sendFrame(RelayFrame.DataPayload(hello))
+            val driver = E2EEHandshakeDriver(room?.role ?: RelayRole.INITIATOR)
+            handshake = driver
+            // Only the initiator opens the handshake; the responder waits for `hello`.
+            if (driver.role == RelayRole.INITIATOR) {
+                hello = try {
+                    driver.makeInitiatorHello(identity)
+                } catch (error: Exception) {
+                    onStatus("Could not start the handshake: ${error.message}")
+                    null
+                }
+            }
+        }
+        if (notifyDisconnected) onDisconnected()
+        hello?.let { sendFrame(RelayFrame.DataPayload(it)) }
     }
 
     private fun handlePeerLeft() {

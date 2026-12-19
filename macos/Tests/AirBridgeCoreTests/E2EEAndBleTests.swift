@@ -635,6 +635,75 @@ struct TransportPlumbingTests {
         #expect(try ControlEnvelope.decode(from: aliceSession.open(back)) == pong)
     }
 
+    @Test("Re-initializing handshake replaces an established session with fresh keys and reset counters")
+    func reinitializeHandshakeReplacesSession() throws {
+        let (alice, bob) = try makeIdentities()
+        let aliceTrustsBob = InMemoryTrustStore(peers: [makeTrustedPeer(identity: bob, os: .android)])
+        let bobTrustsAlice = InMemoryTrustStore(peers: [makeTrustedPeer(identity: alice, os: .macos)])
+
+        func completeHandshake() throws -> (E2EESession, E2EESession) {
+            var initiator = E2EEHandshakeState(role: .initiator)
+            var responder = E2EEHandshakeState(role: .responder)
+
+            let hello = try initiator.makeInitiatorHello(identity: alice)
+            guard case .established(let reply, let bobSession, _) = try responder.receive(
+                hello,
+                identity: bob,
+                trustStore: bobTrustsAlice
+            ) else {
+                throw RelayTransportError.handshakeFailed
+            }
+            let ack = try #require(reply)
+            guard case .established(let initiatorReply, let aliceSession, _) = try initiator.receive(
+                ack,
+                identity: alice,
+                trustStore: aliceTrustsBob
+            ) else {
+                throw RelayTransportError.handshakeFailed
+            }
+            #expect(initiatorReply == nil)
+            return (aliceSession, bobSession)
+        }
+
+        // First session exchanges traffic and advances counters past 1.
+        var (aliceFirst, bobFirst) = try completeHandshake()
+        let ping1 = ControlEnvelope(payload: .ping(PingPayload(nonce: "first-ping")))
+        let record1 = try aliceFirst.seal(try ping1.canonicalJSON())
+        #expect(try ControlEnvelope.decode(from: bobFirst.open(record1)) == ping1)
+        let pong1 = ControlEnvelope(payload: .pong(PongPayload(nonce: "first-ping")))
+        let back1 = try bobFirst.seal(try pong1.canonicalJSON())
+        #expect(try ControlEnvelope.decode(from: aliceFirst.open(back1)) == pong1)
+        #expect(aliceFirst.nextSendCounter == 2)
+        #expect(bobFirst.lastAcceptedCounter == 1)
+
+        // Second handshake replaces the established session with fresh keys and reset counters.
+        var (aliceSecond, bobSecond) = try completeHandshake()
+        #expect(aliceSecond.nextSendCounter == 1)
+        #expect(bobSecond.nextSendCounter == 1)
+        #expect(aliceSecond.lastAcceptedCounter == 0)
+        #expect(bobSecond.lastAcceptedCounter == 0)
+
+        // A record sealed under the old session fails authentication (counter 2 > 0, so not replay).
+        let staleRecord = try aliceFirst.seal(Data("stale".utf8))
+        #expect(throws: E2EEError.authenticationFailed) {
+            _ = try bobSecond.open(staleRecord)
+        }
+        #expect(bobSecond.lastAcceptedCounter == 0)
+
+        // The new session exchanges bidirectional envelopes starting from counter 1.
+        let ping2 = ControlEnvelope(payload: .ping(PingPayload(nonce: "second-ping")))
+        let record2 = try aliceSecond.seal(try ping2.canonicalJSON())
+        #expect(aliceSecond.nextSendCounter == 2)
+        #expect(try ControlEnvelope.decode(from: bobSecond.open(record2)) == ping2)
+        #expect(bobSecond.lastAcceptedCounter == 1)
+
+        let pong2 = ControlEnvelope(payload: .pong(PongPayload(nonce: "second-ping")))
+        let back2 = try bobSecond.seal(try pong2.canonicalJSON())
+        #expect(bobSecond.nextSendCounter == 2)
+        #expect(try ControlEnvelope.decode(from: aliceSecond.open(back2)) == pong2)
+        #expect(aliceSecond.lastAcceptedCounter == 1)
+    }
+
     @Test("Relay WebSocket URL follows the base URL, room and role")
     func relayWebSocketURL() throws {
         let (alice, bob) = try makeIdentities()

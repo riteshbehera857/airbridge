@@ -253,6 +253,81 @@ class E2EESessionTest {
     }
 
     @Test
+    fun `re-initializing handshake replaces an established session with fresh keys and reset counters`() {
+        val alice = DeviceIdentity.generate(
+            UUID.fromString("0f8fad5b-d9cb-469f-a165-70867728950e")
+        )
+        val bob = DeviceIdentity.generate(
+            UUID.fromString("9f2c4a71-b8e3-4d65-9f2c-4a71b8e3d650")
+        )
+        val aliceId = alice.deviceId.toString()
+        val bobId = bob.deviceId.toString()
+        val aliceTrustsBob = InMemoryTrustStore(listOf(trustedPeer(bob, DeviceOs.ANDROID)))
+        val bobTrustsAlice = InMemoryTrustStore(listOf(trustedPeer(alice, DeviceOs.MACOS)))
+        val random = SecureRandom()
+
+        fun completeHandshake(): Pair<E2EESession, E2EESession> {
+            val aliceEphemeral = ecdhKeyPair()
+            val bobEphemeral = ecdhKeyPair()
+            val aliceNonce = ByteArray(E2EEHandshake.NONCE_LENGTH).also(random::nextBytes)
+            val bobNonce = ByteArray(E2EEHandshake.NONCE_LENGTH).also(random::nextBytes)
+
+            val hello = E2EEHandshake.decode(
+                E2EEHandshake.makeInitiatorHello(alice, aliceEphemeral, aliceNonce).encode()
+            )
+            val bobSeesAlice = hello.verifyInitiatorHello(bobTrustsAlice)
+            val helloAck = E2EEHandshake.decode(
+                E2EEHandshake.makeResponderHelloAck(bob, bobEphemeral, bobNonce, hello).encode()
+            )
+            val aliceSeesBob = helloAck.verifyResponderHelloAck(hello, aliceTrustsBob)
+
+            val aliceSession = E2EESession.fromEphemeralKeys(
+                RelayRole.INITIATOR, aliceId, bobId, aliceId, bobId,
+                aliceEphemeral.private, aliceSeesBob, aliceNonce, bobNonce
+            )
+            val bobSession = E2EESession.fromEphemeralKeys(
+                RelayRole.RESPONDER, bobId, aliceId, aliceId, bobId,
+                bobEphemeral.private, bobSeesAlice, aliceNonce, bobNonce
+            )
+            return aliceSession to bobSession
+        }
+
+        // First session exchanges traffic and advances counters past 1.
+        val (aliceFirst, bobFirst) = completeHandshake()
+        val ping1 = "first ping".toByteArray(Charsets.UTF_8)
+        assertArrayEquals(ping1, bobFirst.open(aliceFirst.seal(ping1)))
+        val pong1 = "first pong".toByteArray(Charsets.UTF_8)
+        assertArrayEquals(pong1, aliceFirst.open(bobFirst.seal(pong1)))
+        assertEquals(2L, aliceFirst.nextSendCounter)
+        assertEquals(1L, bobFirst.lastAcceptedCounter)
+
+        // Second handshake produces fresh keys and resets counters.
+        val (aliceSecond, bobSecond) = completeHandshake()
+        assertEquals(1L, aliceSecond.nextSendCounter)
+        assertEquals(1L, bobSecond.nextSendCounter)
+        assertEquals(0L, aliceSecond.lastAcceptedCounter)
+        assertEquals(0L, bobSecond.lastAcceptedCounter)
+
+        // A record sealed under the old session fails authentication (counter 2 > 0, so not replay).
+        val staleRecord = aliceFirst.seal("stale".toByteArray(Charsets.UTF_8))
+        assertThrows<E2EEException.AuthenticationFailed> { bobSecond.open(staleRecord) }
+        assertEquals(0L, bobSecond.lastAcceptedCounter)
+
+        // The new session exchanges bidirectional records starting from counter 1.
+        val ping2 = "second ping".toByteArray(Charsets.UTF_8)
+        val record2 = aliceSecond.seal(ping2)
+        assertEquals(2L, aliceSecond.nextSendCounter)
+        assertArrayEquals(ping2, bobSecond.open(record2))
+        assertEquals(1L, bobSecond.lastAcceptedCounter)
+
+        val pong2 = "second pong".toByteArray(Charsets.UTF_8)
+        val back2 = bobSecond.seal(pong2)
+        assertEquals(2L, bobSecond.nextSendCounter)
+        assertArrayEquals(pong2, aliceSecond.open(back2))
+        assertEquals(1L, aliceSecond.lastAcceptedCounter)
+    }
+
+    @Test
     fun `relay frame codec round-trips and enforces limits`() {
         assertEquals(RelayFrame.PeerReady, RelayFrame.decode(RelayFrame.PeerReady.encode()))
         assertEquals(RelayFrame.PeerLeft, RelayFrame.decode(RelayFrame.PeerLeft.encode()))
