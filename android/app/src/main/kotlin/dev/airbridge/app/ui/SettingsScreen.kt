@@ -12,27 +12,52 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BatteryChargingFull
+import androidx.compose.material.icons.outlined.Bluetooth
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.NotificationsNone
+import androidx.compose.material.icons.outlined.Pin
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,9 +69,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -60,7 +90,8 @@ import dev.airbridge.core.TrustedPeer
 @Composable
 fun SettingsScreen(
     container: AppContainer,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onShowMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val preferences = container.preferences
@@ -72,6 +103,7 @@ fun SettingsScreen(
     val relayEnabled by preferences.relayEnabled.collectAsStateWithLifecycle()
     val relayUrl by preferences.relayUrl.collectAsStateWithLifecycle()
 
+    var peerToUnpair by remember { mutableStateOf<TrustedPeer?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh++ }
 
@@ -112,319 +144,701 @@ fun SettingsScreen(
             ?.isIgnoringBatteryOptimizations(context.packageName) == true
     }
 
+    val permissionStates = buildList {
+        add(notificationAccess)
+        add(phonePermissions)
+        add(notificationsGranted)
+        add(ignoringBatteryOptimizations)
+        if (bleFallbackEnabled) add(bluetoothPermissionsGranted)
+    }
+    val grantedCount = permissionStates.count { it }
+    val totalCount = permissionStates.size
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        Text("Settings", style = MaterialTheme.typography.headlineMedium)
+        Column(
+            modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                "Settings",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Text(
+                "Permissions, sync, and paired Macs",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
-        SectionTitle("Permissions")
-        PermissionCard(
-            title = "Notification access",
-            description = "Mirror notifications and send quick replies.",
-            granted = notificationAccess,
-            onAction = {
-                openSettings(context, Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-            }
-        )
-        PermissionCard(
-            title = "Phone & call permissions",
-            description = "Show incoming calls and silence or reject them.",
-            granted = phonePermissions,
-            onAction = {
-                if (phonePermissions) {
-                    openSettings(
-                        context,
-                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        context.packageName
-                    )
-                } else {
-                    phonePermissionLauncher.launch(PHONE_PERMISSIONS)
-                }
-            }
-        )
-        PermissionCard(
-            title = "Notifications",
-            description = "Show the AirBridge relay notification.",
-            granted = notificationsGranted,
-            onAction = {
-                if (Build.VERSION.SDK_INT >= 33 && !notificationsGranted) {
-                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else {
-                    openNotificationSettings(context)
-                }
-            }
-        )
-        PermissionCard(
-            title = "Battery optimization",
-            description = "Exempt AirBridge so the relay keeps running.",
-            granted = ignoringBatteryOptimizations,
-            onAction = {
-                openSettings(context, Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-            }
+        ReadinessBannerCard(
+            grantedCount = grantedCount,
+            totalCount = totalCount
         )
 
-        SectionTitle("Sync")
-        ToggleRow(
-            title = "Auto-copy OTPs",
-            description = "Detect one-time codes in notifications and copy them.",
-            checked = autoCopyOtp,
-            onCheckedChange = preferences::setAutoCopyOtp
-        )
-        ToggleRow(
-            title = "Clipboard sync",
-            description = "Send and receive clipboard text while connected.",
-            checked = clipboardSync,
-            onCheckedChange = preferences::setClipboardSync
-        )
-        ToggleRow(
-            title = "Auto-accept trusted files",
-            description = "Accept files from paired Macs without asking.",
-            checked = autoAcceptFiles,
-            onCheckedChange = preferences::setAutoAcceptTrustedFiles
-        )
-
-        SectionTitle("Connectivity (Off-LAN)")
-        ToggleRow(
-            title = "Nearby Bluetooth",
-            description = "Keep Continuity running over Bluetooth when the Mac is not on this network.",
-            checked = bleFallbackEnabled,
-            onCheckedChange = {
-                preferences.setBleFallbackEnabled(it)
-                container.submit(ServiceCommand.RefreshTransports)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionTitle("Permissions")
+            SettingsGroup {
+                PermissionRow(
+                    icon = Icons.Outlined.NotificationsActive,
+                    title = "Notification access",
+                    description = "Mirror notifications and send quick replies.",
+                    granted = notificationAccess,
+                    onAction = {
+                        openSettings(context, Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                    }
+                )
+                GroupDivider()
+                PermissionRow(
+                    icon = Icons.Outlined.Call,
+                    title = "Phone & call permissions",
+                    description = "Show incoming calls and silence or reject them.",
+                    granted = phonePermissions,
+                    onAction = {
+                        if (phonePermissions) {
+                            openSettings(
+                                context,
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                context.packageName
+                            )
+                        } else {
+                            phonePermissionLauncher.launch(PHONE_PERMISSIONS)
+                        }
+                    }
+                )
+                GroupDivider()
+                PermissionRow(
+                    icon = Icons.Outlined.NotificationsNone,
+                    title = "Notifications",
+                    description = "Show the AirBridge relay notification.",
+                    granted = notificationsGranted,
+                    onAction = {
+                        if (Build.VERSION.SDK_INT >= 33 && !notificationsGranted) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            openNotificationSettings(context)
+                        }
+                    }
+                )
+                GroupDivider()
+                PermissionRow(
+                    icon = Icons.Outlined.BatteryChargingFull,
+                    title = "Battery optimization",
+                    description = "Exempt AirBridge so the relay keeps running.",
+                    granted = ignoringBatteryOptimizations,
+                    onAction = {
+                        openSettings(context, Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    }
+                )
             }
-        )
-        if (bleFallbackEnabled) {
-            PermissionCard(
-                title = "Bluetooth permissions",
-                description = if (Build.VERSION.SDK_INT >= 31) {
-                    "Allow AirBridge to find and connect to your Mac over Bluetooth."
-                } else {
-                    "Bluetooth access is granted at install time on this Android version."
-                },
-                granted = bluetoothPermissionsGranted,
-                onAction = {
-                    if (Build.VERSION.SDK_INT >= 31 && !bluetoothPermissionsGranted) {
-                        bluetoothPermissionLauncher.launch(BLUETOOTH_PERMISSIONS)
-                    } else {
-                        openSettings(
-                            context,
-                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            context.packageName
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionTitle("Sync")
+            SettingsGroup {
+                ToggleSettingRow(
+                    icon = Icons.Outlined.Pin,
+                    title = "Auto-copy OTPs",
+                    description = "Detect one-time codes in notifications and copy them.",
+                    checked = autoCopyOtp,
+                    onCheckedChange = preferences::setAutoCopyOtp
+                )
+                GroupDivider()
+                ToggleSettingRow(
+                    icon = Icons.Outlined.ContentPaste,
+                    title = "Clipboard sync",
+                    description = "Send and receive clipboard text while connected.",
+                    checked = clipboardSync,
+                    onCheckedChange = preferences::setClipboardSync
+                )
+                GroupDivider()
+                ToggleSettingRow(
+                    icon = Icons.Outlined.UploadFile,
+                    title = "Auto-accept trusted files",
+                    description = "Accept files from paired Macs without asking.",
+                    checked = autoAcceptFiles,
+                    onCheckedChange = preferences::setAutoAcceptTrustedFiles
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionTitle("Connectivity (Off-LAN)")
+            SettingsGroup {
+                ToggleSettingRow(
+                    icon = Icons.Outlined.Bluetooth,
+                    title = "Nearby Bluetooth",
+                    description = "Keep Continuity running over Bluetooth off-network.",
+                    checked = bleFallbackEnabled,
+                    onCheckedChange = {
+                        preferences.setBleFallbackEnabled(it)
+                        container.submit(ServiceCommand.RefreshTransports)
+                    }
+                )
+                AnimatedVisibility(
+                    visible = bleFallbackEnabled,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    Column {
+                        GroupDivider()
+                        PermissionRow(
+                            icon = Icons.Outlined.Bluetooth,
+                            title = "Bluetooth permissions",
+                            description = if (Build.VERSION.SDK_INT >= 31) {
+                                "Allow AirBridge to find and connect to your Mac over Bluetooth."
+                            } else {
+                                "Bluetooth access is granted at install time on this Android version."
+                            },
+                            granted = bluetoothPermissionsGranted,
+                            onAction = {
+                                if (Build.VERSION.SDK_INT >= 31 && !bluetoothPermissionsGranted) {
+                                    bluetoothPermissionLauncher.launch(BLUETOOTH_PERMISSIONS)
+                                } else {
+                                    openSettings(
+                                        context,
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        context.packageName
+                                    )
+                                }
+                            }
                         )
                     }
                 }
-            )
+                GroupDivider()
+                ToggleSettingRow(
+                    icon = Icons.Outlined.CloudQueue,
+                    title = "Blind E2EE Relay",
+                    description = "Reach your Mac through a blind relay when no direct path exists.",
+                    checked = relayEnabled,
+                    onCheckedChange = {
+                        preferences.setRelayEnabled(it)
+                        container.submit(ServiceCommand.RefreshTransports)
+                    }
+                )
+                AnimatedVisibility(
+                    visible = relayEnabled,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    Column {
+                        GroupDivider()
+                        RelayUrlEditor(
+                            savedUrl = relayUrl,
+                            onSave = { url ->
+                                preferences.setRelayUrl(url)
+                                container.submit(ServiceCommand.RefreshTransports)
+                                onShowMessage("Relay URL saved")
+                            }
+                        )
+                    }
+                }
+            }
         }
-        ToggleRow(
-            title = "Blind E2EE Relay",
-            description = "Reach your Mac through a blind relay when no direct path exists.",
-            checked = relayEnabled,
-            onCheckedChange = {
-                preferences.setRelayEnabled(it)
-                container.submit(ServiceCommand.RefreshTransports)
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionTitle("Background clipboard")
+            SettingsGroup {
+                BackgroundClipboardContent(
+                    context = context,
+                    onCopied = { onShowMessage("Command copied") }
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SectionTitle("Trusted devices")
+            SettingsGroup {
+                if (trustedPeers.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 22.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            "No paired Macs yet",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            "Scan a pairing QR code from the Home tab to link your Mac.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    trustedPeers.forEachIndexed { index, peer ->
+                        TrustedPeerRow(
+                            peer = peer,
+                            onUnpairClick = { peerToUnpair = peer }
+                        )
+                        if (index < trustedPeers.lastIndex) {
+                            GroupDivider()
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+    }
+
+    peerToUnpair?.let { peer ->
+        AlertDialog(
+            onDismissRequest = { peerToUnpair = null },
+            title = { Text("Unpair ${peer.name}?") },
+            text = {
+                Text(
+                    "AirBridge will stop connecting to this Mac until you scan its pairing QR code again."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        container.unpair(peer.deviceId)
+                        peerToUnpair = null
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Unpair")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { peerToUnpair = null }) {
+                    Text("Cancel")
+                }
             }
         )
-        if (relayEnabled) {
-            RelayUrlCard(savedUrl = relayUrl) { url ->
-                preferences.setRelayUrl(url)
-                container.submit(ServiceCommand.RefreshTransports)
-            }
-        }
-
-        SectionTitle("Background clipboard")
-        BackgroundClipboardCard(context)
-
-        SectionTitle("Trusted devices")
-        if (trustedPeers.isEmpty()) {
-            Text(
-                "No paired Macs yet. Scan a pairing QR code from the Home tab.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        } else {
-            trustedPeers.forEach { peer ->
-                TrustedPeerRow(peer = peer, onUnpair = { container.unpair(peer.deviceId) })
-            }
-        }
-        Spacer(Modifier.height(24.dp))
     }
 }
 
 @Composable
-private fun PermissionCard(
+private fun ReadinessBannerCard(
+    grantedCount: Int,
+    totalCount: Int
+) {
+    val allGranted = grantedCount == totalCount
+    val containerColor = if (allGranted) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val contentColor = if (allGranted) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = containerColor,
+        contentColor = contentColor
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    modifier = Modifier.size(38.dp),
+                    shape = CircleShape,
+                    color = if (allGranted) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    } else {
+                        AirBridgeTheme.colors.warningContainer
+                    },
+                    contentColor = if (allGranted) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        AirBridgeTheme.colors.warningContent
+                    }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (allGranted) {
+                                Icons.Outlined.CheckCircle
+                            } else {
+                                Icons.Outlined.Warning
+                            },
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (allGranted) {
+                            "All permissions ready"
+                        } else {
+                            "$grantedCount of $totalCount permissions ready"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = if (allGranted) {
+                            "AirBridge can run reliably in the background."
+                        } else {
+                            "Grant the remaining permissions below for full Continuity."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (allGranted) {
+                            contentColor.copy(alpha = 0.8f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
+            if (!allGranted) {
+                LinearProgressIndicator(
+                    progress = {
+                        if (totalCount > 0) grantedCount.toFloat() / totalCount else 0f
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(50)),
+                    strokeCap = StrokeCap.Round,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(content = content)
+    }
+}
+
+@Composable
+private fun GroupDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(horizontal = 16.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    )
+}
+
+@Composable
+private fun PermissionRow(
+    icon: ImageVector,
     title: String,
     description: String,
     granted: Boolean,
     onAction: () -> Unit
 ) {
-    OutlinedCard(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically
+    val badgeContainer = if (granted) {
+        AirBridgeTheme.colors.successContainer
+    } else {
+        AirBridgeTheme.colors.warningContainer
+    }
+    val badgeContent = if (granted) {
+        AirBridgeTheme.colors.successContent
+    } else {
+        AirBridgeTheme.colors.warningContent
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            modifier = Modifier.size(38.dp),
+            shape = CircleShape,
+            color = badgeContainer,
+            contentColor = badgeContent
         ) {
-            Icon(
-                if (granted) Icons.Outlined.CheckCircle else Icons.Outlined.Warning,
-                contentDescription = null,
-                tint = if (granted) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.error
-                }
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(
-                    description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = if (granted) Icons.Outlined.CheckCircle else icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
                 )
             }
-            TextButton(onClick = onAction) {
-                Text(if (granted) "Open" else "Grant")
-            }
         }
-    }
-}
-
-@Composable
-private fun ToggleRow(
-    title: String,
-    description: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
             Text(
                 description,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        FilledTonalButton(
+            onClick = onAction,
+            shape = RoundedCornerShape(50),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+        ) {
+            Text(
+                if (granted) "Open" else "Grant",
+                style = MaterialTheme.typography.labelMedium
+            )
+        }
     }
 }
 
 @Composable
-private fun BackgroundClipboardCard(context: Context) {
-    val clipboard = context.getSystemService(ClipboardManager::class.java)
-    OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(
-            Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+private fun ToggleSettingRow(
+    icon: ImageVector,
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            modifier = Modifier.size(36.dp),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
         ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                "Automatic Android → Mac clipboard",
-                style = MaterialTheme.typography.titleSmall
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                "Android 10+ restricts clipboard reads in the background while another app " +
-                    "has focus. Run one of these commands once through ADB or Shizuku to grant " +
-                    "AirBridge clipboard access, or use the AirBridge Clipboard Quick Settings " +
-                    "tile to send the Android clipboard to your Mac. Mac → Android paste and " +
-                    "Android OTP auto-copy work automatically.",
+                description,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            CommandRow(ADB_COMMAND) {
-                clipboard?.setPrimaryClip(ClipData.newPlainText("command", ADB_COMMAND))
-            }
-            CommandRow(SHIZUKU_COMMAND) {
-                clipboard?.setPrimaryClip(ClipData.newPlainText("command", SHIZUKU_COMMAND))
-            }
         }
-    }
-}
-
-@Composable
-private fun CommandRow(command: String, onCopy: () -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            command,
-            fontFamily = FontFamily.Monospace,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.weight(1f)
+        Switch(
+            checked = checked,
+            onCheckedChange = null
         )
-        IconButton(onClick = onCopy) {
-            Icon(Icons.Outlined.ContentCopy, contentDescription = "Copy command")
-        }
     }
 }
 
 @Composable
-private fun TrustedPeerRow(peer: TrustedPeer, onUnpair: () -> Unit) {
-    OutlinedCard(Modifier.fillMaxWidth()) {
+private fun BackgroundClipboardContent(
+    context: Context,
+    onCopied: () -> Unit
+) {
+    val clipboard = context.getSystemService(ClipboardManager::class.java)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            "Automatic Android → Mac clipboard",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            "Android 10+ restricts clipboard reads in the background while another app " +
+                "has focus. Run one of these commands once through ADB or Shizuku to grant " +
+                "AirBridge clipboard access, or use the AirBridge Clipboard Quick Settings " +
+                "tile to send the Android clipboard to your Mac. Mac → Android paste and " +
+                "Android OTP auto-copy work automatically.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        CommandCodeBlock(
+            command = ADB_COMMAND,
+            onCopy = {
+                clipboard?.setPrimaryClip(ClipData.newPlainText("command", ADB_COMMAND))
+                onCopied()
+            }
+        )
+        CommandCodeBlock(
+            command = SHIZUKU_COMMAND,
+            onCopy = {
+                clipboard?.setPrimaryClip(ClipData.newPlainText("command", SHIZUKU_COMMAND))
+                onCopied()
+            }
+        )
+    }
+}
+
+@Composable
+private fun CommandCodeBlock(
+    command: String,
+    onCopy: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest
+    ) {
         Row(
-            Modifier.padding(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Outlined.Computer, contentDescription = null)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(peer.name, style = MaterialTheme.typography.titleSmall)
-                Text(
-                    "${peer.os.wire} · ${peer.deviceId.take(8)} · ${peer.certificateSha256.take(12)}…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            Text(
+                command,
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onCopy) {
+                Icon(
+                    imageVector = Icons.Outlined.ContentCopy,
+                    contentDescription = "Copy command",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
                 )
-            }
-            TextButton(onClick = onUnpair) {
-                Text("Unpair", color = MaterialTheme.colorScheme.error)
             }
         }
     }
 }
 
 @Composable
-private fun RelayUrlCard(savedUrl: String, onSave: (String) -> Unit) {
-    var text by remember(savedUrl) { mutableStateOf(savedUrl) }
-    val valid = text.isBlank() || isValidRelayUrl(text)
-    OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(
-            Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+private fun TrustedPeerRow(
+    peer: TrustedPeer,
+    onUnpairClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Surface(
+            modifier = Modifier.size(40.dp),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
         ) {
-            Text("Relay server URL", style = MaterialTheme.typography.titleSmall)
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                singleLine = true,
-                placeholder = { Text("wss://relay.example.com") },
-                isError = !valid,
-                modifier = Modifier.fillMaxWidth()
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Outlined.Computer,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                peer.name,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
-                if (valid) {
-                    "The relay only sees an opaque room ID and end-to-end encrypted " +
-                        "payloads. It cannot read your clipboard, notifications or calls."
-                } else {
-                    "Enter a ws://, wss://, http:// or https:// URL."
-                },
+                "${peer.os.wire} · ${peer.deviceId.take(8)} · ${peer.certificateSha256.take(12)}…",
                 style = MaterialTheme.typography.bodySmall,
-                color = if (valid) {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                } else {
-                    MaterialTheme.colorScheme.error
-                }
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(
-                    enabled = valid && text.trim() != savedUrl,
-                    onClick = { onSave(text.trim()) }
-                ) {
-                    Text("Save")
-                }
+        }
+        TextButton(
+            onClick = onUnpairClick,
+            colors = ButtonDefaults.textButtonColors(
+                contentColor = MaterialTheme.colorScheme.error
+            )
+        ) {
+            Text("Unpair")
+        }
+    }
+}
+
+@Composable
+private fun RelayUrlEditor(
+    savedUrl: String,
+    onSave: (String) -> Unit
+) {
+    var text by remember(savedUrl) { mutableStateOf(savedUrl) }
+    val valid = text.isBlank() || isValidRelayUrl(text)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            "Relay server URL",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            placeholder = { Text("wss://relay.example.com") },
+            isError = !valid,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Text(
+            if (valid) {
+                "The relay only sees an opaque room ID and end-to-end encrypted " +
+                    "payloads. It cannot read your clipboard, notifications or calls."
+            } else {
+                "Enter a ws://, wss://, http:// or https:// URL."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = if (valid) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                MaterialTheme.colorScheme.error
+            }
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            FilledTonalButton(
+                enabled = valid && text.trim() != savedUrl,
+                onClick = { onSave(text.trim()) },
+                shape = RoundedCornerShape(50)
+            ) {
+                Text("Save")
             }
         }
     }
@@ -447,7 +861,9 @@ private fun SectionTitle(title: String) {
     Text(
         title,
         style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.SemiBold
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.padding(horizontal = 4.dp)
     )
 }
 

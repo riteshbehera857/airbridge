@@ -1,6 +1,7 @@
 package dev.airbridge.app.ui
 
 import android.Manifest
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
@@ -15,43 +16,74 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -60,10 +92,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
-import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.MultiFormatReader
 import com.google.zxing.NotFoundException
 import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
 import dev.airbridge.app.AppContainer
 import dev.airbridge.app.PairingState
@@ -84,12 +116,12 @@ fun QrScannerScreen(
     onPaired: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scope = rememberCoroutineScope()
     val pairingState by container.state.pairing.collectAsStateWithLifecycle()
     var manualText by rememberSaveable { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var pairing by remember { mutableStateOf(false) }
-    var pairingJob: Job? = null
+    var pairingJob by remember { mutableStateOf<Job?>(null) }
 
     var cameraGranted by remember {
         mutableStateOf(
@@ -101,8 +133,24 @@ fun QrScannerScreen(
         ActivityResultContracts.RequestPermission()
     ) { granted -> cameraGranted = granted }
 
+    var manualExpanded by rememberSaveable {
+        mutableStateOf(!cameraGranted || manualText.isNotBlank())
+    }
+
+    LaunchedEffect(cameraGranted) {
+        if (!cameraGranted) manualExpanded = true
+    }
+
+    LaunchedEffect(errorMessage) {
+        if (errorMessage != null) manualExpanded = true
+    }
+
+    LaunchedEffect(manualText) {
+        if (manualText.isNotBlank()) manualExpanded = true
+    }
+
     LaunchedEffect(pairingState) {
-        when (val state = pairingState) {
+        when (pairingState) {
             is PairingState.Succeeded -> {
                 pairing = false
                 onPaired()
@@ -145,107 +193,296 @@ fun QrScannerScreen(
         }
     }
 
-    val pairingStatus = when (val state = pairingState) {
+    val pairingStatus = when (pairingState) {
         is PairingState.InProgress -> "Connecting to Mac…"
         is PairingState.WaitingForApproval -> "Confirm pairing on your Mac…"
         else -> null
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back")
-            }
-            Text("Pair with your Mac", style = MaterialTheme.typography.titleLarge)
-        }
-
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .background(Color.Black)
-        ) {
-            if (cameraGranted) {
-                CameraQrPreview(onQr = { pair(it) }, modifier = Modifier.fillMaxSize())
-            } else {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        if (cameraGranted) {
+            CameraQrPreview(
+                onQr = { pair(it) },
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 32.dp)
+                    .padding(bottom = 180.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Surface(
+                    modifier = Modifier.size(64.dp),
+                    shape = CircleShape,
+                    color = Color.White.copy(alpha = 0.12f),
+                    contentColor = Color.White
                 ) {
-                    Text(
-                        "Camera access is needed to scan the pairing QR code.",
-                        color = Color.White
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    Button(onClick = { cameraPermission.launch(Manifest.permission.CAMERA) }) {
-                        Text("Allow camera")
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.CameraAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(30.dp)
+                        )
                     }
                 }
-            }
-        }
-
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                "Or paste the pairing URI from your Mac",
-                style = MaterialTheme.typography.titleSmall
-            )
-            OutlinedTextField(
-                value = manualText,
-                onValueChange = { manualText = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("airbridge://pair?…") },
-                minLines = 2,
-                maxLines = 4,
-                isError = errorMessage != null
-            )
-            errorMessage?.let {
+                Spacer(Modifier.height(16.dp))
                 Text(
-                    it,
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall
+                    "Camera access needed",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold
                 )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Allow camera permission to scan the pairing QR code on your Mac.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.78f),
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(20.dp))
+                Button(
                     onClick = { cameraPermission.launch(Manifest.permission.CAMERA) },
-                    modifier = Modifier.weight(1f),
-                    enabled = !cameraGranted
+                    shape = RoundedCornerShape(50)
                 ) {
-                    Text("Camera")
+                    Text("Allow camera")
                 }
-                if (pairing) {
-                    Button(onClick = { cancelPairing() }) {
-                        Text("Cancel")
-                    }
-                } else {
-                    Button(
-                        onClick = { pair(manualText) },
-                        modifier = Modifier.weight(1f),
-                        enabled = manualText.isNotBlank()
-                    ) {
-                        Text("Pair")
+            }
+        }
+
+        // Floating top bar
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                onClick = onBack,
+                modifier = Modifier.size(42.dp),
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.48f),
+                contentColor = Color.White
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "Back",
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            Text(
+                "Pair with Mac",
+                style = MaterialTheme.typography.titleLarge,
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        // Bottom overlay stack: floating status pill + collapsible manual-entry surface
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .imePadding(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            if (pairing || cameraGranted) {
+                Surface(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
+                    shape = RoundedCornerShape(50),
+                    color = Color.Black.copy(alpha = 0.62f),
+                    contentColor = Color.White
+                ) {
+                    if (pairing) {
+                        Row(
+                            modifier = Modifier.padding(
+                                start = 14.dp,
+                                end = 6.dp,
+                                top = 6.dp,
+                                bottom = 6.dp
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp),
+                                color = Color.White
+                            )
+                            Text(
+                                pairingStatus ?: "Pairing…",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color.White
+                            )
+                            TextButton(
+                                onClick = { cancelPairing() },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                            ) {
+                                Text("Cancel", color = Color.White)
+                            }
+                        }
+                    } else {
+                        Text(
+                            "Point camera at the QR code on your Mac",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        )
                     }
                 }
             }
-            if (pairing) {
-                pairingStatus?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { manualExpanded = !manualExpanded }
+                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(36.dp)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(MaterialTheme.colorScheme.outlineVariant)
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Paste pairing code manually",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = if (manualExpanded) {
+                                    Icons.Outlined.ExpandMore
+                                } else {
+                                    Icons.Outlined.ExpandLess
+                                },
+                                contentDescription = if (manualExpanded) "Collapse" else "Expand",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = manualExpanded,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 20.dp, end = 20.dp, bottom = 18.dp, top = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = manualText,
+                                onValueChange = {
+                                    manualText = it
+                                    if (errorMessage != null) errorMessage = null
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp),
+                                label = { Text("airbridge://pair?…") },
+                                minLines = 2,
+                                maxLines = 4,
+                                isError = errorMessage != null,
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = {
+                                            val clip = try {
+                                                val manager = context.getSystemService(
+                                                    ClipboardManager::class.java
+                                                )
+                                                manager?.primaryClip
+                                                    ?.takeIf { it.itemCount > 0 }
+                                                    ?.getItemAt(0)
+                                                    ?.coerceToText(context)
+                                                    ?.toString()
+                                            } catch (_: Exception) {
+                                                null
+                                            }
+                                            if (!clip.isNullOrBlank()) {
+                                                manualText = clip
+                                                errorMessage = null
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ContentPaste,
+                                            contentDescription = "Paste"
+                                        )
+                                    }
+                                }
+                            )
+                            errorMessage?.let {
+                                Text(
+                                    it,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                if (!cameraGranted) {
+                                    FilledTonalButton(
+                                        onClick = { cameraPermission.launch(Manifest.permission.CAMERA) },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text("Allow camera")
+                                    }
+                                }
+                                if (pairing) {
+                                    Button(
+                                        onClick = { cancelPairing() },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text("Cancel")
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = { pair(manualText) },
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(50),
+                                        enabled = manualText.isNotBlank()
+                                    ) {
+                                        Text("Pair")
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -336,15 +573,65 @@ private fun CameraQrPreview(
     }
 }
 
-/** Subtle centered scan-frame reticle drawn over the camera preview. */
+/** Dark translucent viewfinder scrim with a transparent rounded-square cutout and corner brackets. */
 @Composable
 private fun ScanFrameOverlay(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val inset = minOf(size.width, size.height) * 0.1f
-        drawRect(
-            color = Color.White.copy(alpha = 0.4f),
-            topLeft = Offset(inset, inset),
-            size = size.copy(width = size.width - inset * 2, height = size.height - inset * 2)
+    Canvas(
+        modifier = modifier.graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+    ) {
+        val boxSize = minOf(size.width, size.height) * 0.66f
+        val left = (size.width - boxSize) / 2f
+        val top = (size.height - boxSize) * 0.38f
+        val right = left + boxSize
+        val bottom = top + boxSize
+        val cornerRadius = 24.dp.toPx()
+        val bracketLength = 34.dp.toPx()
+        val strokeWidth = 4.dp.toPx()
+
+        drawRect(color = Color.Black.copy(alpha = 0.56f))
+
+        drawRoundRect(
+            color = Color.Transparent,
+            topLeft = Offset(left, top),
+            size = Size(boxSize, boxSize),
+            cornerRadius = CornerRadius(cornerRadius, cornerRadius),
+            blendMode = BlendMode.Clear
+        )
+
+        val brackets = Path().apply {
+            // Top-left
+            moveTo(left, top + bracketLength)
+            lineTo(left, top + cornerRadius)
+            quadraticTo(left, top, left + cornerRadius, top)
+            lineTo(left + bracketLength, top)
+
+            // Top-right
+            moveTo(right - bracketLength, top)
+            lineTo(right - cornerRadius, top)
+            quadraticTo(right, top, right, top + cornerRadius)
+            lineTo(right, top + bracketLength)
+
+            // Bottom-right
+            moveTo(right, bottom - bracketLength)
+            lineTo(right, bottom - cornerRadius)
+            quadraticTo(right, bottom, right - cornerRadius, bottom)
+            lineTo(right - bracketLength, bottom)
+
+            // Bottom-left
+            moveTo(left + bracketLength, bottom)
+            lineTo(left + cornerRadius, bottom)
+            quadraticTo(left, bottom, left, bottom - cornerRadius)
+            lineTo(left, bottom - bracketLength)
+        }
+
+        drawPath(
+            path = brackets,
+            color = Color.White,
+            style = Stroke(
+                width = strokeWidth,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round
+            )
         )
     }
 }
