@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.UUID
 
 /** A Mac seen on the local network through mDNS. TXT data is untrusted UI hint material. */
 data class DiscoveredDevice(
@@ -57,6 +58,22 @@ enum class TransferDirection { INCOMING, OUTGOING }
 
 enum class TransferState { OFFERED, WAITING, TRANSFERRING, COMPLETED, FAILED, CANCELLED }
 
+enum class ClipboardEntryKind { TEXT, OTP, IMAGE }
+
+data class ClipboardHistoryEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val kind: ClipboardEntryKind,
+    val direction: TransferDirection,
+    val text: String? = null,
+    val imagePath: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val expiresAt: Long? = null,
+    val pinned: Boolean = false
+) {
+    fun isExpired(now: Long = System.currentTimeMillis()): Boolean =
+        expiresAt != null && now >= expiresAt
+}
+
 data class TransferItem(
     val id: String,
     val direction: TransferDirection,
@@ -96,6 +113,9 @@ class AirBridgeState {
 
     private val _transfers = MutableStateFlow<List<TransferItem>>(emptyList())
     val transfers: StateFlow<List<TransferItem>> = _transfers.asStateFlow()
+
+    private val _clipboardHistory = MutableStateFlow<List<ClipboardHistoryEntry>>(emptyList())
+    val clipboardHistory: StateFlow<List<ClipboardHistoryEntry>> = _clipboardHistory.asStateFlow()
 
     private val _pairing = MutableStateFlow<PairingState>(PairingState.Idle)
     val pairing: StateFlow<PairingState> = _pairing.asStateFlow()
@@ -199,5 +219,64 @@ class AirBridgeState {
 
     fun setRinging(active: Boolean) {
         _ringing.value = active
+    }
+
+    fun recordClipboardEntry(entry: ClipboardHistoryEntry) {
+        val now = System.currentTimeMillis()
+        _clipboardHistory.update { list ->
+            val pruned = list.filterNot { it.isExpired(now) }.toMutableList()
+            if (entry.isExpired(now)) return@update pruned
+            val existingIndex = pruned.indexOfFirst { existing ->
+                when (entry.kind) {
+                    ClipboardEntryKind.IMAGE ->
+                        existing.kind == ClipboardEntryKind.IMAGE &&
+                            entry.imagePath != null &&
+                            existing.imagePath == entry.imagePath
+
+                    ClipboardEntryKind.TEXT, ClipboardEntryKind.OTP ->
+                        existing.kind == entry.kind &&
+                            entry.text != null &&
+                            existing.text == entry.text
+                }
+            }
+            val toInsert = if (existingIndex >= 0) {
+                val existing = pruned.removeAt(existingIndex)
+                entry.copy(pinned = entry.pinned || existing.pinned)
+            } else {
+                entry
+            }
+            pruned.add(0, toInsert)
+            while (pruned.size > MAX_CLIPBOARD_HISTORY) {
+                val oldestUnpinned = pruned.indexOfLast { !it.pinned }
+                if (oldestUnpinned >= 0) {
+                    pruned.removeAt(oldestUnpinned)
+                } else {
+                    break
+                }
+            }
+            pruned
+        }
+    }
+
+    fun togglePinClipboardEntry(id: String) {
+        _clipboardHistory.update { list ->
+            list.map { if (it.id == id) it.copy(pinned = !it.pinned) else it }
+        }
+    }
+
+    fun clearClipboardHistory() {
+        _clipboardHistory.value = emptyList()
+    }
+
+    fun pruneExpiredClipboardEntries(now: Long = System.currentTimeMillis()) {
+        _clipboardHistory.update { list ->
+            val filtered = list.filterNot { it.isExpired(now) }
+            if (filtered.size == list.size) list else filtered
+        }
+    }
+
+    companion object {
+        const val MAX_CLIPBOARD_HISTORY = 15
+        const val OTP_HISTORY_TTL_MILLIS = 180_000L
     }
 }

@@ -42,6 +42,9 @@ final class AppController: ObservableObject {
     }
 
     private static let missingRelayURLError = "Set a Relay URL in Settings first"
+    private static let maxClipboardHistoryItems = 15
+    private static let otpExpirySeconds: TimeInterval = 180
+    private static let maxClipboardCacheImages = 25
 
     private enum TransportTiming {
         static let lanKeepaliveInterval: Duration = .seconds(10)
@@ -67,6 +70,7 @@ final class AppController: ObservableObject {
     @Published private(set) var notifications = NotificationRelayState()
     @Published private(set) var callState = CallRelayState()
     @Published private(set) var transfers: [TransferItem] = []
+    @Published private(set) var clipboardHistory: [ClipboardHistoryEntry] = []
     @Published private(set) var trustedPeers: [TrustedPeer] = []
     @Published private(set) var discoveredDevices: [DiscoveredService] = []
     @Published private(set) var pairingURI: String?
@@ -162,6 +166,7 @@ final class AppController: ObservableObject {
     let deviceName: String
     let supportDirectory: URL
 
+    private let clipboardCacheDirectory: URL
     private let tlsIdentity: TLSIdentity?
     private let trustStore: FileTrustStore
     private var browser: BonjourBrowser
@@ -185,6 +190,8 @@ final class AppController: ObservableObject {
     private var outgoingPendingFiles: [UUID: Set<UUID>] = [:]
     private var relayOfferedTransfers: Set<UUID> = []
     private var activeOutgoingRelayTransfers: Set<UUID> = []
+    private var clipboardImageTransferIds: Set<UUID> = []
+    private var outgoingClipboardImageTransfers: Set<UUID> = []
     private var activeTransferTasks: [UUID: Task<Void, Never>] = [:]
     private var activeTransferConnections: [UUID: TLSConnection] = [:]
     private var cancelledTransferIds: Set<UUID> = []
@@ -235,6 +242,15 @@ final class AppController: ObservableObject {
                 .appendingPathComponent("Library/Application Support/AirBridge", isDirectory: true)
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         self.supportDirectory = support
+
+        let caches = FileManager.default
+            .urls(for: .cachesDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("AirBridge/clipboard-cache", isDirectory: true)
+            ?? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Caches/AirBridge/clipboard-cache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: caches, withIntermediateDirectories: true)
+        self.clipboardCacheDirectory = caches
 
         let trustStore = FileTrustStore(directory: support)
         self.trustStore = trustStore
@@ -1072,11 +1088,13 @@ final class AppController: ObservableObject {
         guard relayTransport != nil else { return false }
         if activeOutgoingRelayTransfers.contains(where: { id in
             transfers.first(where: { $0.id == id })?.isActive == true
+                || outgoingClipboardImageTransfers.contains(id)
         }) {
             return true
         }
         return relayOfferedTransfers.contains { id in
             transfers.first(where: { $0.id == id })?.isActive == true
+                || clipboardImageTransferIds.contains(id)
         }
     }
 
@@ -1316,7 +1334,13 @@ final class AppController: ObservableObject {
     private func configureCallbacks() {
         clipboardMonitor.onChange = { [weak self] text in
             guard let self, self.clipboardSyncEnabled else { return }
+            self.recordClipboardText(text, direction: .outgoing)
             Task { try? await self.send(.clipboardSet(ClipboardSetPayload(text: text))) }
+        }
+
+        clipboardMonitor.onImageChange = { [weak self] data in
+            guard let self, self.clipboardSyncEnabled else { return }
+            self.sendClipboardImageData(data, cachedURL: nil, recordInHistory: true)
         }
 
         notificationBridge.onReply = { [weak self] key, text in
@@ -1344,6 +1368,7 @@ final class AppController: ObservableObject {
     private func handleRemoteClipboard(_ payload: ClipboardSetPayload) {
         guard clipboardSyncEnabled, payload.hasValidHash() else { return }
         clipboardMonitor.applyRemote(payload.text)
+        recordClipboardText(payload.text, direction: .incoming)
 
         if autoCopyOtp, let otp = OtpExtractor.extract(from: payload.text) {
             let pasteboard = SystemClipboardPasteboard()
@@ -1354,12 +1379,288 @@ final class AppController: ObservableObject {
 
     func sendClipboard() {
         let pasteboard = SystemClipboardPasteboard()
-        guard let text = pasteboard.readString(), !text.isEmpty else {
-            lastError = "The clipboard does not contain text"
+        if let text = pasteboard.readString(), !text.isEmpty {
+            clipboardMonitor.echoGuard.record(text)
+            recordClipboardText(text, direction: .outgoing)
+            Task { try? await self.send(.clipboardSet(ClipboardSetPayload(text: text))) }
             return
         }
-        clipboardMonitor.echoGuard.record(text)
-        Task { try? await self.send(.clipboardSet(ClipboardSetPayload(text: text))) }
+        if let imageData = pasteboard.readImagePNG(), !imageData.isEmpty {
+            guard imageData.count <= ClipboardMonitor.maxClipboardImageBytes else {
+                lastError = "Clipboard image exceeds 10 MiB limit"
+                return
+            }
+            clipboardMonitor.echoGuard.record(hash: SHA256Hash.hex(imageData))
+            sendClipboardImageData(imageData, cachedURL: nil, recordInHistory: true)
+            return
+        }
+        lastError = "The clipboard is empty"
+    }
+
+    // MARK: Clipboard history & images
+
+    func copyHistoryEntry(_ entry: ClipboardHistoryEntry) {
+        pruneClipboardHistory()
+        guard let current = clipboardHistory.first(where: { $0.id == entry.id }),
+              !current.isExpired()
+        else { return }
+        switch current.kind {
+        case .text, .otp:
+            guard let text = current.text, !text.isEmpty else { return }
+            clipboardMonitor.echoGuard.record(text)
+            SystemClipboardPasteboard().writeString(text)
+        case .image:
+            guard let url = current.imageURL,
+                  let data = try? Data(contentsOf: url),
+                  !data.isEmpty
+            else { return }
+            clipboardMonitor.echoGuard.record(hash: SHA256Hash.hex(data))
+            SystemClipboardPasteboard().writeImagePNG(data)
+        }
+    }
+
+    func sendHistoryEntry(_ entry: ClipboardHistoryEntry) {
+        pruneClipboardHistory()
+        guard let current = clipboardHistory.first(where: { $0.id == entry.id }),
+              !current.isExpired()
+        else { return }
+        switch current.kind {
+        case .text, .otp:
+            guard let text = current.text, !text.isEmpty else { return }
+            clipboardMonitor.echoGuard.record(text)
+            Task { try? await self.send(.clipboardSet(ClipboardSetPayload(text: text))) }
+        case .image:
+            guard let url = current.imageURL,
+                  let data = try? Data(contentsOf: url),
+                  !data.isEmpty
+            else { return }
+            sendClipboardImageData(data, cachedURL: url, recordInHistory: false)
+        }
+    }
+
+    func togglePinHistoryEntry(_ entry: ClipboardHistoryEntry) {
+        pruneClipboardHistory()
+        guard let index = clipboardHistory.firstIndex(where: { $0.id == entry.id }) else { return }
+        clipboardHistory[index].pinned.toggle()
+    }
+
+    func clearClipboardHistory() {
+        clipboardHistory.removeAll()
+        pruneClipboardCache()
+    }
+
+    private func pruneClipboardHistory(now: Date = Date()) {
+        let before = clipboardHistory.count
+        clipboardHistory.removeAll { $0.isExpired(now: now) }
+        if clipboardHistory.count != before {
+            pruneClipboardCache()
+        }
+    }
+
+    private func recordClipboardText(_ text: String, direction: ClipboardHistoryEntry.Direction) {
+        let now = Date()
+        pruneClipboardHistory(now: now)
+        let otp = OtpExtractor.extract(from: text)
+        let kind: ClipboardHistoryEntry.Kind = otp != nil ? .otp : .text
+        let storedText = otp ?? text
+        let expiresAt = otp != nil ? now.addingTimeInterval(Self.otpExpirySeconds) : nil
+
+        var preservedPin = false
+        if let existingIndex = clipboardHistory.firstIndex(where: {
+            $0.kind == kind && $0.text == storedText
+        }) {
+            preservedPin = clipboardHistory[existingIndex].pinned
+            clipboardHistory.remove(at: existingIndex)
+        }
+
+        let entry = ClipboardHistoryEntry(
+            kind: kind,
+            direction: direction,
+            text: storedText,
+            createdAt: now,
+            expiresAt: expiresAt,
+            pinned: preservedPin
+        )
+        insertClipboardHistoryEntry(entry)
+    }
+
+    private func recordClipboardImage(url: URL, direction: ClipboardHistoryEntry.Direction) {
+        let now = Date()
+        pruneClipboardHistory(now: now)
+        let entry = ClipboardHistoryEntry(
+            kind: .image,
+            direction: direction,
+            imageURL: url,
+            createdAt: now
+        )
+        insertClipboardHistoryEntry(entry)
+        pruneClipboardCache()
+    }
+
+    private func insertClipboardHistoryEntry(_ entry: ClipboardHistoryEntry) {
+        clipboardHistory.insert(entry, at: 0)
+        while clipboardHistory.count > Self.maxClipboardHistoryItems {
+            if let evictIndex = clipboardHistory.lastIndex(where: { !$0.pinned }) {
+                clipboardHistory.remove(at: evictIndex)
+            } else {
+                clipboardHistory.removeLast()
+            }
+        }
+    }
+
+    private func writeClipboardImageToCache(_ data: Data, prefix: String = "clip") -> URL? {
+        try? FileManager.default.createDirectory(
+            at: clipboardCacheDirectory,
+            withIntermediateDirectories: true
+        )
+        let filename = "\(prefix)-\(Self.nowMillis())-\(UUID().uuidString.prefix(8).lowercased()).png"
+        let url = clipboardCacheDirectory.appendingPathComponent(filename)
+        do {
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    private func moveOrCopyToClipboardCache(_ sourceURL: URL, transferId: UUID) -> URL {
+        try? FileManager.default.createDirectory(
+            at: clipboardCacheDirectory,
+            withIntermediateDirectories: true
+        )
+        let destination = clipboardCacheDirectory
+            .appendingPathComponent("clip-\(transferId.uuidString.lowercased()).png")
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destination.path) {
+            try? fm.removeItem(at: destination)
+        }
+        do {
+            try fm.moveItem(at: sourceURL, to: destination)
+            return destination
+        } catch {
+            if (try? fm.copyItem(at: sourceURL, to: destination)) != nil {
+                try? fm.removeItem(at: sourceURL)
+                return destination
+            }
+            return sourceURL
+        }
+    }
+
+    private func pruneClipboardCache() {
+        let fm = FileManager.default
+        let referenced = Set(clipboardHistory.compactMap { $0.imageURL?.standardizedFileURL.path })
+        guard let urls = try? fm.contentsOfDirectory(
+            at: clipboardCacheDirectory,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        let unreferenced = urls
+            .filter { !referenced.contains($0.standardizedFileURL.path) }
+            .sorted { lhs, rhs in
+                let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return lDate > rDate
+            }
+
+        let allowedUnreferenced = max(0, Self.maxClipboardCacheImages - referenced.count)
+        if unreferenced.count > allowedUnreferenced {
+            for url in unreferenced.dropFirst(allowedUnreferenced) {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
+
+    private func sendClipboardImageData(
+        _ data: Data,
+        cachedURL: URL?,
+        recordInHistory: Bool
+    ) {
+        guard !data.isEmpty, data.count <= ClipboardMonitor.maxClipboardImageBytes else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let lanSession: ControlSession?
+            let relaySession: RelayClientTransport?
+            switch self.transportMode {
+            case .auto:
+                lanSession = self.activeControlSession
+                if lanSession == nil, let relay = self.relayTransport, await relay.isConnected {
+                    relaySession = relay
+                } else {
+                    relaySession = nil
+                }
+            case .lan:
+                lanSession = self.activeControlSession
+                relaySession = nil
+            case .relay:
+                lanSession = nil
+                if let relay = self.relayTransport, await relay.isConnected {
+                    relaySession = relay
+                } else {
+                    relaySession = nil
+                }
+            case .bluetooth:
+                lanSession = nil
+                relaySession = nil
+            }
+
+            // Image clipboard is LAN/Relay only; skip silently on BLE-only or offline.
+            guard lanSession != nil || relaySession != nil else { return }
+
+            let fileURL: URL
+            if let cachedURL, FileManager.default.fileExists(atPath: cachedURL.path) {
+                fileURL = cachedURL
+            } else if let written = self.writeClipboardImageToCache(data, prefix: "clip-out") {
+                fileURL = written
+            } else {
+                return
+            }
+
+            if recordInHistory {
+                self.recordClipboardImage(url: fileURL, direction: .outgoing)
+            }
+
+            let sha256 = SHA256Hash.hex(data)
+            let transferId = UUID()
+            let fileId = UUID()
+            let offered = OfferedFile(
+                fileId: fileId,
+                name: fileURL.lastPathComponent,
+                size: Int64(data.count),
+                sha256: sha256
+            )
+            let urlByFileId = [fileId: fileURL]
+            self.clipboardImageTransferIds.insert(transferId)
+            self.outgoingClipboardImageTransfers.insert(transferId)
+
+            do {
+                if let lanSession {
+                    try await self.sendFilesOverLAN(
+                        lanSession,
+                        transferId: transferId,
+                        files: [offered],
+                        urlByFileId: urlByFileId,
+                        totalBytes: offered.size,
+                        purpose: .clipboardImage
+                    )
+                } else if let relaySession {
+                    try await self.sendFilesOverRelay(
+                        relaySession,
+                        transferId: transferId,
+                        files: [offered],
+                        urlByFileId: urlByFileId,
+                        totalBytes: offered.size,
+                        purpose: .clipboardImage
+                    )
+                }
+            } catch {
+                self.outgoingPendingFiles[transferId] = nil
+                self.activeOutgoingRelayTransfers.remove(transferId)
+                self.clipboardImageTransferIds.remove(transferId)
+                self.outgoingClipboardImageTransfers.remove(transferId)
+                self.yieldRelayIfIdle()
+            }
+        }
     }
 
     // MARK: Notifications
@@ -1907,14 +2208,16 @@ final class AppController: ObservableObject {
         transferId: UUID,
         files: [OfferedFile],
         urlByFileId: [UUID: URL],
-        totalBytes: Int64
+        totalBytes: Int64,
+        purpose: FileTransferPurpose = .file
     ) async throws {
         let bulkEndpoint = try await endpoint(for: session.peer.deviceId)
         try Task.checkCancellation()
         try await session.connection.send(
             ControlEnvelope(payload: .fileOffer(FileOfferPayload(
                 transferId: transferId,
-                files: files
+                files: files,
+                purpose: purpose
             )))
         )
         updateTransfer(transferId) { $0.state = .awaitingConfirmation }
@@ -2018,14 +2321,16 @@ final class AppController: ObservableObject {
         transferId: UUID,
         files: [OfferedFile],
         urlByFileId: [UUID: URL],
-        totalBytes: Int64
+        totalBytes: Int64,
+        purpose: FileTransferPurpose = .file
     ) async throws {
         activeOutgoingRelayTransfers.insert(transferId)
         try Task.checkCancellation()
         try await relay.send(
             ControlEnvelope(payload: .fileOffer(FileOfferPayload(
                 transferId: transferId,
-                files: files
+                files: files,
+                purpose: purpose
             )))
         )
         updateTransfer(transferId) { $0.state = .awaitingConfirmation }
@@ -2136,11 +2441,41 @@ final class AppController: ObservableObject {
             return
         }
 
+        let isClipboardImage = clipboardImageTransferIds.contains(chunk.transferId)
+        let targetDirectory = isClipboardImage ? clipboardCacheDirectory : downloadsDirectory
+
         do {
             let completed = try relayFileReceiver.ingest(
                 chunk,
-                destinationDirectory: downloadsDirectory
+                destinationDirectory: targetDirectory
             )
+
+            if isClipboardImage {
+                guard let completed else { return }
+                if let data = try? Data(contentsOf: completed.url), !data.isEmpty {
+                    clipboardMonitor.applyRemoteImage(data)
+                    recordClipboardImage(url: completed.url, direction: .incoming)
+                }
+                if let relay = relayTransport {
+                    try await relay.send(
+                        ControlEnvelope(payload: .fileComplete(FileCompletePayload(
+                            transferId: completed.transferId,
+                            fileId: completed.fileId,
+                            ok: true,
+                            sha256: completed.sha256
+                        )))
+                    )
+                }
+                pendingOffers[completed.transferId] = nil
+                relayIncomingBytes[completed.transferId] = nil
+                lastProgressUpdateAt[completed.transferId] = nil
+                fileTransferService.unregisterOffer(transferId: completed.transferId)
+                relayFileReceiver.unregisterOffer(transferId: completed.transferId)
+                relayOfferedTransfers.remove(completed.transferId)
+                clipboardImageTransferIds.remove(completed.transferId)
+                yieldRelayIfIdle()
+                return
+            }
 
             var perFile = relayIncomingBytes[chunk.transferId] ?? [:]
             perFile[chunk.fileId] = Int64(chunk.offset) + Int64(chunk.data.count)
@@ -2219,6 +2554,7 @@ final class AppController: ObservableObject {
             lastProgressUpdateAt[chunk.transferId] = nil
             relayFileReceiver.unregisterOffer(transferId: chunk.transferId)
             relayOfferedTransfers.remove(chunk.transferId)
+            clipboardImageTransferIds.remove(chunk.transferId)
             yieldRelayIfIdle()
         }
     }
@@ -2263,6 +2599,58 @@ final class AppController: ObservableObject {
     }
 
     private func handleFileOffer(_ offer: FileOfferPayload) async throws {
+        if offer.purpose == .clipboardImage {
+            guard clipboardSyncEnabled, offer.files.count == 1 else {
+                try? await sendFileResponse(
+                    ControlEnvelope(payload: .fileReject(FileRejectPayload(
+                        transferId: offer.transferId,
+                        reason: .declined
+                    ))),
+                    transferId: offer.transferId
+                )
+                relayOfferedTransfers.remove(offer.transferId)
+                return
+            }
+            let imageSize = offer.files[0].size
+            guard imageSize <= Int64(ClipboardMonitor.maxClipboardImageBytes) else {
+                try? await sendFileResponse(
+                    ControlEnvelope(payload: .fileReject(FileRejectPayload(
+                        transferId: offer.transferId,
+                        reason: .tooLarge
+                    ))),
+                    transferId: offer.transferId
+                )
+                relayOfferedTransfers.remove(offer.transferId)
+                return
+            }
+            clipboardImageTransferIds.insert(offer.transferId)
+            pendingOffers[offer.transferId] = offer
+            fileTransferService.registerOffer(offer)
+            relayFileReceiver.registerOffer(offer)
+            let accepted = offer.files.map { file in
+                let token = fileTransferService.tokenStore.issue(transferId: offer.transferId, fileId: file.fileId)
+                return AcceptedFile(fileId: file.fileId, transferToken: token.token)
+            }
+            do {
+                try await sendFileResponse(
+                    ControlEnvelope(payload: .fileAccept(FileAcceptPayload(
+                        transferId: offer.transferId,
+                        files: accepted
+                    ))),
+                    transferId: offer.transferId
+                )
+            } catch {
+                clipboardImageTransferIds.remove(offer.transferId)
+                pendingOffers[offer.transferId] = nil
+                fileTransferService.tokenStore.revokeTransfer(offer.transferId)
+                fileTransferService.unregisterOffer(transferId: offer.transferId)
+                relayFileReceiver.unregisterOffer(transferId: offer.transferId)
+                relayOfferedTransfers.remove(offer.transferId)
+                throw error
+            }
+            return
+        }
+
         pendingOffers[offer.transferId] = offer
         fileTransferService.registerOffer(offer)
         relayFileReceiver.registerOffer(offer)
@@ -2374,6 +2762,8 @@ final class AppController: ObservableObject {
         outgoingResponses.removeValue(forKey: id)
         outgoingPendingFiles[id] = nil
         activeOutgoingRelayTransfers.remove(id)
+        clipboardImageTransferIds.remove(id)
+        outgoingClipboardImageTransfers.remove(id)
         relayOfferedTransfers.remove(id)
         pendingOffers[id] = nil
         relayIncomingBytes[id] = nil
@@ -2458,6 +2848,26 @@ final class AppController: ObservableObject {
                 return
             }
 
+            if clipboardImageTransferIds.contains(received.transferId) {
+                let cachedURL = moveOrCopyToClipboardCache(received.url, transferId: received.transferId)
+                if let data = try? Data(contentsOf: cachedURL), !data.isEmpty {
+                    clipboardMonitor.applyRemoteImage(data)
+                    recordClipboardImage(url: cachedURL, direction: .incoming)
+                }
+                try? await send(.fileComplete(FileCompletePayload(
+                    transferId: received.transferId,
+                    fileId: received.fileId,
+                    ok: true,
+                    sha256: received.sha256
+                )))
+                pendingOffers[received.transferId] = nil
+                fileTransferService.unregisterOffer(transferId: received.transferId)
+                relayFileReceiver.unregisterOffer(transferId: received.transferId)
+                relayOfferedTransfers.remove(received.transferId)
+                clipboardImageTransferIds.remove(received.transferId)
+                return
+            }
+
             let offerTotalBytes = pendingOffers[received.transferId]?.files.reduce(Int64(0)) {
                 $0 + $1.size
             } ?? trackedTotalBytes
@@ -2527,6 +2937,11 @@ final class AppController: ObservableObject {
         if !complete.ok {
             outgoingPendingFiles[complete.transferId] = nil
             activeOutgoingRelayTransfers.remove(complete.transferId)
+            if outgoingClipboardImageTransfers.remove(complete.transferId) != nil {
+                clipboardImageTransferIds.remove(complete.transferId)
+                yieldRelayIfIdle()
+                return
+            }
             updateTransfer(complete.transferId) {
                 $0.state = .failed(complete.error ?? "Transfer failed")
                 $0.bytesPerSecond = 0
@@ -2540,6 +2955,11 @@ final class AppController: ObservableObject {
         outgoingPendingFiles[complete.transferId] = pending
         if pending.isEmpty {
             activeOutgoingRelayTransfers.remove(complete.transferId)
+            if outgoingClipboardImageTransfers.remove(complete.transferId) != nil {
+                clipboardImageTransferIds.remove(complete.transferId)
+                yieldRelayIfIdle()
+                return
+            }
             updateTransfer(complete.transferId) {
                 $0.state = .completed
                 if $0.totalBytes > 0 {
@@ -2660,6 +3080,7 @@ final class AppController: ObservableObject {
     }
 
     private func keepaliveTick() async {
+        pruneClipboardHistory()
         let ping = ControlEnvelope(
             payload: .ping(PingPayload(nonce: SecureRandom.hexToken(byteCount: 4)))
         )

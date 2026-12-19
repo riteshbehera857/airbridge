@@ -9,6 +9,8 @@ sealed interface ServiceCommand {
 
     data class SendFiles(val uris: List<Uri>) : ServiceCommand
 
+    data class SendClipboardImage(val uri: Uri) : ServiceCommand
+
     data class AcceptFileOffer(val transferId: String) : ServiceCommand
 
     data class DeclineFileOffer(val transferId: String) : ServiceCommand

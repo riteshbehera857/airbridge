@@ -8,6 +8,13 @@ public protocol ClipboardPasteboard: AnyObject {
     var changeCount: Int { get }
     func readString() -> String?
     func writeString(_ string: String)
+    func readImagePNG() -> Data?
+    func writeImagePNG(_ data: Data)
+}
+
+public extension ClipboardPasteboard {
+    func readImagePNG() -> Data? { nil }
+    func writeImagePNG(_ data: Data) {}
 }
 
 @MainActor
@@ -28,12 +35,36 @@ public final class SystemClipboardPasteboard: ClipboardPasteboard {
         pasteboard.clearContents()
         pasteboard.setString(string, forType: .string)
     }
+
+    public func readImagePNG() -> Data? {
+        if pasteboard.types?.contains(.fileURL) == true {
+            return nil
+        }
+        if let png = pasteboard.data(forType: .png), !png.isEmpty {
+            return png
+        }
+        if let tiff = pasteboard.data(forType: .tiff),
+           let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]),
+           !png.isEmpty {
+            return png
+        }
+        return nil
+    }
+
+    public func writeImagePNG(_ data: Data) {
+        pasteboard.clearContents()
+        pasteboard.setData(data, forType: .png)
+    }
 }
 
-/// Polls the pasteboard's change count, suppressing echoes of text written by the peer.
+/// Polls the pasteboard's change count, suppressing echoes of text or images written by the peer.
 @MainActor
 public final class ClipboardMonitor {
+    public static let maxClipboardImageBytes = 10 * 1024 * 1024
+
     public var onChange: (@MainActor @Sendable (String) -> Void)?
+    public var onImageChange: (@MainActor @Sendable (Data) -> Void)?
 
     public let echoGuard: ClipboardEchoGuard
     private let pasteboard: any ClipboardPasteboard
@@ -70,17 +101,27 @@ public final class ClipboardMonitor {
         timer = nil
     }
 
-    /// Reads the pasteboard once. Sends only genuinely new, non-echo text.
+    /// Reads the pasteboard once. Sends only genuinely new, non-echo text or PNG image data.
     @discardableResult
     public func pollOnce() -> String? {
         let current = pasteboard.changeCount
         guard current != lastChangeCount else { return nil }
         lastChangeCount = current
-        guard let text = pasteboard.readString(), !text.isEmpty else { return nil }
-        guard !echoGuard.shouldSuppress(text) else { return nil }
-        echoGuard.record(text)
-        onChange?(text)
-        return text
+        if let text = pasteboard.readString(), !text.isEmpty {
+            guard !echoGuard.shouldSuppress(text) else { return nil }
+            echoGuard.record(text)
+            onChange?(text)
+            return text
+        }
+        if let imageData = pasteboard.readImagePNG(),
+           !imageData.isEmpty,
+           imageData.count <= Self.maxClipboardImageBytes {
+            let hash = SHA256Hash.hex(imageData)
+            guard !echoGuard.shouldSuppress(hash: hash) else { return nil }
+            echoGuard.record(hash: hash)
+            onImageChange?(imageData)
+        }
+        return nil
     }
 
     /// Applies text received from the peer without re-broadcasting it.
@@ -88,6 +129,16 @@ public final class ClipboardMonitor {
         guard !echoGuard.shouldSuppress(text) else { return }
         echoGuard.record(text)
         pasteboard.writeString(text)
+        lastChangeCount = pasteboard.changeCount
+    }
+
+    /// Applies PNG image data received from the peer without re-broadcasting it.
+    public func applyRemoteImage(_ data: Data) {
+        guard !data.isEmpty, data.count <= Self.maxClipboardImageBytes else { return }
+        let hash = SHA256Hash.hex(data)
+        guard !echoGuard.shouldSuppress(hash: hash) else { return }
+        echoGuard.record(hash: hash)
+        pasteboard.writeImagePNG(data)
         lastChangeCount = pasteboard.changeCount
     }
 }

@@ -393,6 +393,10 @@
               "sha256": { "$ref": "#/$defs/hex64" }
             }
           }
+        },
+        "purpose": {
+          "type": "string",
+          "enum": ["file", "clipboard_image", "camera_capture"]
         }
       }
     },

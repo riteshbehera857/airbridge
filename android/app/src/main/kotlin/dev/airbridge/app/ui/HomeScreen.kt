@@ -1,8 +1,11 @@
 package dev.airbridge.app.ui
 
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,6 +15,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +31,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,17 +40,23 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.BatteryUnknown
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudQueue
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.RingVolume
@@ -56,12 +68,14 @@ import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
@@ -70,7 +84,9 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,18 +96,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.airbridge.app.ActiveTransport
 import dev.airbridge.app.AppContainer
+import dev.airbridge.app.ClipboardEntryKind
+import dev.airbridge.app.ClipboardHistoryEntry
 import dev.airbridge.app.ConnectionState
 import dev.airbridge.app.DiscoveredDevice
 import dev.airbridge.app.PeerStatus
@@ -104,6 +127,9 @@ import dev.airbridge.app.transport.RelayClientTransport
 import dev.airbridge.core.ClipboardSetPayload
 import dev.airbridge.core.OpenUrlPayload
 import dev.airbridge.core.TrustedPeer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 
 @Composable
@@ -118,6 +144,7 @@ fun HomeScreen(
     val connection by container.state.connection.collectAsStateWithLifecycle()
     val discovered by container.state.discoveredDevices.collectAsStateWithLifecycle()
     val transfers by container.state.transfers.collectAsStateWithLifecycle()
+    val clipboardHistory by container.state.clipboardHistory.collectAsStateWithLifecycle()
     val peerStatus by container.state.peerStatus.collectAsStateWithLifecycle()
     val trustedPeers by container.state.trustedPeers.collectAsStateWithLifecycle()
     val ringing by container.state.ringing.collectAsStateWithLifecycle()
@@ -125,6 +152,8 @@ fun HomeScreen(
     val relayUrl by container.preferences.relayUrl.collectAsStateWithLifecycle()
     val hasValidRelayUrl = RelayClientTransport.isValidBaseUrl(relayUrl.trim())
     var showOpenLinkDialog by remember { mutableStateOf(false) }
+    var showHistorySheet by remember { mutableStateOf(false) }
+    val activeHistory = remember(clipboardHistory) { clipboardHistory.filterNot { it.isExpired() } }
 
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -235,7 +264,7 @@ fun HomeScreen(
             ActionBentoCard(
                 icon = Icons.Outlined.ContentPaste,
                 title = "Send clipboard",
-                subtitle = "Push text to Mac",
+                subtitle = "Text or image to Mac",
                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 onClick = { sendClipboard(context, container, onShowMessage) },
@@ -243,22 +272,40 @@ fun HomeScreen(
             )
         }
 
-        OpenLinkRow(
-            onClick = {
-                val clipText = readClipboardText(context)
-                val extracted = clipText?.let { OpenUrlPayload.extractHttpUrl(it) }
-                if (extracted != null) {
-                    if (container.state.connection.value !is ConnectionState.Connected) {
-                        onShowMessage("Connect to your Mac first")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            UtilityPillButton(
+                icon = Icons.Outlined.OpenInBrowser,
+                label = "Open link on Mac",
+                onClick = {
+                    val clipText = readClipboardText(context)
+                    val extracted = clipText?.let { OpenUrlPayload.extractHttpUrl(it) }
+                    if (extracted != null) {
+                        if (container.state.connection.value !is ConnectionState.Connected) {
+                            onShowMessage("Connect to your Mac first")
+                        } else {
+                            container.submit(ServiceCommand.Send(OpenUrlPayload(url = extracted)))
+                            onShowMessage("Opening link on Mac")
+                        }
                     } else {
-                        container.submit(ServiceCommand.Send(OpenUrlPayload(url = extracted)))
-                        onShowMessage("Opening link on Mac")
+                        showOpenLinkDialog = true
                     }
-                } else {
-                    showOpenLinkDialog = true
-                }
-            }
-        )
+                },
+                modifier = Modifier.weight(1f)
+            )
+            UtilityPillButton(
+                icon = Icons.Outlined.History,
+                label = "History",
+                badgeCount = activeHistory.size,
+                onClick = {
+                    container.state.pruneExpiredClipboardEntries()
+                    showHistorySheet = true
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
 
         if (discovered.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -386,6 +433,19 @@ fun HomeScreen(
             }
         )
     }
+
+    if (showHistorySheet) {
+        ClipboardHistorySheet(
+            entries = activeHistory,
+            isConnected = connection is ConnectionState.Connected,
+            onDismiss = { showHistorySheet = false },
+            onClear = { container.state.clearClipboardHistory() },
+            onCopy = { entry -> copyHistoryEntry(context, container, entry, onShowMessage) },
+            onTogglePin = { entry -> container.state.togglePinClipboardEntry(entry.id) },
+            onSend = { entry -> sendHistoryEntry(context, container, entry, onShowMessage) },
+            onPruneExpired = { container.state.pruneExpiredClipboardEntries() }
+        )
+    }
 }
 
 @Composable
@@ -443,10 +503,16 @@ private fun RingingBannerCard(onStop: () -> Unit) {
 }
 
 @Composable
-private fun OpenLinkRow(onClick: () -> Unit) {
+private fun UtilityPillButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    badgeCount: Int = 0
+) {
     Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier,
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface
@@ -454,39 +520,341 @@ private fun OpenLinkRow(onClick: () -> Unit) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 13.dp),
+                .padding(horizontal = 12.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
-                modifier = Modifier.size(32.dp),
+                modifier = Modifier.size(28.dp),
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Outlined.OpenInBrowser,
+                        imageVector = icon,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
             Text(
-                text = "Open link on Mac",
-                style = MaterialTheme.typography.titleSmall,
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (badgeCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ) {
+                    Text(
+                        text = badgeCount.toString(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ClipboardHistorySheet(
+    entries: List<ClipboardHistoryEntry>,
+    isConnected: Boolean,
+    onDismiss: () -> Unit,
+    onClear: () -> Unit,
+    onCopy: (ClipboardHistoryEntry) -> Unit,
+    onTogglePin: (ClipboardHistoryEntry) -> Unit,
+    onSend: (ClipboardHistoryEntry) -> Unit,
+    onPruneExpired: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    LaunchedEffect(Unit) { onPruneExpired() }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 20.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Clipboard history",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                if (entries.isNotEmpty()) {
+                    TextButton(onClick = onClear) {
+                        Text("Clear")
+                    }
+                }
+            }
+
+            if (entries.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 36.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier.size(48.dp),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.History,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = "No clipboard history yet",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Synced text, OTP codes, and images appear here.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    itemsIndexed(entries, key = { _, entry -> entry.id }) { index, entry ->
+                        ClipboardHistoryRow(
+                            entry = entry,
+                            isConnected = isConnected,
+                            onCopy = { onCopy(entry) },
+                            onTogglePin = { onTogglePin(entry) },
+                            onSend = { onSend(entry) }
+                        )
+                        if (index < entries.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ClipboardHistoryRow(
+    entry: ClipboardHistoryEntry,
+    isConnected: Boolean,
+    onCopy: () -> Unit,
+    onTogglePin: () -> Unit,
+    onSend: () -> Unit
+) {
+    val isIncoming = entry.direction == TransferDirection.INCOMING
+    val now = System.currentTimeMillis()
+    val otpMinsLeft = if (entry.kind == ClipboardEntryKind.OTP && entry.expiresAt != null) {
+        val remaining = (entry.expiresAt - now).coerceAtLeast(1L)
+        ((remaining + 59_999L) / 60_000L).coerceAtLeast(1L)
+    } else {
+        null
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Icon(
-                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                contentDescription = null,
+                imageVector = if (isIncoming) Icons.Outlined.Download else Icons.Outlined.Upload,
+                contentDescription = if (isIncoming) "Received" else "Sent",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = formatRelativeTime(entry.createdAt),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (otpMinsLeft != null) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                ) {
+                    Text(
+                        text = "OTP · ${otpMinsLeft}m left",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(
+                onClick = onCopy,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ContentCopy,
+                    contentDescription = "Copy",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            IconButton(
+                onClick = onTogglePin,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = if (entry.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                    contentDescription = if (entry.pinned) "Unpin" else "Pin",
+                    tint = if (entry.pinned) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            if (isConnected) {
+                IconButton(
+                    onClick = onSend,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.Send,
+                        contentDescription = "Send to Mac",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        if (entry.kind == ClipboardEntryKind.IMAGE) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                ClipboardImageThumbnail(path = entry.imagePath)
+                Text(
+                    text = "Image",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        } else {
+            Text(
+                text = entry.text.orEmpty(),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = if (entry.kind == ClipboardEntryKind.OTP) {
+                        FontFamily.Monospace
+                    } else {
+                        FontFamily.Default
+                    }
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
 }
+
+@Composable
+private fun ClipboardImageThumbnail(path: String?) {
+    val thumbSizeDp = 48.dp
+    val thumbSizePx = with(LocalDensity.current) { thumbSizeDp.roundToPx() }
+    var bitmap by remember(path, thumbSizePx) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(path, thumbSizePx) {
+        bitmap = if (path != null) {
+            withContext(Dispatchers.IO) {
+                decodeSampledBitmap(path, thumbSizePx)?.asImageBitmap()
+            }
+        } else {
+            null
+        }
+    }
+
+    val loaded = bitmap
+    if (loaded != null) {
+        Image(
+            bitmap = loaded,
+            contentDescription = "Clipboard image thumbnail",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(thumbSizeDp)
+                .clip(RoundedCornerShape(10.dp))
+        )
+    } else {
+        Surface(
+            modifier = Modifier.size(thumbSizeDp),
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Outlined.Image,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun decodeSampledBitmap(path: String, reqSizePx: Int): Bitmap? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    val width = bounds.outWidth
+    val height = bounds.outHeight
+    if (width <= 0 || height <= 0) return null
+    var inSampleSize = 1
+    while (width / inSampleSize > reqSizePx * 2 || height / inSampleSize > reqSizePx * 2) {
+        inSampleSize *= 2
+    }
+    val options = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
+    BitmapFactory.decodeFile(path, options)
+}.getOrNull()
 
 @Composable
 private fun OpenLinkDialog(
@@ -1317,12 +1685,38 @@ private fun formatRelativeTime(timestampMillis: Long): String {
     }
 }
 
-private fun readClipboardText(context: Context): String? = try {
-    val manager = context.getSystemService(ClipboardManager::class.java)
-    manager.primaryClip?.takeIf { it.itemCount > 0 }
-        ?.getItemAt(0)?.coerceToText(context)?.toString()
-} catch (_: Exception) {
-    null
+private fun isImageClip(context: Context, clip: ClipData, item: ClipData.Item): Boolean {
+    val uri = item.uri ?: return false
+    if (context.contentResolver.getType(uri)?.startsWith("image/") == true) return true
+    val desc = clip.description
+    for (index in 0 until desc.mimeTypeCount) {
+        if (desc.getMimeType(index)?.startsWith("image/") == true) return true
+    }
+    return false
+}
+
+private fun readClipboardImageUri(context: Context): Uri? {
+    return try {
+        val manager = context.getSystemService(ClipboardManager::class.java)
+        val clip = manager.primaryClip?.takeIf { it.itemCount > 0 } ?: return null
+        val item = clip.getItemAt(0)
+        val uri = item.uri ?: return null
+        if (isImageClip(context, clip, item)) uri else null
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun readClipboardText(context: Context): String? {
+    return try {
+        val manager = context.getSystemService(ClipboardManager::class.java)
+        val clip = manager.primaryClip?.takeIf { it.itemCount > 0 } ?: return null
+        val item = clip.getItemAt(0)
+        if (item.text == null && isImageClip(context, clip, item)) return null
+        item.coerceToText(context)?.toString()
+    } catch (_: Exception) {
+        null
+    }
 }
 
 private fun sendClipboard(
@@ -1330,9 +1724,19 @@ private fun sendClipboard(
     container: AppContainer,
     onShowMessage: (String) -> Unit
 ) {
+    val imageUri = readClipboardImageUri(context)
+    if (imageUri != null) {
+        if (container.state.connection.value !is ConnectionState.Connected) {
+            onShowMessage("Connect to your Mac first")
+            return
+        }
+        container.submit(ServiceCommand.SendClipboardImage(imageUri))
+        onShowMessage("Sending image clipboard to Mac")
+        return
+    }
     val text = readClipboardText(context)
     if (text.isNullOrEmpty()) {
-        onShowMessage("The clipboard has no text")
+        onShowMessage("The clipboard has no text or image")
         return
     }
     if (container.state.connection.value !is ConnectionState.Connected) {
@@ -1341,5 +1745,75 @@ private fun sendClipboard(
     }
     container.echoGuard.record(text)
     container.submit(ServiceCommand.Send(ClipboardSetPayload(text)))
-    onShowMessage("Clipboard sent to Mac")
+    onShowMessage("Sent to Mac clipboard")
+}
+
+private fun copyHistoryEntry(
+    context: Context,
+    container: AppContainer,
+    entry: ClipboardHistoryEntry,
+    onShowMessage: (String) -> Unit
+) {
+    val manager = context.getSystemService(ClipboardManager::class.java)
+    if (entry.kind == ClipboardEntryKind.IMAGE) {
+        val path = entry.imagePath ?: return
+        val file = File(path)
+        if (!file.exists()) {
+            onShowMessage("Image is no longer cached")
+            return
+        }
+        val contentUri = runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }.getOrNull() ?: run {
+            onShowMessage("Could not copy image")
+            return
+        }
+        runCatching {
+            manager.setPrimaryClip(
+                ClipData.newUri(context.contentResolver, "AirBridge Image", contentUri)
+            )
+            onShowMessage("Copied")
+        }.onFailure {
+            onShowMessage("Could not copy image")
+        }
+    } else {
+        val text = entry.text ?: return
+        container.echoGuard.record(text)
+        runCatching {
+            manager.setPrimaryClip(ClipData.newPlainText("AirBridge", text))
+            onShowMessage("Copied")
+        }.onFailure {
+            onShowMessage("Could not copy text")
+        }
+    }
+}
+
+private fun sendHistoryEntry(
+    context: Context,
+    container: AppContainer,
+    entry: ClipboardHistoryEntry,
+    onShowMessage: (String) -> Unit
+) {
+    if (container.state.connection.value !is ConnectionState.Connected) {
+        onShowMessage("Connect to your Mac first")
+        return
+    }
+    if (entry.kind == ClipboardEntryKind.IMAGE) {
+        val path = entry.imagePath ?: return
+        val file = File(path)
+        if (!file.exists()) {
+            onShowMessage("Image is no longer cached")
+            return
+        }
+        val contentUri = runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        }.getOrElse { Uri.fromFile(file) }
+        container.submit(ServiceCommand.SendClipboardImage(contentUri))
+        onShowMessage("Sending image clipboard to Mac")
+    } else {
+        val text = entry.text ?: return
+        container.echoGuard.record(text)
+        container.submit(ServiceCommand.Send(ClipboardSetPayload(text)))
+        onShowMessage("Sent to Mac clipboard")
+    }
 }

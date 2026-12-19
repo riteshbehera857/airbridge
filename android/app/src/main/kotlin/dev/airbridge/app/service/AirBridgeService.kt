@@ -15,6 +15,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -30,9 +32,13 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import dev.airbridge.app.ActiveTransport
 import dev.airbridge.app.AirBridgeApplication
+import dev.airbridge.app.AirBridgeState
 import dev.airbridge.app.AppContainer
+import dev.airbridge.app.ClipboardEntryKind
+import dev.airbridge.app.ClipboardHistoryEntry
 import dev.airbridge.app.DiscoveredDevice
 import dev.airbridge.app.ServiceCommand
 import dev.airbridge.app.TransferDirection
@@ -63,6 +69,7 @@ import dev.airbridge.core.FileOfferPayload
 import dev.airbridge.core.FileRejectPayload
 import dev.airbridge.core.FileRejectReason
 import dev.airbridge.core.FileTransferException
+import dev.airbridge.core.FileTransferPurpose
 import dev.airbridge.core.FileTransferService
 import dev.airbridge.core.FilenameSanitizer
 import dev.airbridge.core.LanAddressMatcher
@@ -71,6 +78,7 @@ import dev.airbridge.core.NotificationDismissPayload
 import dev.airbridge.core.NotificationReplyPayload
 import dev.airbridge.core.OfferedFile
 import dev.airbridge.core.OpenUrlPayload
+import dev.airbridge.core.OtpExtractor
 import dev.airbridge.core.PacketPayload
 import dev.airbridge.core.PairRejectPayload
 import dev.airbridge.core.PairRejectReason
@@ -101,10 +109,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -161,8 +171,12 @@ class AirBridgeService : Service() {
 
     private val pendingResponses = ConcurrentHashMap<String, CompletableDeferred<PacketPayload>>()
     private val pendingOffers = ConcurrentHashMap<String, FileOfferPayload>()
+    private val offerPurposes = ConcurrentHashMap<String, FileTransferPurpose>()
     private val outgoingFiles = ConcurrentHashMap<String, Map<String, PreparedFile>>()
     private val completedFiles = ConcurrentHashMap<String, MutableSet<String>>()
+    private val clipboardCacheDir: File by lazy {
+        File(cacheDir, "clipboard-cache").apply { mkdirs() }
+    }
     private val connectAttempts = ConcurrentHashMap<String, Long>()
     private val seenEnvelopeIds = java.util.Collections.newSetFromMap(
         ConcurrentHashMap<String, Boolean>()
@@ -572,7 +586,9 @@ class AirBridgeService : Service() {
                     activeTransferId = header.transferId
                     if (job != null) activeTransferJobs[header.transferId] = job
                     activeIncomingConnections[header.transferId] = connection
-                    if (header.transferId !in cancelledTransfers) {
+                    if (header.transferId !in cancelledTransfers &&
+                        offerPurposes[header.transferId] != FileTransferPurpose.CLIPBOARD_IMAGE
+                    ) {
                         val total = container.state.transfers.value
                             .firstOrNull { it.id == header.transferId }?.totalBytes
                             ?: pendingOffers[header.transferId]?.files?.sumOf { it.size }
@@ -596,6 +612,9 @@ class AirBridgeService : Service() {
                 onProgress = { written ->
                     val transferId = activeTransferId ?: return@receiveFile
                     if (transferId in cancelledTransfers) return@receiveFile
+                    if (offerPurposes[transferId] == FileTransferPurpose.CLIPBOARD_IMAGE) {
+                        return@receiveFile
+                    }
                     val base = incomingCompletedBytes[transferId] ?: 0L
                     incomingTrackers[transferId]?.update(base + written)
                 },
@@ -608,6 +627,17 @@ class AirBridgeService : Service() {
 
             if (received.transferId in cancelledTransfers) {
                 runCatching { Files.deleteIfExists(received.path) }
+                return
+            }
+
+            if (offerPurposes[received.transferId] == FileTransferPurpose.CLIPBOARD_IMAGE) {
+                completeIncomingClipboardImage(
+                    transferId = received.transferId,
+                    fileId = received.fileId,
+                    source = received.path.toFile(),
+                    sha256 = received.sha256,
+                    overRelay = false
+                )
                 return
             }
 
@@ -652,6 +682,7 @@ class AirBridgeService : Service() {
                 .firstOrNull { it.id == received.transferId }
             if (item != null && item.filesDone >= item.filesTotal) {
                 pendingOffers.remove(received.transferId)
+                offerPurposes.remove(received.transferId)
                 container.fileTransferService.unregisterOffer(received.transferId)
                 incomingCompletedBytes.remove(received.transferId)
                 incomingTrackers.remove(received.transferId)
@@ -668,6 +699,12 @@ class AirBridgeService : Service() {
             if (activeTransferId != null) {
                 incomingCompletedBytes.remove(activeTransferId)
                 incomingTrackers.remove(activeTransferId)
+                if (offerPurposes.remove(activeTransferId) == FileTransferPurpose.CLIPBOARD_IMAGE) {
+                    pendingOffers.remove(activeTransferId)
+                    container.fileTransferService.unregisterOffer(activeTransferId)
+                    container.state.setError(error.message ?: "Image clipboard receive failed")
+                    return
+                }
             }
             container.state.failActiveIncoming(error.message ?: "File transfer failed")
         } finally {
@@ -1125,8 +1162,10 @@ class AirBridgeService : Service() {
             }
             .map { it.id }
             .toSet()
-        return activeOutgoingRelayTransfers.any { it in activeIds } ||
-            relayOfferedTransfers.any { it in activeIds }
+        return activeOutgoingRelayTransfers.any { it in activeIds || outgoingFiles.containsKey(it) } ||
+            relayOfferedTransfers.any {
+                it in activeIds || offerPurposes[it] == FileTransferPurpose.CLIPBOARD_IMAGE
+            }
     }
 
     private fun yieldRelayIfIdle() {
@@ -1472,6 +1511,7 @@ class AirBridgeService : Service() {
             return
         }
         container.echoGuard.record(payload.text)
+        recordTextClipboardHistory(payload.text, TransferDirection.INCOMING)
         try {
             manager.setPrimaryClip(ClipData.newPlainText(CLIPBOARD_LABEL, payload.text))
         } catch (_: Exception) {
@@ -1479,12 +1519,41 @@ class AirBridgeService : Service() {
         }
     }
 
-    private fun readClipboardText(): String? = try {
-        val manager = getSystemService(ClipboardManager::class.java)
-        manager.primaryClip?.takeIf { it.itemCount > 0 }
-            ?.getItemAt(0)?.coerceToText(this)?.toString()
-    } catch (_: Exception) {
-        null
+    private fun recordTextClipboardHistory(text: String, direction: TransferDirection) {
+        if (text.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val isOtp = OtpExtractor.extract(text) != null
+        container.state.recordClipboardEntry(
+            ClipboardHistoryEntry(
+                kind = if (isOtp) ClipboardEntryKind.OTP else ClipboardEntryKind.TEXT,
+                direction = direction,
+                text = text,
+                createdAt = now,
+                expiresAt = if (isOtp) now + AirBridgeState.OTP_HISTORY_TTL_MILLIS else null
+            )
+        )
+    }
+
+    private fun isImageClip(clip: ClipData, item: ClipData.Item): Boolean {
+        val uri = item.uri ?: return false
+        if (contentResolver.getType(uri)?.startsWith("image/") == true) return true
+        val desc = clip.description
+        for (index in 0 until desc.mimeTypeCount) {
+            if (desc.getMimeType(index)?.startsWith("image/") == true) return true
+        }
+        return false
+    }
+
+    private fun readClipboardText(): String? {
+        return try {
+            val manager = getSystemService(ClipboardManager::class.java)
+            val clip = manager.primaryClip?.takeIf { it.itemCount > 0 } ?: return null
+            val item = clip.getItemAt(0)
+            if (item.text == null && isImageClip(clip, item)) return null
+            item.coerceToText(this)?.toString()
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private suspend fun clipboardLoop() {
@@ -1498,6 +1567,7 @@ class AirBridgeService : Service() {
             last = text
             if (container.echoGuard.shouldSuppress(text)) continue
             container.echoGuard.record(text)
+            recordTextClipboardHistory(text, TransferDirection.OUTGOING)
             sendPayload(ClipboardSetPayload(text))
         }
     }
@@ -1575,9 +1645,14 @@ class AirBridgeService : Service() {
     // MARK: Files
 
     private suspend fun handleFileOffer(offer: FileOfferPayload) {
+        if (offer.purpose == FileTransferPurpose.CLIPBOARD_IMAGE) {
+            handleClipboardImageOffer(offer)
+            return
+        }
         cancelledTransfers.remove(offer.transferId)
         incomingCompletedBytes.remove(offer.transferId)
         incomingTrackers.remove(offer.transferId)
+        offerPurposes[offer.transferId] = offer.purpose
         pendingOffers[offer.transferId] = offer
         container.fileTransferService.registerOffer(offer)
         relayFileReceiver.registerOffer(offer)
@@ -1602,6 +1677,119 @@ class AirBridgeService : Service() {
         }
     }
 
+    private suspend fun handleClipboardImageOffer(offer: FileOfferPayload) {
+        val rejectReason = when {
+            !container.preferences.clipboardSync.value -> FileRejectReason.DECLINED
+            offer.files.size != 1 -> FileRejectReason.DECLINED
+            offer.files[0].size > MAX_CLIPBOARD_IMAGE_BYTES -> FileRejectReason.TOO_LARGE
+            else -> null
+        }
+        if (rejectReason != null) {
+            sendFileResponse(FileRejectPayload(offer.transferId, rejectReason), offer.transferId)
+            relayOfferedTransfers.remove(offer.transferId)
+            yieldRelayIfIdle()
+            return
+        }
+
+        cancelledTransfers.remove(offer.transferId)
+        incomingCompletedBytes.remove(offer.transferId)
+        incomingTrackers.remove(offer.transferId)
+        offerPurposes[offer.transferId] = offer.purpose
+        pendingOffers[offer.transferId] = offer
+        container.fileTransferService.registerOffer(offer)
+        relayFileReceiver.registerOffer(offer)
+
+        val file = offer.files[0]
+        val accepted = listOf(
+            AcceptedFile(
+                fileId = file.fileId,
+                transferToken = container.fileTransferService.tokenStore
+                    .issue(offer.transferId, file.fileId).token
+            )
+        )
+        sendFileResponse(FileAcceptPayload(offer.transferId, accepted), offer.transferId)
+    }
+
+    private suspend fun completeIncomingClipboardImage(
+        transferId: String,
+        fileId: String,
+        source: File,
+        sha256: String,
+        overRelay: Boolean
+    ) {
+        val safeName = FilenameSanitizer.sanitize(source.name.ifEmpty { "clipboard-image.png" })
+        val target = FilenameSanitizer.availablePath(
+            "clip-${System.currentTimeMillis()}-$safeName",
+            clipboardCacheDir.toPath()
+        ).toFile()
+        try {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING
+            )
+        } catch (_: Exception) {
+            source.copyTo(target, overwrite = true)
+            runCatching { source.delete() }
+        }
+        pruneClipboardCache()
+
+        val computedHash = sha256.ifEmpty { FileTransferService.hashFile(target.toPath()) }
+        container.echoGuard.recordHash(computedHash)
+
+        val contentUri = runCatching {
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", target)
+        }.getOrNull()
+        if (contentUri != null) {
+            try {
+                val manager = getSystemService(ClipboardManager::class.java)
+                manager.setPrimaryClip(
+                    ClipData.newUri(contentResolver, CLIPBOARD_IMAGE_LABEL, contentUri)
+                )
+            } catch (_: Exception) {
+                // Clipboard access can be denied while in the background.
+            }
+        }
+
+        container.state.recordClipboardEntry(
+            ClipboardHistoryEntry(
+                kind = ClipboardEntryKind.IMAGE,
+                direction = TransferDirection.INCOMING,
+                imagePath = target.absolutePath
+            )
+        )
+
+        val completePayload = FileCompletePayload(
+            transferId = transferId,
+            fileId = fileId,
+            ok = true,
+            sha256 = computedHash
+        )
+        if (overRelay) {
+            runCatching { sendRelayPayload(completePayload) }
+        } else {
+            sendPayload(completePayload)
+        }
+
+        offerPurposes.remove(transferId)
+        pendingOffers.remove(transferId)
+        container.fileTransferService.unregisterOffer(transferId)
+        runCatching { relayFileReceiver.unregisterOffer(UUID.fromString(transferId)) }
+        relayOfferedTransfers.remove(transferId)
+        incomingCompletedBytes.remove(transferId)
+        incomingTrackers.remove(transferId)
+        cancelledTransfers.remove(transferId)
+        if (overRelay) yieldRelayIfIdle()
+    }
+
+    private fun pruneClipboardCache() {
+        val files = clipboardCacheDir.listFiles()?.filter { it.isFile } ?: return
+        if (files.size <= MAX_CLIPBOARD_CACHE_FILES) return
+        files.sortedByDescending { it.lastModified() }
+            .drop(MAX_CLIPBOARD_CACHE_FILES)
+            .forEach { runCatching { it.delete() } }
+    }
+
     private suspend fun acceptFileOffer(transferId: String) {
         val offer = pendingOffers[transferId] ?: return
         val accepted = offer.files.map { file ->
@@ -1620,6 +1808,7 @@ class AirBridgeService : Service() {
     private suspend fun declineFileOffer(transferId: String) {
         sendFileResponse(FileRejectPayload(transferId, FileRejectReason.DECLINED), transferId)
         pendingOffers.remove(transferId)
+        offerPurposes.remove(transferId)
         container.fileTransferService.unregisterOffer(transferId)
         runCatching { relayFileReceiver.unregisterOffer(UUID.fromString(transferId)) }
         relayOfferedTransfers.remove(transferId)
@@ -1677,6 +1866,7 @@ class AirBridgeService : Service() {
         container.fileTransferService.tokenStore.revokeTransfer(transferId)
         container.fileTransferService.unregisterOffer(transferId)
         pendingOffers.remove(transferId)
+        offerPurposes.remove(transferId)
         outgoingFiles.remove(transferId)
         completedFiles.remove(transferId)
         incomingCompletedBytes.remove(transferId)
@@ -2017,26 +2207,44 @@ class AirBridgeService : Service() {
         }
         val transferId = chunk.transferId.toString()
         if (transferId in cancelledTransfers) return
+        val isClipboardImage = offerPurposes[transferId] == FileTransferPurpose.CLIPBOARD_IMAGE
         try {
-            val total = container.state.transfers.value
-                .firstOrNull { it.id == transferId }?.totalBytes
-                ?: pendingOffers[transferId]?.files?.sumOf { it.size }
-                ?: 0L
-            val tracker = incomingTrackers.getOrPut(transferId) {
-                TransferProgressTracker(total) { bytes, rate ->
-                    updateTransferProgress(transferId, bytes, rate)
+            val tracker = if (isClipboardImage) {
+                null
+            } else {
+                val total = container.state.transfers.value
+                    .firstOrNull { it.id == transferId }?.totalBytes
+                    ?: pendingOffers[transferId]?.files?.sumOf { it.size }
+                    ?: 0L
+                incomingTrackers.getOrPut(transferId) {
+                    TransferProgressTracker(total) { bytes, rate ->
+                        updateTransferProgress(transferId, bytes, rate)
+                    }
                 }
             }
             val completed = relayFileReceiver.ingest(
                 chunk,
                 container.incomingDirectory.toPath()
             )
-            val base = incomingCompletedBytes[transferId] ?: 0L
-            tracker.update(base + chunk.offset + chunk.data.size, force = chunk.isLastChunk)
+            if (tracker != null) {
+                val base = incomingCompletedBytes[transferId] ?: 0L
+                tracker.update(base + chunk.offset + chunk.data.size, force = chunk.isLastChunk)
+            }
             if (completed == null) return
 
             if (transferId in cancelledTransfers) {
                 runCatching { Files.deleteIfExists(completed.path) }
+                return
+            }
+
+            if (isClipboardImage) {
+                completeIncomingClipboardImage(
+                    transferId = transferId,
+                    fileId = completed.fileId.toString(),
+                    source = completed.path.toFile(),
+                    sha256 = completed.sha256,
+                    overRelay = true
+                )
                 return
             }
 
@@ -2102,6 +2310,7 @@ class AirBridgeService : Service() {
                 // The relay may have dropped; the transfer is already marked failed.
             }
             pendingOffers.remove(transferId)
+            offerPurposes.remove(transferId)
             container.fileTransferService.unregisterOffer(transferId)
             relayFileReceiver.unregisterOffer(chunk.transferId)
             relayOfferedTransfers.remove(transferId)
@@ -2115,6 +2324,7 @@ class AirBridgeService : Service() {
         val item = container.state.transfers.value.firstOrNull { it.id == transferId } ?: return
         if (item.filesDone < item.filesTotal) return
         pendingOffers.remove(transferId)
+        offerPurposes.remove(transferId)
         container.fileTransferService.unregisterOffer(transferId)
         relayFileReceiver.unregisterOffer(UUID.fromString(transferId))
         relayOfferedTransfers.remove(transferId)
@@ -2174,6 +2384,208 @@ class AirBridgeService : Service() {
         }
     }
 
+    private suspend fun sendClipboardImage(uri: Uri) {
+        val mode = container.preferences.transportMode.value
+        val controlSession = if (allowsLan(mode)) activeSession() else null
+        val relay = if (mode == TransportMode.AUTO || mode == TransportMode.RELAY) {
+            relayTransport?.takeIf { it.isConnected }
+        } else {
+            null
+        }
+        if (controlSession == null && relay == null) {
+            if (mode == TransportMode.BLUETOOTH || bleTransport?.isConnected == true) {
+                container.state.setError("Image clipboard requires LAN or Relay")
+            } else {
+                container.state.setError("Connect to your Mac first")
+            }
+            return
+        }
+        if (controlSession != null &&
+            controlSession.endpoint == null &&
+            endpointFor(controlSession.peer.deviceId) == null
+        ) {
+            container.state.setError("The Mac is not on this network")
+            return
+        }
+
+        val encoded = readAndFitClipboardImage(uri)
+        if (encoded == null) {
+            container.state.setError("Clipboard image could not be read or exceeds 10 MB")
+            return
+        }
+        val (bytes, extension) = encoded
+        val transferId = UUID.randomUUID().toString()
+        val fileId = UUID.randomUUID().toString()
+        val fileName = "clipboard-${System.currentTimeMillis()}.$extension"
+        val cachedFile = File(clipboardCacheDir, fileName)
+        cachedFile.writeBytes(bytes)
+        pruneClipboardCache()
+
+        val sha256 = FileTransferService.hashFile(cachedFile.toPath())
+        container.echoGuard.recordHash(sha256)
+        container.state.recordClipboardEntry(
+            ClipboardHistoryEntry(
+                kind = ClipboardEntryKind.IMAGE,
+                direction = TransferDirection.OUTGOING,
+                imagePath = cachedFile.absolutePath
+            )
+        )
+
+        val prepared = PreparedFile(
+            fileId = fileId,
+            name = fileName,
+            size = cachedFile.length(),
+            sha256 = sha256,
+            file = cachedFile
+        )
+        outgoingFiles[transferId] = mapOf(fileId to prepared)
+        val offer = FileOfferPayload(
+            transferId = transferId,
+            files = listOf(
+                OfferedFile(
+                    fileId = fileId,
+                    name = fileName,
+                    size = prepared.size,
+                    sha256 = sha256
+                )
+            ),
+            purpose = FileTransferPurpose.CLIPBOARD_IMAGE
+        )
+        val response = CompletableDeferred<PacketPayload>()
+        pendingResponses[transferId] = response
+        val isRelayTransfer = controlSession == null
+
+        if (controlSession != null) {
+            sendPayload(offer, controlSession)
+        } else {
+            activeOutgoingRelayTransfers.add(transferId)
+            try {
+                relay!!.send(ControlEnvelope.create(offer))
+            } catch (error: Exception) {
+                activeOutgoingRelayTransfers.remove(transferId)
+                pendingResponses.remove(transferId)
+                outgoingFiles.remove(transferId)
+                container.state.setError(error.message ?: "Relay send failed")
+                return
+            }
+        }
+
+        try {
+            val reply = withTimeoutOrNull(30_000) { response.await() }
+            pendingResponses.remove(transferId)
+            if (reply == null) {
+                container.state.setError("The Mac did not answer the image clipboard offer")
+                return
+            }
+            when (reply) {
+                is FileAcceptPayload -> {
+                    val accepted = reply.files.firstOrNull { it.fileId == fileId } ?: return
+                    if (controlSession != null) {
+                        sendOneBulkFile(
+                            controlSession = controlSession,
+                            transferId = transferId,
+                            accepted = accepted,
+                            prepared = prepared,
+                            onProgress = {},
+                            isCancelled = { false }
+                        )
+                    } else {
+                        val noOpTracker = TransferProgressTracker(prepared.size) { _, _ -> }
+                        sendAcceptedFilesOverRelay(relay!!, transferId, reply, noOpTracker)
+                    }
+                }
+
+                is FileRejectPayload ->
+                    container.state.setError("The Mac declined the image clipboard (${reply.reason.wire})")
+
+                else -> Unit
+            }
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            container.state.setError(error.message ?: "Image clipboard send failed")
+        } finally {
+            pendingResponses.remove(transferId)
+            outgoingFiles.remove(transferId)
+            if (isRelayTransfer) {
+                activeOutgoingRelayTransfers.remove(transferId)
+                yieldRelayIfIdle()
+            }
+        }
+    }
+
+    private fun readAndFitClipboardImage(uri: Uri): Pair<ByteArray, String>? {
+        val mime = contentResolver.getType(uri)?.lowercase().orEmpty()
+        val initialExt = when (mime) {
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            else -> "jpg"
+        }
+        val raw = contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > MAX_RAW_CLIPBOARD_IMAGE_BYTES) return null
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        } ?: return null
+
+        if (raw.isEmpty()) return null
+        if (raw.size <= MAX_CLIPBOARD_IMAGE_BYTES) return raw to initialExt
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sampleSize = 1
+        while ((bounds.outWidth / sampleSize) > 2560 || (bounds.outHeight / sampleSize) > 2560) {
+            sampleSize *= 2
+        }
+        var bitmap = BitmapFactory.decodeByteArray(
+            raw,
+            0,
+            raw.size,
+            BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        ) ?: return null
+
+        try {
+            if (initialExt == "png") {
+                val pngBytes = compressBitmap(bitmap, Bitmap.CompressFormat.PNG, 100)
+                if (pngBytes.size <= MAX_CLIPBOARD_IMAGE_BYTES) return pngBytes to "png"
+            }
+            for (scaleStep in 0..3) {
+                for (quality in intArrayOf(90, 80, 70, 60, 50, 40)) {
+                    val jpgBytes = compressBitmap(bitmap, Bitmap.CompressFormat.JPEG, quality)
+                    if (jpgBytes.size <= MAX_CLIPBOARD_IMAGE_BYTES) return jpgBytes to "jpg"
+                }
+                if (scaleStep < 3) {
+                    val nextWidth = (bitmap.width * 0.75f).toInt().coerceAtLeast(1)
+                    val nextHeight = (bitmap.height * 0.75f).toInt().coerceAtLeast(1)
+                    val scaled = Bitmap.createScaledBitmap(bitmap, nextWidth, nextHeight, true)
+                    if (scaled !== bitmap) bitmap.recycle()
+                    bitmap = scaled
+                }
+            }
+            return null
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun compressBitmap(
+        bitmap: Bitmap,
+        format: Bitmap.CompressFormat,
+        quality: Int
+    ): ByteArray = ByteArrayOutputStream().use { out ->
+        bitmap.compress(format, quality, out)
+        out.toByteArray()
+    }
+
     private fun prepareOutgoing(uri: Uri): PreparedFile? {
         val name = displayName(uri) ?: "shared_file"
         val directory = File(cacheDir, "outgoing").apply { mkdirs() }
@@ -2218,13 +2630,21 @@ class AirBridgeService : Service() {
         when (command) {
             is ServiceCommand.Send -> {
                 val payload = command.payload
-                if (payload is ClipboardSetPayload) container.echoGuard.record(payload.text)
+                if (payload is ClipboardSetPayload) {
+                    container.echoGuard.record(payload.text)
+                    recordTextClipboardHistory(payload.text, TransferDirection.OUTGOING)
+                }
                 sendPayload(payload)
             }
 
             is ServiceCommand.SendFiles -> scope.launch {
                 runCatching { sendFiles(command.uris) }
                     .onFailure { container.state.setError(it.message ?: "File send failed") }
+            }
+
+            is ServiceCommand.SendClipboardImage -> scope.launch {
+                runCatching { sendClipboardImage(command.uri) }
+                    .onFailure { container.state.setError(it.message ?: "Image clipboard send failed") }
             }
             is ServiceCommand.AcceptFileOffer -> acceptFileOffer(command.transferId)
             is ServiceCommand.DeclineFileOffer -> declineFileOffer(command.transferId)
@@ -2408,6 +2828,10 @@ class AirBridgeService : Service() {
         private const val PROGRESS_THROTTLE_NANOS = 150_000_000L
         const val ACTION_STOP_RING = "dev.airbridge.app.action.STOP_RING"
         private const val CLIPBOARD_LABEL = "AirBridge"
+        private const val CLIPBOARD_IMAGE_LABEL = "AirBridge Image"
+        private const val MAX_CLIPBOARD_IMAGE_BYTES = 10 * 1024 * 1024
+        private const val MAX_RAW_CLIPBOARD_IMAGE_BYTES = 50 * 1024 * 1024
+        private const val MAX_CLIPBOARD_CACHE_FILES = 20
         private const val MISSING_RELAY_URL_ERROR = "Set a Relay URL in Settings first"
         private const val RELAY_FILE_COMPLETE_TIMEOUT_MILLIS = 30_000L
         private const val LAN_KEEPALIVE_INTERVAL_MILLIS = 10_000L

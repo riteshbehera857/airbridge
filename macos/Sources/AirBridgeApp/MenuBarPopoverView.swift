@@ -27,6 +27,7 @@ struct MenuBarPopoverView: View {
                     dropZone
                     transfersSection
                     notificationsSection
+                    clipboardHistorySection
                     if let error = controller.lastError {
                         Text(error)
                             .font(.caption)
@@ -282,6 +283,27 @@ struct MenuBarPopoverView: View {
         }
     }
 
+    // MARK: Clipboard history
+
+    @ViewBuilder
+    private var clipboardHistorySection: some View {
+        let entries = Array(controller.clipboardHistory.filter { !$0.isExpired() }.prefix(5))
+        if !entries.isEmpty {
+            HStack {
+                sectionHeader("Clipboard History", systemImage: "doc.on.clipboard")
+                Spacer()
+                Button("Clear") {
+                    controller.clearClipboardHistory()
+                }
+                .buttonStyle(.link)
+                .font(.caption2)
+            }
+            ForEach(entries) { entry in
+                ClipboardHistoryRow(entry: entry)
+            }
+        }
+    }
+
     private func sectionHeader(_ title: String, systemImage: String) -> some View {
         Label(title, systemImage: systemImage)
             .font(.caption.weight(.semibold))
@@ -471,6 +493,144 @@ private struct NotificationRow: View {
     private var timeLabel: String {
         Date(timeIntervalSince1970: TimeInterval(notification.postedAt) / 1000)
             .formatted(date: .omitted, time: .shortened)
+    }
+}
+
+// MARK: - Clipboard history row
+
+private struct ClipboardHistoryRow: View {
+    private var _controller = EnvironmentObject<AppController>()
+    private var controller: AppController { _controller.wrappedValue }
+
+    let entry: ClipboardHistoryEntry
+
+    var body: some View {
+        HStack(spacing: 8) {
+            contentPreview
+            Spacer(minLength: 4)
+            HStack(spacing: 6) {
+                Button {
+                    controller.copyHistoryEntry(entry)
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Copy to clipboard")
+
+                Button {
+                    controller.togglePinHistoryEntry(entry)
+                } label: {
+                    Image(systemName: entry.pinned ? "pin.fill" : "pin")
+                        .font(.caption)
+                        .foregroundStyle(entry.pinned ? Color.accentColor : .secondary)
+                }
+                .buttonStyle(.plain)
+                .help(entry.pinned ? "Unpin" : "Pin")
+
+                if controller.status.isConnected {
+                    Button {
+                        controller.sendHistoryEntry(entry)
+                    } label: {
+                        Image(systemName: "paperplane")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Send to phone")
+                }
+            }
+        }
+        .padding(10)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    @ViewBuilder
+    private var contentPreview: some View {
+        HStack(spacing: 8) {
+            switch entry.kind {
+            case .image:
+                imageThumbnail
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Image")
+                        .font(.callout.weight(.medium))
+                    directionLabel
+                }
+            case .otp:
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(entry.text ?? "")
+                            .font(.callout.weight(.semibold).monospaced())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule().fill(Color.accentColor.opacity(0.14))
+                            )
+                            .foregroundStyle(Color.accentColor)
+                            .lineLimit(1)
+                        if let expiresAt = entry.expiresAt {
+                            TimelineView(.periodic(from: .now, by: 1)) { context in
+                                Text(remainingLabel(until: expiresAt, now: context.date))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                        }
+                    }
+                    directionLabel
+                }
+            case .text:
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.text ?? "")
+                        .font(.callout)
+                        .lineLimit(2)
+                    directionLabel
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var imageThumbnail: some View {
+        if let url = entry.imageURL, let nsImage = NSImage(contentsOf: url) {
+            Image(nsImage: nsImage)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: 36, height: 36)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        } else {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.primary.opacity(0.08))
+                .frame(width: 36, height: 36)
+                .overlay(
+                    Image(systemName: "photo")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                )
+        }
+    }
+
+    private var directionLabel: some View {
+        HStack(spacing: 4) {
+            Image(systemName: entry.direction == .incoming ? "arrow.down.left" : "arrow.up.right")
+            Text(entry.direction == .incoming ? "From phone" : "Sent")
+            if entry.pinned {
+                Text("· Pinned")
+            }
+        }
+        .font(.caption2)
+        .foregroundStyle(.tertiary)
+    }
+
+    private func remainingLabel(until expiresAt: Date, now: Date) -> String {
+        let remaining = max(0, Int(expiresAt.timeIntervalSince(now).rounded(.up)))
+        if remaining >= 60 {
+            let minutes = remaining / 60
+            let seconds = remaining % 60
+            return String(format: "%d:%02d", minutes, seconds)
+        }
+        return "\(remaining)s"
     }
 }
 

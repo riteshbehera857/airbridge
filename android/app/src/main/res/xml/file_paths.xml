@@ -3,4 +3,5 @@
     <external-files-path name="external_downloads" path="Download/AirBridge/" />
     <files-path name="internal_downloads" path="downloads/AirBridge/" />
     <external-path name="public_downloads" path="Download/AirBridge/" />
+    <cache-path name="clipboard_images" path="clipboard-cache/" />
 </paths>

@@ -615,26 +615,46 @@ extension OfferedFile: Codable {
     }
 }
 
+public enum FileTransferPurpose: String, Codable, CaseIterable, Sendable {
+    case file
+    case clipboardImage = "clipboard_image"
+    case cameraCapture = "camera_capture"
+}
+
 public struct FileOfferPayload: Equatable, Sendable {
     public var transferId: UUID
     public var files: [OfferedFile]
+    public var purpose: FileTransferPurpose
 
-    public init(transferId: UUID, files: [OfferedFile]) {
+    public init(
+        transferId: UUID,
+        files: [OfferedFile],
+        purpose: FileTransferPurpose = .file
+    ) {
         self.transferId = transferId
         self.files = files
+        self.purpose = purpose
     }
 
     private enum CodingKeys: String, CodingKey {
-        case transferId, files
+        case transferId, files, purpose
     }
 }
 
 extension FileOfferPayload: Codable {
     public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["transferId", "files", "purpose"])
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        try StrictCoding.ensureOnly(container, allowed: ["transferId", "files"])
         transferId = try container.decodeCanonicalUUID(forKey: .transferId)
         files = try container.decode([OfferedFile].self, forKey: .files)
+        if container.contains(.purpose) {
+            if try container.decodeNil(forKey: .purpose) {
+                throw ProtocolError.invalidField("purpose")
+            }
+            purpose = try container.decode(FileTransferPurpose.self, forKey: .purpose)
+        } else {
+            purpose = .file
+        }
         guard (1...256).contains(files.count) else {
             throw ProtocolError.invalidField("files")
         }
@@ -647,6 +667,9 @@ extension FileOfferPayload: Codable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encodeCanonicalUUID(transferId, forKey: .transferId)
         try container.encode(files, forKey: .files)
+        if purpose != .file {
+            try container.encode(purpose, forKey: .purpose)
+        }
     }
 }
 

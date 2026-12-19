@@ -682,17 +682,85 @@ struct RelayCoordinatorTests {
         pasteboard.changeCount += 1
         #expect(monitor.pollOnce() == "another local copy")
     }
+
+    @Test("Clipboard monitor handles images, suppresses echoes, and enforces 10 MiB cap")
+    @MainActor
+    func clipboardMonitorImages() {
+        let pasteboard = MockPasteboard()
+        let clock = ManualClock()
+        let monitor = ClipboardMonitor(
+            pasteboard: pasteboard,
+            echoGuard: ClipboardEchoGuard(ttl: 5, clock: { clock.now })
+        )
+
+        var receivedImages: [Data] = []
+        monitor.onImageChange = { receivedImages.append($0) }
+
+        let localPNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01])
+        pasteboard.text = nil
+        pasteboard.imagePNG = localPNG
+        pasteboard.changeCount += 1
+        #expect(monitor.pollOnce() == nil)
+        #expect(receivedImages == [localPNG])
+
+        // No changeCount bump -> no duplicate callback.
+        monitor.pollOnce()
+        #expect(receivedImages.count == 1)
+
+        // Same image re-copied within TTL -> suppressed.
+        pasteboard.changeCount += 1
+        monitor.pollOnce()
+        #expect(receivedImages.count == 1)
+
+        // Remote image write must not be re-broadcast.
+        let remotePNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x02])
+        monitor.applyRemoteImage(remotePNG)
+        #expect(pasteboard.imagePNG == remotePNG)
+        monitor.pollOnce()
+        #expect(receivedImages.count == 1)
+
+        // Image exceeding 10 MiB cap is rejected.
+        let oversized = Data(repeating: 0x42, count: ClipboardMonitor.maxClipboardImageBytes + 1)
+        pasteboard.imagePNG = oversized
+        pasteboard.changeCount += 1
+        monitor.pollOnce()
+        #expect(receivedImages.count == 1)
+
+        // Text takes precedence over image when both are present.
+        let anotherPNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x03])
+        pasteboard.imagePNG = anotherPNG
+        pasteboard.text = "hello"
+        pasteboard.changeCount += 1
+        #expect(monitor.pollOnce() == "hello")
+        #expect(receivedImages.count == 1)
+
+        // Empty text falls back to image.
+        pasteboard.text = ""
+        pasteboard.changeCount += 1
+        #expect(monitor.pollOnce() == nil)
+        #expect(receivedImages == [localPNG, anotherPNG])
+    }
 }
 
 @MainActor
 final class MockPasteboard: ClipboardPasteboard {
     var changeCount: Int = 0
     var text: String?
+    var imagePNG: Data?
 
     func readString() -> String? { text }
 
     func writeString(_ string: String) {
         text = string
+        imagePNG = nil
+        changeCount += 1
+    }
+
+    func readImagePNG() -> Data? { imagePNG }
+
+    func writeImagePNG(_ data: Data) {
+        text = nil
+        imagePNG = data
         changeCount += 1
     }
 }

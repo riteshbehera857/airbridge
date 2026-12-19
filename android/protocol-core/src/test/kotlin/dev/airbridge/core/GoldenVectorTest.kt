@@ -261,6 +261,64 @@ class GoldenVectorTest {
     }
 
     @Test
+    fun fileOfferPurposeValidation() {
+        val transferId = "6f9d2a4e-8b1c-4e7a-9d3f-2c5b8a1e4f60"
+        val file = OfferedFile(
+            fileId = "b2e4c6a8-1d3f-4b5a-8c7e-9f0a1b2c3d4e",
+            name = "clip.png",
+            size = 1024,
+            sha256 = "58fcf806ef186ad5be047b0519b0561964141e1c3b385e7ef8aa5c52d0d19dac"
+        )
+        val filesJson = """[{"fileId":"${file.fileId}","name":"${file.name}","size":${file.size},"sha256":"${file.sha256}"}]"""
+
+        val defaultOffer = FileOfferPayload(transferId = transferId, files = listOf(file))
+        assertEquals(FileTransferPurpose.FILE, defaultOffer.purpose)
+        val defaultJson = Json.encodeToString(FileOfferPayload.serializer(), defaultOffer)
+        assertFalse(defaultJson.contains("purpose"), "default file purpose must be omitted: $defaultJson")
+        assertEquals(defaultOffer, Json.decodeFromString(FileOfferPayload.serializer(), defaultJson))
+        assertEquals(defaultOffer, vectorJson.decodeFromString(FileOfferPayload.serializer(), defaultJson))
+
+        val explicitFileJson = """{"transferId":"$transferId","files":$filesJson,"purpose":"file"}"""
+        val decodedExplicitFile = Json.decodeFromString(FileOfferPayload.serializer(), explicitFileJson)
+        assertEquals(FileTransferPurpose.FILE, decodedExplicitFile.purpose)
+        val reencodedExplicitFile = Json.encodeToString(FileOfferPayload.serializer(), decodedExplicitFile)
+        assertFalse(reencodedExplicitFile.contains("purpose"), "file purpose must be omitted: $reencodedExplicitFile")
+
+        for (purpose in listOf(FileTransferPurpose.CLIPBOARD_IMAGE, FileTransferPurpose.CAMERA_CAPTURE)) {
+            val offer = FileOfferPayload(transferId = transferId, files = listOf(file), purpose = purpose)
+            val encoded = Json.encodeToString(FileOfferPayload.serializer(), offer)
+            assertTrue(encoded.contains(""""purpose":"${purpose.wire}""""), "missing purpose in $encoded")
+            assertEquals(offer, Json.decodeFromString(FileOfferPayload.serializer(), encoded))
+
+            val envelope = ControlEnvelope.create(offer)
+            val canonical = envelope.canonicalJsonString()
+            val decoded = ControlEnvelope.decode(canonical)
+            assertEquals(envelope, decoded)
+            assertEquals(purpose, (decoded.payload as FileOfferPayload).purpose)
+        }
+
+        val invalidPurposes = listOf(
+            """{"transferId":"$transferId","files":$filesJson,"purpose":null}""",
+            """{"transferId":"$transferId","files":$filesJson,"purpose":""}""",
+            """{"transferId":"$transferId","files":$filesJson,"purpose":"unknown"}""",
+            """{"transferId":"$transferId","files":$filesJson,"purpose":123}"""
+        )
+        for (raw in invalidPurposes) {
+            assertThrows<ProtocolException>("expected reject for $raw") {
+                Json.decodeFromString(FileOfferPayload.serializer(), raw)
+            }
+            assertThrows<ProtocolException>("expected reject with ignoreUnknownKeys for $raw") {
+                vectorJson.decodeFromString(FileOfferPayload.serializer(), raw)
+            }
+        }
+
+        val extraField =
+            """{"v":1,"id":"00000000-0000-4000-8000-000000000013","ts":1797465600013,"type":"file_offer","payload":{"transferId":"$transferId","files":$filesJson,"purpose":"clipboard_image","extra":true}}"""
+        assertThrows<ProtocolException> { ControlEnvelope.decode(extraField) }
+        assertThrows<ProtocolException> { vectorJson.decodeFromString(ControlEnvelope.serializer(), extraField) }
+    }
+
+    @Test
     fun transferTokenStoreRevokeTransfer() {
         val store = TransferTokenStore()
         val t1 = "6f9d2a4e-8b1c-4e7a-9d3f-2c5b8a1e4f60"

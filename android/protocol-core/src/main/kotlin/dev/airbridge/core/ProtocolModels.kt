@@ -3,6 +3,7 @@ package dev.airbridge.core
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.descriptors.buildClassSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
@@ -285,6 +286,22 @@ enum class FileRejectReason(val wire: String) {
 }
 
 @Serializable
+enum class FileTransferPurpose(val wire: String) {
+    @SerialName("file")
+    FILE("file"),
+
+    @SerialName("clipboard_image")
+    CLIPBOARD_IMAGE("clipboard_image"),
+
+    @SerialName("camera_capture")
+    CAMERA_CAPTURE("camera_capture");
+
+    companion object {
+        fun fromWire(wire: String): FileTransferPurpose? = entries.firstOrNull { it.wire == wire }
+    }
+}
+
+@Serializable
 enum class RingAction(val wire: String) {
     @SerialName("start")
     START("start"),
@@ -546,10 +563,11 @@ data class OfferedFile(
     }
 }
 
-@Serializable
+@Serializable(with = FileOfferPayloadSerializer::class)
 data class FileOfferPayload(
     val transferId: String,
-    val files: List<OfferedFile>
+    val files: List<OfferedFile>,
+    val purpose: FileTransferPurpose = FileTransferPurpose.FILE
 ) : PacketPayload {
     init {
         ProtocolValidation.requireCanonicalUuid(transferId, "transferId")
@@ -560,6 +578,66 @@ data class FileOfferPayload(
     }
 
     override val type: PacketType get() = PacketType.FILE_OFFER
+}
+
+internal object FileOfferPayloadSerializer : KSerializer<FileOfferPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.FileOfferPayload")
+
+    override fun serialize(encoder: Encoder, value: FileOfferPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("FileOfferPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("transferId", value.transferId)
+                put(
+                    "files",
+                    jsonEncoder.json.encodeToJsonElement(
+                        ListSerializer(OfferedFile.serializer()),
+                        value.files
+                    )
+                )
+                if (value.purpose != FileTransferPurpose.FILE) {
+                    put("purpose", value.purpose.wire)
+                }
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): FileOfferPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("FileOfferPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("file_offer payload must be a JSON object")
+
+        val allowed = setOf("transferId", "files", "purpose")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val transferId = (obj["transferId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field transferId")
+        val filesElement = obj["files"] as? JsonArray
+            ?: throw ProtocolException("invalid field files")
+        val files = try {
+            jsonDecoder.json.decodeFromJsonElement(
+                ListSerializer(OfferedFile.serializer()),
+                filesElement
+            )
+        } catch (error: ProtocolException) {
+            throw error
+        } catch (error: Exception) {
+            throw ProtocolException("invalid field files: ${error.message}")
+        }
+        val purpose = if ("purpose" in obj) {
+            val wirePurpose = (obj["purpose"] as? JsonPrimitive)?.asStringOrNull()
+                ?: throw ProtocolException("invalid field purpose")
+            FileTransferPurpose.fromWire(wirePurpose)
+                ?: throw ProtocolException("invalid field purpose")
+        } else {
+            FileTransferPurpose.FILE
+        }
+        return FileOfferPayload(transferId = transferId, files = files, purpose = purpose)
+    }
 }
 
 @Serializable

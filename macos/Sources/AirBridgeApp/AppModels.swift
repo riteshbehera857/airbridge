@@ -226,6 +226,55 @@ struct PendingPairRequest: Identifiable, Equatable, Sendable {
     }
 }
 
+// MARK: - Clipboard history
+
+struct ClipboardHistoryEntry: Identifiable, Equatable, Sendable {
+    enum Kind: Equatable, Sendable {
+        case text
+        case otp
+        case image
+    }
+
+    enum Direction: Equatable, Sendable {
+        case incoming
+        case outgoing
+    }
+
+    let id: UUID
+    let kind: Kind
+    let direction: Direction
+    let text: String?
+    let imageURL: URL?
+    let createdAt: Date
+    let expiresAt: Date?
+    var pinned: Bool
+
+    init(
+        id: UUID = UUID(),
+        kind: Kind,
+        direction: Direction,
+        text: String? = nil,
+        imageURL: URL? = nil,
+        createdAt: Date = Date(),
+        expiresAt: Date? = nil,
+        pinned: Bool = false
+    ) {
+        self.id = id
+        self.kind = kind
+        self.direction = direction
+        self.text = text
+        self.imageURL = imageURL
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt
+        self.pinned = pinned
+    }
+
+    func isExpired(now: Date = Date()) -> Bool {
+        guard let expiresAt else { return false }
+        return now >= expiresAt
+    }
+}
+
 // MARK: - Errors
 
 enum AppError: Error, LocalizedError, Equatable {

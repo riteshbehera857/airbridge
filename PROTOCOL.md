@@ -435,6 +435,11 @@ A `notification_post` with an existing `key` updates the mirrored notification.
 | `files[].name` | string | 1–255 bytes; display name only. |
 | `files[].size` | integer | 0 … 9007199254740991 (2^53−1). |
 | `files[].sha256` | 64 hex | Hash of the file contents. |
+| `purpose` | enum, optional | `"file"` (default, omitted when canonical), `"clipboard_image"`, or `"camera_capture"`. |
+
+When `purpose` is `"file"`, senders MUST omit `"purpose"` from the JSON object so canonical v1
+`file_offer` envelopes stay byte-for-byte identical. Explicit `"purpose": null` and unknown string
+values MUST be rejected.
 
 The receiver may impose a lower size limit and reject with `too_large`.
 
@@ -552,13 +557,26 @@ seconds after `file_accept`. A receiver MUST reject an expired or reused token w
 
 ### 8.1 Clipboard and echo suppression
 
-Each device keeps a bounded set of the SHA-256 hashes of clipboard text it has sent or received
-(capacity at least 16, retention at least 120 seconds).
+Each device keeps a bounded set of the SHA-256 hashes of clipboard payloads (UTF-8 text and image
+bytes) it has sent or received (capacity at least 16, retention at least 120 seconds).
 
-- Before sending, hash the local clipboard text. If the hash is in the set, do not send.
+- Before sending, hash the local clipboard text or PNG bytes. If the hash is in the set, do not
+  send.
 - On receiving `clipboard_set`, verify `sha256`. If it matches the current local clipboard or a
   hash in the set, ignore it (this is the echo loop). Otherwise apply it to the local clipboard
   without re-broadcasting, and record the hash.
+- **Universal image clipboard**: Clipboard images are sent as PNG using `file_offer` with
+  `"purpose": "clipboard_image"` and exactly **one** file entry.
+  - Maximum size is **10 MiB** (`10 * 1024 * 1024` bytes). Larger images are skipped locally and
+    rejected with `file_reject` reason `too_large` by the receiver.
+  - Transport is **LAN or Relay only**; image clipboard sync is skipped silently on BLE-only links.
+  - Receivers auto-accept when clipboard sync is enabled, `files.count == 1`, and `size <= 10 MiB`;
+    otherwise they reply `file_reject` (`declined` or `too_large`).
+  - Received and cached clipboard images are stored in an app-private `clipboard-cache/` directory
+    (never in Downloads, with no Downloads notification, and excluded from regular file transfer
+    history).
+  - Echo suppression uses the SHA-256 of the raw PNG bytes so applying a remote image never
+    re-broadcasts it back to the peer.
 - Never log clipboard contents.
 
 ### 8.2 OTP detection

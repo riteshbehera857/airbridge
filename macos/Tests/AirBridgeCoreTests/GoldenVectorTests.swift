@@ -173,4 +173,56 @@ struct GoldenVectorTests {
             }
         }
     }
+
+    @Test("FileOfferPayload purpose validation")
+    func fileOfferPurposeValidation() throws {
+        let transferId = try #require(UUID(uuidString: "6f9d2a4e-8b1c-4e7a-9d3f-2c5b8a1e4f60"))
+        let fileId = try #require(UUID(uuidString: "b2e4c6a8-1d3f-4b5a-8c7e-9f0a1b2c3d4e"))
+        let hash = String(repeating: "a", count: 64)
+        let file = OfferedFile(fileId: fileId, name: "clip.png", size: 128, sha256: hash)
+
+        // Default `.file` omits `purpose` from canonical JSON.
+        let defaultOffer = FileOfferPayload(transferId: transferId, files: [file])
+        #expect(defaultOffer.purpose == .file)
+        let defaultJSON = try CanonicalJSON.string(defaultOffer)
+        #expect(!defaultJSON.contains("\"purpose\""))
+        let decodedDefault = try JSONDecoder().decode(
+            FileOfferPayload.self,
+            from: Data(defaultJSON.utf8)
+        )
+        #expect(decodedDefault == defaultOffer)
+        #expect(decodedDefault.purpose == .file)
+
+        // `.clipboardImage` and `.cameraCapture` encode and round-trip.
+        for purpose in [FileTransferPurpose.clipboardImage, .cameraCapture] {
+            let offer = FileOfferPayload(transferId: transferId, files: [file], purpose: purpose)
+            let json = try CanonicalJSON.string(offer)
+            #expect(json.contains("\"purpose\":\"\(purpose.rawValue)\""))
+            let decoded = try JSONDecoder().decode(FileOfferPayload.self, from: Data(json.utf8))
+            #expect(decoded == offer)
+            #expect(decoded.purpose == purpose)
+        }
+
+        // Explicit `"purpose": "file"` decodes to `.file`, then omits it on re-encode.
+        let explicitFileJSON = "{\"files\":[{\"fileId\":\"\(fileId.uuidString.lowercased())\",\"name\":\"clip.png\",\"sha256\":\"\(hash)\",\"size\":128}],\"purpose\":\"file\",\"transferId\":\"\(transferId.uuidString.lowercased())\"}"
+        let decodedExplicitFile = try JSONDecoder().decode(
+            FileOfferPayload.self,
+            from: Data(explicitFileJSON.utf8)
+        )
+        #expect(decodedExplicitFile.purpose == .file)
+        #expect(!(try CanonicalJSON.string(decodedExplicitFile)).contains("\"purpose\""))
+
+        // Reject null, unknown strings, empty strings, and unexpected fields.
+        let invalidPayloads = [
+            "{\"transferId\":\"\(transferId.uuidString.lowercased())\",\"files\":[{\"fileId\":\"\(fileId.uuidString.lowercased())\",\"name\":\"clip.png\",\"size\":128,\"sha256\":\"\(hash)\"}],\"purpose\":null}",
+            "{\"transferId\":\"\(transferId.uuidString.lowercased())\",\"files\":[{\"fileId\":\"\(fileId.uuidString.lowercased())\",\"name\":\"clip.png\",\"size\":128,\"sha256\":\"\(hash)\"}],\"purpose\":\"unknown\"}",
+            "{\"transferId\":\"\(transferId.uuidString.lowercased())\",\"files\":[{\"fileId\":\"\(fileId.uuidString.lowercased())\",\"name\":\"clip.png\",\"size\":128,\"sha256\":\"\(hash)\"}],\"purpose\":\"\"}",
+            "{\"transferId\":\"\(transferId.uuidString.lowercased())\",\"files\":[{\"fileId\":\"\(fileId.uuidString.lowercased())\",\"name\":\"clip.png\",\"size\":128,\"sha256\":\"\(hash)\"}],\"purpose\":\"clipboard_image\",\"extra\":true}",
+        ]
+        for raw in invalidPayloads {
+            #expect(throws: (any Error).self, "expected rejection for \(raw)") {
+                try JSONDecoder().decode(FileOfferPayload.self, from: Data(raw.utf8))
+            }
+        }
+    }
 }
