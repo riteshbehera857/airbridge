@@ -13,20 +13,14 @@ import android.os.Build
 import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,47 +32,32 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.BatteryUnknown
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.outlined.BatteryChargingFull
-import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderZip
-import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.NotificationsActive
-import androidx.compose.material.icons.outlined.NotificationsOff
-import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.QrCodeScanner
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.RingVolume
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Upload
-import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material.icons.outlined.Warning
-import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -86,13 +65,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -111,20 +88,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -193,35 +167,19 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+            .padding(horizontal = 20.dp)
+            .padding(top = 12.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(28.dp)
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 4.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Surface(
-                modifier = Modifier.size(40.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Outlined.SwapHoriz,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
             Column(Modifier.weight(1f)) {
                 Text(
                     "AirBridge",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -236,15 +194,15 @@ fun HomeScreen(
             }
             FilledTonalButton(
                 onClick = onScan,
-                shape = RoundedCornerShape(50),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                shape = InlinePillShape,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 Icon(
                     imageVector = Icons.Outlined.QrCodeScanner,
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Text("Pair", style = MaterialTheme.typography.labelLarge)
             }
         }
@@ -274,21 +232,15 @@ fun HomeScreen(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            ActionBentoCard(
-                icon = Icons.Outlined.UploadFile,
-                title = "Send file",
-                subtitle = "Photos, docs, any file",
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            PrimaryActionButton(
+                label = "Send file",
+                emphasized = true,
                 onClick = { filePicker.launch(arrayOf("*/*")) },
                 modifier = Modifier.weight(1f)
             )
-            ActionBentoCard(
-                icon = Icons.Outlined.ContentPaste,
-                title = "Send clipboard",
-                subtitle = "Text or image to Mac",
-                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            PrimaryActionButton(
+                label = "Send clipboard",
+                emphasized = false,
                 onClick = { sendClipboard(context, container, onShowMessage) },
                 modifier = Modifier.weight(1f)
             )
@@ -302,12 +254,8 @@ fun HomeScreen(
             }
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            UtilityPillButton(
-                icon = Icons.Outlined.OpenInBrowser,
+        QuietGroup {
+            UtilityRow(
                 label = "Open link on Mac",
                 onClick = {
                     val clipText = readClipboardText(context)
@@ -322,86 +270,56 @@ fun HomeScreen(
                     } else {
                         showOpenLinkDialog = true
                     }
-                },
-                modifier = Modifier.weight(1f)
+                }
             )
-            UtilityPillButton(
-                icon = Icons.Outlined.History,
-                label = "History",
-                badgeCount = activeHistory.size,
+            GroupDivider()
+            UtilityRow(
+                label = "Clipboard history",
+                count = activeHistory.size,
                 onClick = {
                     container.state.pruneExpiredClipboardEntries()
                     showHistorySheet = true
-                },
-                modifier = Modifier.weight(1f)
+                }
             )
         }
 
         if (discovered.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                SectionHeader("Nearby Macs", count = discovered.size)
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
-                    Column {
-                        discovered.forEachIndexed { index, device ->
-                            DeviceRow(
-                                device = device,
-                                trusted = trustedPeers.any { it.deviceId == device.deviceId },
-                                onConnect = {
-                                    container.submit(
-                                        ServiceCommand.Connect(
-                                            device.deviceId,
-                                            device.host,
-                                            device.port
-                                        )
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SectionLabel("Nearby Macs", count = discovered.size)
+                QuietGroup {
+                    discovered.forEachIndexed { index, device ->
+                        DeviceRow(
+                            device = device,
+                            trusted = trustedPeers.any { it.deviceId == device.deviceId },
+                            onConnect = {
+                                container.submit(
+                                    ServiceCommand.Connect(
+                                        device.deviceId,
+                                        device.host,
+                                        device.port
                                     )
-                                },
-                                onScan = onScan
-                            )
-                            if (index < discovered.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                                 )
-                            }
+                            },
+                            onScan = onScan
+                        )
+                        if (index < discovered.lastIndex) {
+                            GroupDivider()
                         }
                     }
                 }
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionHeader("Recent transfers", count = transfers.size)
-            if (transfers.isEmpty()) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SectionLabel("Recent transfers", count = transfers.size)
+            QuietGroup {
+                if (transfers.isEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 24.dp, vertical = 28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 20.dp, vertical = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Surface(
-                            modifier = Modifier.size(48.dp),
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Outlined.SwapHoriz,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        }
                         Text(
                             "No transfers yet",
                             style = MaterialTheme.typography.titleSmall,
@@ -410,43 +328,29 @@ fun HomeScreen(
                         Text(
                             "Files, clipboard sends, and incoming shares appear here.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                }
-            } else {
-                val visibleTransfers = transfers.take(10)
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
-                    Column {
-                        visibleTransfers.forEachIndexed { index, item ->
-                            TransferRow(
-                                item = item,
-                                onAccept = { container.submit(ServiceCommand.AcceptFileOffer(item.id)) },
-                                onDecline = { container.submit(ServiceCommand.DeclineFileOffer(item.id)) },
-                                onCancel = { container.submit(ServiceCommand.CancelTransfer(item.id)) },
-                                onOpen = {
-                                    val uriString = item.openedUri ?: return@TransferRow
-                                    openReceivedFile(context, uriString, item.mimeType, onShowMessage)
-                                }
-                            )
-                            if (index < visibleTransfers.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 16.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                )
+                } else {
+                    val visibleTransfers = transfers.take(10)
+                    visibleTransfers.forEachIndexed { index, item ->
+                        TransferRow(
+                            item = item,
+                            onAccept = { container.submit(ServiceCommand.AcceptFileOffer(item.id)) },
+                            onDecline = { container.submit(ServiceCommand.DeclineFileOffer(item.id)) },
+                            onCancel = { container.submit(ServiceCommand.CancelTransfer(item.id)) },
+                            onOpen = {
+                                val uriString = item.openedUri ?: return@TransferRow
+                                openReceivedFile(context, uriString, item.mimeType, onShowMessage)
                             }
+                        )
+                        if (index < visibleTransfers.lastIndex) {
+                            GroupDivider()
                         }
                     }
                 }
             }
         }
-
-        Spacer(Modifier.height(16.dp))
     }
 
     if (showOpenLinkDialog) {
@@ -495,40 +399,30 @@ fun HomeScreen(
 private fun RingingBannerCard(onStop: () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.errorContainer,
         contentColor = MaterialTheme.colorScheme.onErrorContainer
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(start = 18.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Surface(
-                modifier = Modifier.size(38.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
-                contentColor = MaterialTheme.colorScheme.error
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Outlined.RingVolume,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
+            Icon(
+                imageVector = Icons.Outlined.RingVolume,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp)
+            )
             Text(
                 text = "Mac is ringing this phone",
                 style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f)
             )
             Button(
                 onClick = onStop,
-                shape = RoundedCornerShape(50),
+                shape = InlinePillShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError
@@ -537,75 +431,86 @@ private fun RingingBannerCard(onStop: () -> Unit) {
             ) {
                 Text(
                     "Stop ringing",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
+                    style = MaterialTheme.typography.labelLarge
                 )
             }
         }
     }
 }
 
+/** The two everyday sends. "Send file" is the screen's call to action, so it alone is ink-filled. */
 @Composable
-private fun UtilityPillButton(
-    icon: ImageVector,
+private fun PrimaryActionButton(
+    label: String,
+    emphasized: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = MaterialTheme.shapes.medium
+    val padding = PaddingValues(horizontal = 12.dp, vertical = 16.dp)
+    val content: @Composable RowScope.() -> Unit = {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+    if (emphasized) {
+        Button(
+            onClick = onClick,
+            modifier = modifier.heightIn(min = 56.dp),
+            shape = shape,
+            contentPadding = padding,
+            content = content
+        )
+    } else {
+        FilledTonalButton(
+            onClick = onClick,
+            modifier = modifier.heightIn(min = 56.dp),
+            shape = shape,
+            contentPadding = padding,
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun UtilityRow(
     label: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    badgeCount: Int = 0
+    count: Int = 0
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurface
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick, role = Role.Button)
+            .heightIn(min = 56.dp)
+            .padding(start = 18.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Surface(
-                modifier = Modifier.size(28.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (count > 0) {
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+                text = count.toString(),
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (badgeCount > 0) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ) {
-                    Text(
-                        text = badgeCount.toString(),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFeatureSettings = "tnum"
-                        ),
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                    )
-                }
-            }
         }
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 
@@ -626,72 +531,33 @@ private fun ClipboardHistorySheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 20.dp)
+                .padding(bottom = 24.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Clipboard history",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
-                )
+            SheetHeader(title = "Clipboard history") {
                 if (entries.isNotEmpty()) {
                     TextButton(onClick = onClear) {
-                        Text("Clear")
+                        Text("Clear", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
 
             if (entries.isEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 36.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        modifier = Modifier.size(48.dp),
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Outlined.History,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = "No clipboard history yet",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Synced text, OTP codes, and images appear here.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                }
+                SheetEmptyState(
+                    title = "No clipboard history yet",
+                    body = "Synced text, OTP codes, and images appear here."
+                )
             } else {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 460.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)
                 ) {
                     itemsIndexed(entries, key = { _, entry -> entry.id }) { index, entry ->
                         ClipboardHistoryRow(
@@ -702,15 +568,57 @@ private fun ClipboardHistorySheet(
                             onSend = { onSend(entry) }
                         )
                         if (index < entries.lastIndex) {
-                            HorizontalDivider(
-                                modifier = Modifier.padding(horizontal = 4.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                            )
+                            GroupDivider(inset = 0.dp)
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SheetHeader(
+    title: String,
+    trailing: @Composable RowScope.() -> Unit = {}
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .padding(start = 24.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        trailing()
+    }
+}
+
+@Composable
+private fun SheetEmptyState(title: String, body: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -758,77 +666,70 @@ private fun AskMacCard(
         }
     }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionLabel("Ask Mac for a file")
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Ask Mac for a file",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = "Search your Mac's folders and send a file here",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    enabled = isConnected,
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    placeholder = { Text("e.g. resume pdf from last week") },
-                    trailingIcon = if (canRecognizeSpeech) {
-                        {
-                            IconButton(
-                                onClick = { speechLauncher.launch(speechIntent) },
-                                enabled = isConnected
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Mic,
-                                    contentDescription = "Speak"
-                                )
-                            }
-                        }
-                    } else {
-                        null
-                    },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { submitSearch(query) }),
-                    modifier = Modifier.weight(1f)
-                )
-                FilledIconButton(
-                    onClick = { submitSearch(query) },
-                    enabled = isConnected && query.isNotBlank()
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Search,
-                        contentDescription = "Search"
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                enabled = isConnected,
+                singleLine = true,
+                shape = MaterialTheme.shapes.medium,
+                colors = airBridgeFieldColors(),
+                placeholder = {
+                    Text(
+                        "e.g. resume pdf from last week",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                }
-            }
-            if (!isConnected) {
-                Text(
-                    text = "Connect to your Mac to search it",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                trailingIcon = if (canRecognizeSpeech) {
+                    {
+                        IconButton(
+                            onClick = { speechLauncher.launch(speechIntent) },
+                            enabled = isConnected
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Mic,
+                                contentDescription = "Speak"
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { submitSearch(query) }),
+                modifier = Modifier.weight(1f)
+            )
+            FilledIconButton(
+                onClick = { submitSearch(query) },
+                enabled = isConnected && query.isNotBlank(),
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier.size(56.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = "Search"
                 )
             }
+        }
+        Text(
+            text = "Search your Mac's folders and send a file here",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        if (!isConnected) {
+            Text(
+                text = "Connect to your Mac to search it",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
         }
     }
 }
@@ -844,44 +745,36 @@ private fun MacSearchResultsSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 20.dp)
+                .padding(bottom = 24.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Results for “${search.query}”",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            SheetHeader(title = "Results for “${search.query}”") {
                 IconButton(onClick = onDismiss) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
-                        contentDescription = "Close"
+                        contentDescription = "Close",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
             if (search.searching) {
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 36.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(horizontal = 24.dp, vertical = 32.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    CircularProgressIndicator()
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(20.dp)
+                    )
                     Text(
                         text = "Searching your Mac…",
                         style = MaterialTheme.typography.bodyMedium,
@@ -895,15 +788,15 @@ private fun MacSearchResultsSheet(
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp),
-                            shape = RoundedCornerShape(14.dp),
+                                .padding(horizontal = 20.dp),
+                            shape = MaterialTheme.shapes.medium,
                             color = MaterialTheme.colorScheme.errorContainer,
                             contentColor = MaterialTheme.colorScheme.onErrorContainer
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Warning,
@@ -919,12 +812,9 @@ private fun MacSearchResultsSheet(
                     }
 
                     if (search.hasSearched && search.results.isEmpty() && error == null) {
-                        Text(
-                            text = "No matching files. Try other words, or add folders in " +
-                                "AirBridge Settings on your Mac.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp)
+                        SheetEmptyState(
+                            title = "No matching files",
+                            body = "Try other words, or add folders in AirBridge Settings on your Mac."
                         )
                     }
 
@@ -933,7 +823,7 @@ private fun MacSearchResultsSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 460.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp)
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp)
                         ) {
                             itemsIndexed(search.results, key = { _, result -> result.resultId }) { index, result ->
                                 MacSearchResultRow(
@@ -942,10 +832,7 @@ private fun MacSearchResultsSheet(
                                     onSend = { onFetch(result.resultId) }
                                 )
                                 if (index < search.results.lastIndex) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(horizontal = 4.dp),
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                    )
+                                    GroupDivider(inset = 0.dp)
                                 }
                             }
                         }
@@ -953,7 +840,7 @@ private fun MacSearchResultsSheet(
                             text = "Sent files appear under Recent transfers.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 20.dp)
+                            modifier = Modifier.padding(horizontal = 24.dp)
                         )
                     }
                 }
@@ -971,24 +858,16 @@ private fun MacSearchResultRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 12.dp),
+            .padding(vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Surface(
-            modifier = Modifier.size(40.dp),
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = searchResultIcon(result),
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
+        Icon(
+            imageVector = searchResultIcon(result),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
         Column(
             Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1009,17 +888,12 @@ private fun MacSearchResultRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        FilledTonalButton(
+        InlinePillButton(
+            text = if (requested) "Requested…" else "Send",
             onClick = onSend,
-            enabled = !requested,
-            shape = RoundedCornerShape(50),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-        ) {
-            Text(
-                text = if (requested) "Requested…" else "Send",
-                style = MaterialTheme.typography.labelMedium
-            )
-        }
+            emphasized = true,
+            enabled = !requested
+        )
     }
 }
 
@@ -1076,8 +950,8 @@ private fun ClipboardHistoryRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1088,34 +962,30 @@ private fun ClipboardHistoryRow(
                 imageVector = if (isIncoming) Icons.Outlined.Download else Icons.Outlined.Upload,
                 contentDescription = if (isIncoming) "Received" else "Sent",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(14.dp)
             )
             Text(
                 text = formatRelativeTime(entry.createdAt),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             if (otpMinsLeft != null) {
                 Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                    shape = MaterialTheme.shapes.extraSmall,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface
                 ) {
                     Text(
                         text = "OTP · ${otpMinsLeft}m left",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFeatureSettings = "tnum"
                         ),
-                        fontWeight = FontWeight.Medium,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                 }
             }
             Spacer(Modifier.weight(1f))
-            IconButton(
-                onClick = onCopy,
-                modifier = Modifier.size(32.dp)
-            ) {
+            IconButton(onClick = onCopy) {
                 Icon(
                     imageVector = Icons.Outlined.ContentCopy,
                     contentDescription = "Copy",
@@ -1123,15 +993,12 @@ private fun ClipboardHistoryRow(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            IconButton(
-                onClick = onTogglePin,
-                modifier = Modifier.size(32.dp)
-            ) {
+            IconButton(onClick = onTogglePin) {
                 Icon(
                     imageVector = if (entry.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
                     contentDescription = if (entry.pinned) "Unpin" else "Pin",
                     tint = if (entry.pinned) {
-                        MaterialTheme.colorScheme.primary
+                        MaterialTheme.colorScheme.onSurface
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
@@ -1139,14 +1006,11 @@ private fun ClipboardHistoryRow(
                 )
             }
             if (isConnected) {
-                IconButton(
-                    onClick = onSend,
-                    modifier = Modifier.size(32.dp)
-                ) {
+                IconButton(onClick = onSend) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.Send,
                         contentDescription = "Send to Mac",
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -1252,19 +1116,23 @@ private fun OpenLinkDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Open link on Mac") },
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = { Text("Open link on Mac", style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     "Paste or type an http:// or https:// URL to open in your Mac's browser.",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
                     value = input,
                     onValueChange = { input = it },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.medium,
+                    colors = airBridgeFieldColors(
+                        container = MaterialTheme.colorScheme.surfaceContainerHighest
+                    ),
                     placeholder = { Text("https://example.com") },
                     isError = showError,
                     supportingText = if (showError) {
@@ -1279,14 +1147,15 @@ private fun OpenLinkDialog(
         confirmButton = {
             Button(
                 enabled = extracted != null,
-                onClick = { if (extracted != null) onOpen(extracted) }
+                onClick = { if (extracted != null) onOpen(extracted) },
+                shape = InlinePillShape
             ) {
-                Text("Open")
+                Text("Open", style = MaterialTheme.typography.labelLarge)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text("Cancel", style = MaterialTheme.typography.labelLarge)
             }
         }
     )
@@ -1305,103 +1174,62 @@ private fun ConnectionCard(
     onOpenSettings: () -> Unit
 ) {
     val isConnected = connection is ConnectionState.Connected
-    val gradientColors = if (isConnected) {
-        listOf(
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
-            Color.Transparent
-        )
-    } else {
-        listOf(Color.Transparent, Color.Transparent)
-    }
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
-    ) {
+    Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Brush.verticalGradient(gradientColors))
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            modifier = Modifier.padding(horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ConnectionStatusDot(connection)
                 Text(
                     text = when (connection) {
-                        is ConnectionState.Connected -> connection.peerName
-                        ConnectionState.Searching -> "Searching for your Mac…"
-                        ConnectionState.Stopped -> "Service paused"
+                        is ConnectionState.Connected -> "Connected · ${connection.transport.label}"
+                        ConnectionState.Searching -> "Not connected"
+                        ConnectionState.Stopped -> "Stopped"
                     },
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isConnected) {
+                        AirBridgeTheme.colors.live
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1
                 )
-                if (connection is ConnectionState.Connected) {
-                    TransportBadge(connection.transport)
-                }
             }
-
+            Text(
+                text = when (connection) {
+                    is ConnectionState.Connected -> connection.peerName
+                    ConnectionState.Searching -> "Searching for your Mac…"
+                    ConnectionState.Stopped -> "Service paused"
+                },
+                style = MaterialTheme.typography.displaySmall,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
             if (connection is ConnectionState.Connected) {
                 val battery = peerStatus.battery
-                val batteryIcon = when {
-                    battery == null -> Icons.AutoMirrored.Outlined.BatteryUnknown
-                    battery.charging -> Icons.Outlined.BatteryChargingFull
-                    else -> Icons.Outlined.BatteryStd
-                }
                 val batteryText = when {
-                    battery == null -> "Battery —"
-                    battery.charging -> "${battery.level}% · Charging"
-                    else -> "${battery.level}%"
-                }
-                val alertsIcon = if (peerStatus.notificationSync) {
-                    Icons.Outlined.NotificationsActive
-                } else {
-                    Icons.Outlined.NotificationsOff
+                    battery == null -> "Battery unknown"
+                    battery.charging -> "Battery ${battery.level}%, charging"
+                    else -> "Battery ${battery.level}%"
                 }
                 val alertsText = if (peerStatus.notificationSync) "Alerts on" else "Alerts off"
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TelemetryPill(
-                        icon = batteryIcon,
-                        label = batteryText,
-                        tabularNumerals = true
-                    )
-                    TelemetryPill(
-                        icon = alertsIcon,
-                        label = alertsText
-                    )
-                }
+                Text(
+                    text = "$batteryText  ·  $alertsText",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             } else if (trustedPeers.isEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        "Pair your Mac to share files, notifications, calls, and clipboard.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Button(
-                        onClick = onScan,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(vertical = 12.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.QrCodeScanner,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Scan Mac QR code")
-                    }
-                }
+                Text(
+                    "Pair your Mac to share files, notifications, calls, and clipboard.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             } else {
                 Text(
                     "Waiting for ${trustedPeers.first().name} on LAN, Relay, or Bluetooth…",
@@ -1409,330 +1237,123 @@ private fun ConnectionCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
 
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
+        if (!isConnected && trustedPeers.isEmpty()) {
+            Button(
+                onClick = onScan,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp),
+                shape = MaterialTheme.shapes.medium
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.QrCodeScanner,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Scan Mac QR code", style = MaterialTheme.typography.labelLarge)
+            }
+        }
 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "Connection route",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (connection is ConnectionState.Connected &&
-                        transportMode == TransportMode.AUTO &&
-                        connection.transport != ActiveTransport.LAN
-                    ) {
-                        Surface(
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val showTryLan = connection is ConnectionState.Connected &&
+                transportMode == TransportMode.AUTO &&
+                connection.transport != ActiveTransport.LAN
+            SectionLabel(
+                "Connection route",
+                trailing = if (showTryLan) {
+                    {
+                        TextButton(
                             onClick = onTryLan,
-                            shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    "Try LAN",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
+                            Text("Try LAN", style = MaterialTheme.typography.labelLarge)
                         }
                     }
+                } else {
+                    null
                 }
+            )
 
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    val modes = TransportMode.entries
-                    modes.forEachIndexed { index, mode ->
-                        SegmentedButton(
-                            selected = transportMode == mode,
-                            onClick = { onSelectMode(mode) },
-                            shape = SegmentedButtonDefaults.itemShape(
-                                index = index,
-                                count = modes.size
-                            ),
-                            label = {
-                                Text(
-                                    mode.label,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            }
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                val modes = TransportMode.entries
+                modes.forEachIndexed { index, mode ->
+                    SegmentedButton(
+                        selected = transportMode == mode,
+                        onClick = { onSelectMode(mode) },
+                        shape = SegmentedButtonDefaults.itemShape(
+                            index = index,
+                            count = modes.size
+                        ),
+                        colors = airBridgeSegmentedColors(),
+                        icon = {},
+                        label = {
+                            Text(
+                                mode.label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    )
+                }
+            }
+
+            if (transportMode == TransportMode.RELAY && !hasValidRelayUrl) {
+                Surface(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Warning,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            "Set Relay URL in Settings",
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-
-                if (transportMode == TransportMode.RELAY && !hasValidRelayUrl) {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onOpenSettings),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        contentColor = MaterialTheme.colorScheme.onErrorContainer
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Warning,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                "Set Relay URL in Settings",
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
             }
         }
     }
 }
 
+/** Filled mint when connected, a ring while searching, filled grey when the service is stopped. */
 @Composable
 private fun ConnectionStatusDot(connection: ConnectionState) {
     when (connection) {
-        is ConnectionState.Connected -> {
-            Box(
-                modifier = Modifier.size(18.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(AirBridgeTheme.colors.successContent)
-                )
-            }
-        }
+        is ConnectionState.Connected -> StatusDot(
+            filled = true,
+            color = AirBridgeTheme.colors.live
+        )
 
-        ConnectionState.Searching -> {
-            val transition = rememberInfiniteTransition(label = "searchingPulse")
-            val haloScale by transition.animateFloat(
-                initialValue = 0.8f,
-                targetValue = 1.6f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "haloScale"
-            )
-            val haloAlpha by transition.animateFloat(
-                initialValue = 0.55f,
-                targetValue = 0f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "haloAlpha"
-            )
-            val pulseColor = AirBridgeTheme.colors.warningContent
-            Box(
-                modifier = Modifier.size(18.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(12.dp)
-                        .graphicsLayer {
-                            scaleX = haloScale
-                            scaleY = haloScale
-                            alpha = haloAlpha
-                        }
-                        .clip(CircleShape)
-                        .background(pulseColor)
-                )
-                Box(
-                    modifier = Modifier
-                        .size(9.dp)
-                        .clip(CircleShape)
-                        .background(pulseColor)
-                )
-            }
-        }
+        ConnectionState.Searching -> StatusDot(
+            filled = false,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
 
-        ConnectionState.Stopped -> {
-            Box(
-                modifier = Modifier.size(18.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.outline)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun TelemetryPill(
-    icon: ImageVector,
-    label: String,
-    tabularNumerals: Boolean = false
-) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.85f),
-        contentColor = MaterialTheme.colorScheme.onSurface
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(15.dp)
-            )
-            Text(
-                text = label,
-                style = if (tabularNumerals) {
-                    MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
-                } else {
-                    MaterialTheme.typography.labelMedium
-                },
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-private fun TransportBadge(transport: ActiveTransport) {
-    val semantics = AirBridgeTheme.colors
-    val containerColor: Color
-    val contentColor: Color
-    val icon: ImageVector
-    when (transport) {
-        ActiveTransport.LAN -> {
-            containerColor = semantics.lanContainer
-            contentColor = semantics.lanContent
-            icon = Icons.Outlined.Wifi
-        }
-
-        ActiveTransport.RELAY -> {
-            containerColor = semantics.relayContainer
-            contentColor = semantics.relayContent
-            icon = Icons.Outlined.CloudQueue
-        }
-
-        ActiveTransport.BLUETOOTH -> {
-            containerColor = semantics.bluetoothContainer
-            contentColor = semantics.bluetoothContent
-            icon = Icons.Outlined.Bluetooth
-        }
-    }
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = containerColor,
-        contentColor = contentColor
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp)
-            )
-            Text(
-                transport.label,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-private fun ActionBentoCard(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    containerColor: Color,
-    contentColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = 108.dp),
-        shape = RoundedCornerShape(20.dp),
-        color = containerColor,
-        contentColor = contentColor
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Surface(
-                modifier = Modifier.size(36.dp),
-                shape = CircleShape,
-                color = contentColor.copy(alpha = 0.12f),
-                contentColor = contentColor
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = contentColor.copy(alpha = 0.78f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
+        ConnectionState.Stopped -> StatusDot(
+            filled = true,
+            color = MaterialTheme.colorScheme.outline
+        )
     }
 }
 
@@ -1746,24 +1367,10 @@ private fun DeviceRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Surface(
-            modifier = Modifier.size(40.dp),
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Outlined.LaptopMac,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 device.name,
@@ -1781,16 +1388,10 @@ private fun DeviceRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        FilledTonalButton(
-            onClick = if (trusted) onConnect else onScan,
-            shape = RoundedCornerShape(50),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-        ) {
-            Text(
-                if (trusted) "Connect" else "Pair",
-                style = MaterialTheme.typography.labelMedium
-            )
-        }
+        InlinePillButton(
+            text = if (trusted) "Connect" else "Pair",
+            onClick = if (trusted) onConnect else onScan
+        )
     }
 }
 
@@ -1805,22 +1406,13 @@ private fun TransferRow(
     val isIncoming = item.direction == TransferDirection.INCOMING
     val canOpen = item.state == TransferState.COMPLETED && item.openedUri != null
     val canCancel = item.state == TransferState.WAITING || item.state == TransferState.TRANSFERRING
-    val badgeContainer = when (item.state) {
-        TransferState.FAILED -> MaterialTheme.colorScheme.errorContainer
-        TransferState.COMPLETED -> AirBridgeTheme.colors.successContainer
-        TransferState.CANCELLED -> MaterialTheme.colorScheme.surfaceContainerHighest
-        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-    }
-    val badgeContent = when (item.state) {
-        TransferState.FAILED -> MaterialTheme.colorScheme.onErrorContainer
-        TransferState.COMPLETED -> AirBridgeTheme.colors.successContent
-        TransferState.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
-        else -> MaterialTheme.colorScheme.onPrimaryContainer
+    val iconTint = when (item.state) {
+        TransferState.FAILED -> MaterialTheme.colorScheme.error
+        TransferState.COMPLETED -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val statusColor = when (item.state) {
         TransferState.FAILED -> MaterialTheme.colorScheme.error
-        TransferState.COMPLETED -> AirBridgeTheme.colors.successContent
-        TransferState.CANCELLED -> MaterialTheme.colorScheme.onSurfaceVariant
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val telemetryText = when (item.state) {
@@ -1837,27 +1429,19 @@ private fun TransferRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (canOpen) Modifier.clickable(onClick = onOpen) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Surface(
-                modifier = Modifier.size(38.dp),
-                shape = CircleShape,
-                color = badgeContainer,
-                contentColor = badgeContent
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = if (isIncoming) Icons.Outlined.Download else Icons.Outlined.Upload,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
+            Icon(
+                imageVector = if (isIncoming) Icons.Outlined.Download else Icons.Outlined.Upload,
+                contentDescription = if (isIncoming) "Received" else "Sent",
+                tint = iconTint,
+                modifier = Modifier.size(20.dp)
+            )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     item.title,
@@ -1886,25 +1470,16 @@ private fun TransferRow(
                 }
             }
             if (item.filesTotal > 1) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                ) {
-                    Text(
-                        "${item.filesDone}/${item.filesTotal}",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFeatureSettings = "tnum"
-                        ),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
+                Text(
+                    "${item.filesDone}/${item.filesTotal}",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             if (canCancel) {
-                IconButton(
-                    onClick = onCancel,
-                    modifier = Modifier.size(32.dp)
-                ) {
+                IconButton(onClick = onCancel) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
                         contentDescription = "Cancel transfer",
@@ -1914,17 +1489,17 @@ private fun TransferRow(
                 }
             }
             if (canOpen) {
-                FilledTonalButton(
-                    onClick = onOpen,
-                    shape = RoundedCornerShape(50),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    Text("Open", style = MaterialTheme.typography.labelMedium)
-                }
+                InlinePillButton(text = "Open", onClick = onOpen)
             }
         }
 
         if (canCancel) {
+            val progressModifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(InlinePillShape)
+            val progressColor = AirBridgeTheme.colors.live
+            val progressTrack = MaterialTheme.colorScheme.surfaceContainerHighest
             when {
                 item.state == TransferState.TRANSFERRING && item.totalBytes > 0L -> {
                     LinearProgressIndicator(
@@ -1932,35 +1507,29 @@ private fun TransferRow(
                             (item.bytesTransferred.toFloat() / item.totalBytes.toFloat())
                                 .coerceIn(0f, 1f)
                         },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(50)),
+                        modifier = progressModifier,
+                        color = progressColor,
                         strokeCap = StrokeCap.Round,
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                        trackColor = progressTrack
                     )
                 }
 
                 item.state == TransferState.TRANSFERRING && item.filesTotal > 1 -> {
                     LinearProgressIndicator(
                         progress = { (item.filesDone.toFloat() / item.filesTotal).coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(50)),
+                        modifier = progressModifier,
+                        color = progressColor,
                         strokeCap = StrokeCap.Round,
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                        trackColor = progressTrack
                     )
                 }
 
                 else -> {
                     LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(50)),
+                        modifier = progressModifier,
+                        color = progressColor,
                         strokeCap = StrokeCap.Round,
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                        trackColor = progressTrack
                     )
                 }
             }
@@ -1971,53 +1540,8 @@ private fun TransferRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
             ) {
-                OutlinedButton(
-                    onClick = onDecline,
-                    shape = RoundedCornerShape(50),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp)
-                ) {
-                    Text("Decline", style = MaterialTheme.typography.labelLarge)
-                }
-                Button(
-                    onClick = onAccept,
-                    shape = RoundedCornerShape(50),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp)
-                ) {
-                    Text("Accept", style = MaterialTheme.typography.labelLarge)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SectionHeader(title: String, count: Int) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onBackground
-        )
-        if (count > 0) {
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-            ) {
-                Text(
-                    count.toString(),
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFeatureSettings = "tnum"
-                    ),
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                )
+                InlinePillButton(text = "Decline", onClick = onDecline)
+                InlinePillButton(text = "Accept", onClick = onAccept, emphasized = true)
             }
         }
     }

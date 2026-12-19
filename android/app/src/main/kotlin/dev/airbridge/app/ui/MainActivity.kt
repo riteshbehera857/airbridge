@@ -2,6 +2,7 @@ package dev.airbridge.app.ui
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
@@ -9,16 +10,19 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -65,6 +69,9 @@ class MainActivity : ComponentActivity() {
                     container.state.setError(null)
                 }
 
+                // System Back on the scanner returns to the main screen, same as its back arrow.
+                BackHandler(enabled = scannerOpen) { scannerOpen = false }
+
                 AnimatedContent(
                     targetState = scannerOpen,
                     transitionSpec = {
@@ -83,34 +90,49 @@ class MainActivity : ComponentActivity() {
                             containerColor = MaterialTheme.colorScheme.background,
                             snackbarHost = { SnackbarHost(snackbarHostState) },
                             bottomBar = {
-                                NavigationBar(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    tonalElevation = 0.dp
-                                ) {
-                                    val homeSelected = destination == DESTINATION_HOME
-                                    NavigationBarItem(
-                                        selected = homeSelected,
-                                        onClick = { destination = DESTINATION_HOME },
-                                        icon = {
-                                            Icon(
-                                                if (homeSelected) Icons.Filled.Home else Icons.Outlined.Home,
-                                                contentDescription = null
-                                            )
-                                        },
-                                        label = { Text("Home") }
+                                val navItemColors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.onSurface,
+                                    selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                    indicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Column {
+                                    HorizontalDivider(
+                                        thickness = 1.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant
                                     )
-                                    val settingsSelected = destination == DESTINATION_SETTINGS
-                                    NavigationBarItem(
-                                        selected = settingsSelected,
-                                        onClick = { destination = DESTINATION_SETTINGS },
-                                        icon = {
-                                            Icon(
-                                                if (settingsSelected) Icons.Filled.Settings else Icons.Outlined.Settings,
-                                                contentDescription = null
-                                            )
-                                        },
-                                        label = { Text("Settings") }
-                                    )
+                                    NavigationBar(
+                                        containerColor = MaterialTheme.colorScheme.background,
+                                        tonalElevation = 0.dp
+                                    ) {
+                                        val homeSelected = destination == DESTINATION_HOME
+                                        NavigationBarItem(
+                                            selected = homeSelected,
+                                            onClick = { destination = DESTINATION_HOME },
+                                            icon = {
+                                                Icon(
+                                                    if (homeSelected) Icons.Filled.Home else Icons.Outlined.Home,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            label = { Text("Home") },
+                                            colors = navItemColors
+                                        )
+                                        val settingsSelected = destination == DESTINATION_SETTINGS
+                                        NavigationBarItem(
+                                            selected = settingsSelected,
+                                            onClick = { destination = DESTINATION_SETTINGS },
+                                            icon = {
+                                                Icon(
+                                                    if (settingsSelected) Icons.Filled.Settings else Icons.Outlined.Settings,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            label = { Text("Settings") },
+                                            colors = navItemColors
+                                        )
+                                    }
                                 }
                             }
                         ) { padding ->

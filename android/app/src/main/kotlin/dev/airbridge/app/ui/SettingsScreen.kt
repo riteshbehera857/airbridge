@@ -21,7 +21,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,33 +34,20 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.BatteryChargingFull
-import androidx.compose.material.icons.outlined.Bluetooth
-import androidx.compose.material.icons.outlined.Call
-import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.CloudQueue
-import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.FilterList
-import androidx.compose.material.icons.outlined.NotificationsActive
-import androidx.compose.material.icons.outlined.NotificationsNone
-import androidx.compose.material.icons.outlined.Pin
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.UploadFile
-import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -84,12 +70,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
@@ -176,22 +161,22 @@ fun SettingsScreen(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+            .padding(horizontal = 20.dp)
+            .padding(top = 12.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(28.dp)
     ) {
         Column(
-            modifier = Modifier.padding(top = 4.dp, start = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            modifier = Modifier.padding(horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
                 "Settings",
                 style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onBackground
             )
             Text(
                 "Permissions, sync, and paired Macs",
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -201,11 +186,10 @@ fun SettingsScreen(
             totalCount = totalCount
         )
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionTitle("Permissions")
-            SettingsGroup {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SectionLabel("Permissions")
+            QuietGroup {
                 PermissionRow(
-                    icon = Icons.Outlined.NotificationsActive,
                     title = "Notification access",
                     description = "Mirror notifications and send quick replies.",
                     granted = notificationAccess,
@@ -215,7 +199,6 @@ fun SettingsScreen(
                 )
                 GroupDivider()
                 PermissionRow(
-                    icon = Icons.Outlined.Call,
                     title = "Phone & call permissions",
                     description = "Show incoming calls and silence or reject them.",
                     granted = phonePermissions,
@@ -233,7 +216,6 @@ fun SettingsScreen(
                 )
                 GroupDivider()
                 PermissionRow(
-                    icon = Icons.Outlined.NotificationsNone,
                     title = "Notifications",
                     description = "Show the AirBridge relay notification.",
                     granted = notificationsGranted,
@@ -247,7 +229,6 @@ fun SettingsScreen(
                 )
                 GroupDivider()
                 PermissionRow(
-                    icon = Icons.Outlined.BatteryChargingFull,
                     title = "Battery optimization",
                     description = "Exempt AirBridge so the relay keeps running.",
                     granted = ignoringBatteryOptimizations,
@@ -258,11 +239,10 @@ fun SettingsScreen(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionTitle("Sync")
-            SettingsGroup {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SectionLabel("Sync")
+            QuietGroup {
                 ToggleSettingRow(
-                    icon = Icons.Outlined.Pin,
                     title = "Auto-copy OTPs",
                     description = "Detect one-time codes in notifications and copy them.",
                     checked = autoCopyOtp,
@@ -270,7 +250,6 @@ fun SettingsScreen(
                 )
                 GroupDivider()
                 ToggleSettingRow(
-                    icon = Icons.Outlined.ContentPaste,
                     title = "Clipboard sync",
                     description = "Send and receive clipboard text while connected.",
                     checked = clipboardSync,
@@ -278,7 +257,6 @@ fun SettingsScreen(
                 )
                 GroupDivider()
                 ToggleSettingRow(
-                    icon = Icons.Outlined.UploadFile,
                     title = "Auto-accept trusted files",
                     description = "Accept files from paired Macs without asking.",
                     checked = autoAcceptFiles,
@@ -287,7 +265,6 @@ fun SettingsScreen(
                 GroupDivider()
                 val mutedCount = mutedPackages.size
                 ActionSettingRow(
-                    icon = Icons.Outlined.FilterList,
                     title = "App notification filter",
                     description = if (mutedCount == 0) {
                         "All apps mirrored"
@@ -299,11 +276,10 @@ fun SettingsScreen(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionTitle("Connectivity (Off-LAN)")
-            SettingsGroup {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SectionLabel("Connectivity (Off-LAN)")
+            QuietGroup {
                 ToggleSettingRow(
-                    icon = Icons.Outlined.Bluetooth,
                     title = "Nearby Bluetooth",
                     description = "Keep Continuity running over Bluetooth off-network.",
                     checked = bleFallbackEnabled,
@@ -320,7 +296,6 @@ fun SettingsScreen(
                     Column {
                         GroupDivider()
                         PermissionRow(
-                            icon = Icons.Outlined.Bluetooth,
                             title = "Bluetooth permissions",
                             description = if (Build.VERSION.SDK_INT >= 31) {
                                 "Allow AirBridge to find and connect to your Mac over Bluetooth."
@@ -344,7 +319,6 @@ fun SettingsScreen(
                 }
                 GroupDivider()
                 ToggleSettingRow(
-                    icon = Icons.Outlined.CloudQueue,
                     title = "Blind E2EE Relay",
                     description = "Reach your Mac through a blind relay when no direct path exists.",
                     checked = relayEnabled,
@@ -373,9 +347,9 @@ fun SettingsScreen(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionTitle("Background clipboard")
-            SettingsGroup {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SectionLabel("Background clipboard")
+            QuietGroup {
                 BackgroundClipboardContent(
                     context = context,
                     onCopied = { onShowMessage("Command copied") }
@@ -383,14 +357,14 @@ fun SettingsScreen(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SectionTitle("Trusted devices")
-            SettingsGroup {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SectionLabel("Trusted devices")
+            QuietGroup {
                 if (trustedPeers.isEmpty()) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 22.dp),
+                            .padding(horizontal = 18.dp, vertical = 20.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
@@ -417,8 +391,6 @@ fun SettingsScreen(
                 }
             }
         }
-
-        Spacer(Modifier.height(16.dp))
     }
 
     if (showAppFilterSheet) {
@@ -433,10 +405,15 @@ fun SettingsScreen(
     peerToUnpair?.let { peer ->
         AlertDialog(
             onDismissRequest = { peerToUnpair = null },
-            title = { Text("Unpair ${peer.name}?") },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            title = {
+                Text("Unpair ${peer.name}?", style = MaterialTheme.typography.titleLarge)
+            },
             text = {
                 Text(
-                    "AirBridge will stop connecting to this Mac until you scan its pairing QR code again."
+                    "AirBridge will stop connecting to this Mac until you scan its pairing QR code again.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },
             confirmButton = {
@@ -449,12 +426,12 @@ fun SettingsScreen(
                         contentColor = MaterialTheme.colorScheme.error
                     )
                 ) {
-                    Text("Unpair")
+                    Text("Unpair", style = MaterialTheme.typography.labelLarge)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { peerToUnpair = null }) {
-                    Text("Cancel")
+                    Text("Cancel", style = MaterialTheme.typography.labelLarge)
                 }
             }
         )
@@ -467,83 +444,31 @@ private fun ReadinessBannerCard(
     totalCount: Int
 ) {
     val allGranted = grantedCount == totalCount
-    val containerColor = if (allGranted) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val contentColor = if (allGranted) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = containerColor,
-        contentColor = contentColor
-    ) {
+    QuietGroup {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Surface(
-                    modifier = Modifier.size(38.dp),
-                    shape = CircleShape,
-                    color = if (allGranted) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                PermissionMark(granted = allGranted, describe = false)
+                SettingText(
+                    title = if (allGranted) {
+                        "All permissions ready"
                     } else {
-                        AirBridgeTheme.colors.warningContainer
+                        "$grantedCount of $totalCount permissions ready"
                     },
-                    contentColor = if (allGranted) {
-                        MaterialTheme.colorScheme.primary
+                    description = if (allGranted) {
+                        "AirBridge can run reliably in the background."
                     } else {
-                        AirBridgeTheme.colors.warningContent
-                    }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (allGranted) {
-                                Icons.Outlined.CheckCircle
-                            } else {
-                                Icons.Outlined.Warning
-                            },
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = if (allGranted) {
-                            "All permissions ready"
-                        } else {
-                            "$grantedCount of $totalCount permissions ready"
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = if (allGranted) {
-                            "AirBridge can run reliably in the background."
-                        } else {
-                            "Grant the remaining permissions below for full Continuity."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (allGranted) {
-                            contentColor.copy(alpha = 0.8f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
+                        "Grant the remaining permissions below for full Continuity."
+                    },
+                    modifier = Modifier.weight(1f)
+                )
             }
             if (!allGranted) {
                 LinearProgressIndicator(
@@ -552,8 +477,8 @@ private fun ReadinessBannerCard(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(50)),
+                        .height(3.dp)
+                        .clip(InlinePillShape),
                     strokeCap = StrokeCap.Round,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                 )
@@ -562,92 +487,71 @@ private fun ReadinessBannerCard(
     }
 }
 
+/** Filled check once granted, an empty ring while it still needs the user. */
 @Composable
-private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow
-    ) {
-        Column(content = content)
-    }
-}
-
-@Composable
-private fun GroupDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(horizontal = 16.dp),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+private fun PermissionMark(granted: Boolean, describe: Boolean = true) {
+    Icon(
+        imageVector = if (granted) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked,
+        contentDescription = when {
+            !describe -> null
+            granted -> "Granted"
+            else -> "Not granted"
+        },
+        tint = if (granted) {
+            MaterialTheme.colorScheme.onSurface
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        modifier = Modifier.size(22.dp)
     )
 }
 
 @Composable
+private fun SettingText(
+    title: String,
+    description: String,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            description,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
 private fun PermissionRow(
-    icon: ImageVector,
     title: String,
     description: String,
     granted: Boolean,
     onAction: () -> Unit
 ) {
-    val badgeContainer = if (granted) {
-        AirBridgeTheme.colors.successContainer
-    } else {
-        AirBridgeTheme.colors.warningContainer
-    }
-    val badgeContent = if (granted) {
-        AirBridgeTheme.colors.successContent
-    } else {
-        AirBridgeTheme.colors.warningContent
-    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Surface(
-            modifier = Modifier.size(38.dp),
-            shape = CircleShape,
-            color = badgeContainer,
-            contentColor = badgeContent
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = if (granted) Icons.Outlined.CheckCircle else icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        FilledTonalButton(
+        PermissionMark(granted = granted)
+        SettingText(title, description, Modifier.weight(1f))
+        InlinePillButton(
+            text = if (granted) "Open" else "Grant",
             onClick = onAction,
-            shape = RoundedCornerShape(50),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-        ) {
-            Text(
-                if (granted) "Open" else "Grant",
-                style = MaterialTheme.typography.labelMedium
-            )
-        }
+            emphasized = !granted
+        )
     }
 }
 
 @Composable
 private fun ToggleSettingRow(
-    icon: ImageVector,
     title: String,
     description: String,
     checked: Boolean,
@@ -661,36 +565,11 @@ private fun ToggleSettingRow(
                 role = Role.Switch,
                 onValueChange = onCheckedChange
             )
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(start = 18.dp, end = 16.dp, top = 14.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Surface(
-            modifier = Modifier.size(36.dp),
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        SettingText(title, description, Modifier.weight(1f))
         Switch(
             checked = checked,
             onCheckedChange = null
@@ -700,7 +579,6 @@ private fun ToggleSettingRow(
 
 @Composable
 private fun ActionSettingRow(
-    icon: ImageVector,
     title: String,
     description: String,
     onClick: () -> Unit
@@ -708,37 +586,12 @@ private fun ActionSettingRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .clickable(onClick = onClick, role = Role.Button)
+            .padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Surface(
-            modifier = Modifier.size(36.dp),
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Text(
-                description,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        SettingText(title, description, Modifier.weight(1f))
         Icon(
             imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
             contentDescription = null,
@@ -806,20 +659,23 @@ private fun AppNotificationFilterSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.82f)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Text(
                     "App notification filter",
                     style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
@@ -833,7 +689,8 @@ private fun AppNotificationFilterSheet(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.medium,
+                colors = airBridgeFieldColors(),
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Outlined.Search,
@@ -863,25 +720,48 @@ private fun AppNotificationFilterSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val chipColors = FilterChipDefaults.filterChipColors(
+                    containerColor = Color.Transparent,
+                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                )
+                val chipShape = MaterialTheme.shapes.extraSmall
                 FilterChip(
                     selected = !showMutedOnly,
                     onClick = { showMutedOnly = false },
-                    label = { Text("All") }
+                    label = { Text("All", style = MaterialTheme.typography.labelLarge) },
+                    shape = chipShape,
+                    colors = chipColors,
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = !showMutedOnly,
+                        borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                        selectedBorderColor = Color.Transparent
+                    )
                 )
                 FilterChip(
                     selected = showMutedOnly,
                     onClick = { showMutedOnly = true },
-                    label = { Text("Muted ($mutedCount)") }
+                    label = { Text("Muted ($mutedCount)", style = MaterialTheme.typography.labelLarge) },
+                    shape = chipShape,
+                    colors = chipColors,
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = showMutedOnly,
+                        borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                        selectedBorderColor = Color.Transparent
+                    )
                 )
                 Spacer(Modifier.weight(1f))
                 if (mutedCount > 0) {
                     TextButton(onClick = onAllowAll) {
-                        Text("Allow all")
+                        Text("Allow all", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
 
             when {
                 apps == null -> {
@@ -891,7 +771,10 @@ private fun AppNotificationFilterSheet(
                             .weight(1f),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(24.dp)
+                        )
                     }
                 }
 
@@ -936,9 +819,9 @@ private fun AppNotificationFilterSheet(
                                             onTogglePackage(app.packageName, !enabled)
                                         }
                                     )
-                                    .padding(vertical = 10.dp),
+                                    .padding(start = 4.dp, top = 12.dp, bottom = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
                                 Column(
                                     modifier = Modifier.weight(1f),
@@ -966,9 +849,7 @@ private fun AppNotificationFilterSheet(
                                 )
                             }
                             if (index < filteredApps.lastIndex) {
-                                HorizontalDivider(
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                                )
+                                GroupDivider(inset = 0.dp)
                             }
                         }
                     }
@@ -987,8 +868,8 @@ private fun BackgroundClipboardContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
             "Automatic Android → Mac clipboard",
@@ -1028,13 +909,13 @@ private fun CommandCodeBlock(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -1064,24 +945,10 @@ private fun TrustedPeerRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Surface(
-            modifier = Modifier.size(40.dp),
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.secondaryContainer,
-            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Outlined.Computer,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 peer.name,
@@ -1105,7 +972,7 @@ private fun TrustedPeerRow(
                 contentColor = MaterialTheme.colorScheme.error
             )
         ) {
-            Text("Unpair")
+            Text("Unpair", style = MaterialTheme.typography.labelLarge)
         }
     }
 }
@@ -1120,8 +987,8 @@ private fun RelayUrlEditor(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
             "Relay server URL",
@@ -1132,7 +999,8 @@ private fun RelayUrlEditor(
             value = text,
             onValueChange = { text = it },
             singleLine = true,
-            shape = RoundedCornerShape(14.dp),
+            shape = MaterialTheme.shapes.medium,
+            colors = airBridgeFieldColors(),
             placeholder = { Text("wss://relay.example.com") },
             isError = !valid,
             modifier = Modifier.fillMaxWidth()
@@ -1152,13 +1020,12 @@ private fun RelayUrlEditor(
             }
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            FilledTonalButton(
-                enabled = valid && text.trim() != savedUrl,
+            InlinePillButton(
+                text = "Save",
                 onClick = { onSave(text.trim()) },
-                shape = RoundedCornerShape(50)
-            ) {
-                Text("Save")
-            }
+                emphasized = true,
+                enabled = valid && text.trim() != savedUrl
+            )
         }
     }
 }
@@ -1173,17 +1040,6 @@ private fun isValidRelayUrl(value: String): Boolean {
     }
     val scheme = uri.scheme?.lowercase() ?: return false
     return scheme in setOf("ws", "wss", "http", "https") && !uri.host.isNullOrEmpty()
-}
-
-@Composable
-private fun SectionTitle(title: String) {
-    Text(
-        title,
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.onBackground,
-        modifier = Modifier.padding(horizontal = 4.dp)
-    )
 }
 
 private fun openSettings(context: Context, action: String, packageName: String? = null) {

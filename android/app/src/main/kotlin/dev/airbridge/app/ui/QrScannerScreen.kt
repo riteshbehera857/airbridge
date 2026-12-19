@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -82,7 +84,6 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -218,40 +219,37 @@ fun QrScannerScreen(
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Surface(
-                    modifier = Modifier.size(64.dp),
-                    shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.12f),
-                    contentColor = Color.White
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Outlined.CameraAlt,
-                            contentDescription = null,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.height(16.dp))
+                Icon(
+                    imageVector = Icons.Outlined.CameraAlt,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.9f),
+                    modifier = Modifier.size(32.dp)
+                )
+                Spacer(Modifier.height(20.dp))
                 Text(
                     "Camera access needed",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Color.White
                 )
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     "Allow camera permission to scan the pairing QR code on your Mac.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White.copy(alpha = 0.78f),
                     textAlign = TextAlign.Center
                 )
-                Spacer(Modifier.height(20.dp))
+                Spacer(Modifier.height(24.dp))
+                // The scanner is always on black, so its button stays white in both themes.
                 Button(
                     onClick = { cameraPermission.launch(Manifest.permission.CAMERA) },
-                    shape = RoundedCornerShape(50)
+                    shape = MaterialTheme.shapes.medium,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.White,
+                        contentColor = Color.Black
+                    ),
+                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp)
                 ) {
-                    Text("Allow camera")
+                    Text("Allow camera", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -268,7 +266,7 @@ fun QrScannerScreen(
         ) {
             Surface(
                 onClick = onBack,
-                modifier = Modifier.size(42.dp),
+                modifier = Modifier.size(48.dp),
                 shape = CircleShape,
                 color = Color.Black.copy(alpha = 0.48f),
                 contentColor = Color.White
@@ -284,8 +282,7 @@ fun QrScannerScreen(
             Text(
                 "Pair with Mac",
                 style = MaterialTheme.typography.titleLarge,
-                color = Color.White,
-                fontWeight = FontWeight.SemiBold
+                color = Color.White
             )
         }
 
@@ -358,17 +355,17 @@ fun QrScannerScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { manualExpanded = !manualExpanded }
-                            .padding(horizontal = 20.dp, vertical = 10.dp),
+                            .padding(horizontal = 24.dp, vertical = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Box(
                             modifier = Modifier
-                                .width(36.dp)
+                                .width(32.dp)
                                 .height(4.dp)
                                 .clip(RoundedCornerShape(50))
-                                .background(MaterialTheme.colorScheme.outlineVariant)
+                                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
                         )
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(12.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
@@ -399,8 +396,8 @@ fun QrScannerScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 20.dp, end = 20.dp, bottom = 18.dp, top = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                .padding(start = 20.dp, end = 20.dp, bottom = 20.dp, top = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             OutlinedTextField(
                                 value = manualText,
@@ -409,7 +406,8 @@ fun QrScannerScreen(
                                     if (errorMessage != null) errorMessage = null
                                 },
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
+                                shape = MaterialTheme.shapes.medium,
+                                colors = airBridgeFieldColors(),
                                 label = { Text("airbridge://pair?…") },
                                 minLines = 2,
                                 maxLines = 4,
@@ -453,31 +451,34 @@ fun QrScannerScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
+                                val buttonModifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 52.dp)
                                 if (!cameraGranted) {
                                     FilledTonalButton(
                                         onClick = { cameraPermission.launch(Manifest.permission.CAMERA) },
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(50)
+                                        modifier = buttonModifier,
+                                        shape = MaterialTheme.shapes.medium
                                     ) {
-                                        Text("Allow camera")
+                                        Text("Allow camera", style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
                                 if (pairing) {
                                     Button(
                                         onClick = { cancelPairing() },
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(50)
+                                        modifier = buttonModifier,
+                                        shape = MaterialTheme.shapes.medium
                                     ) {
-                                        Text("Cancel")
+                                        Text("Cancel", style = MaterialTheme.typography.labelLarge)
                                     }
                                 } else {
                                     Button(
                                         onClick = { pair(manualText) },
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(50),
+                                        modifier = buttonModifier,
+                                        shape = MaterialTheme.shapes.medium,
                                         enabled = manualText.isNotBlank()
                                     ) {
-                                        Text("Pair")
+                                        Text("Pair", style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
                             }
@@ -586,7 +587,7 @@ private fun ScanFrameOverlay(modifier: Modifier = Modifier) {
         val bottom = top + boxSize
         val cornerRadius = 24.dp.toPx()
         val bracketLength = 34.dp.toPx()
-        val strokeWidth = 4.dp.toPx()
+        val strokeWidth = 3.dp.toPx()
 
         drawRect(color = Color.Black.copy(alpha = 0.56f))
 

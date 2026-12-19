@@ -2,7 +2,7 @@
 <resources>
 
     <style name="Theme.AirBridge" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#0E1211</item>
+        <item name="android:windowBackground">#0A0A0B</item>
     </style>
 
 </resources>
