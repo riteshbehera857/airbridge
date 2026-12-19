@@ -119,6 +119,20 @@ cd relay-cloudflare && npm install && npm run typecheck && npm test && npx wrang
   skip this step, use the AirBridge Clipboard Quick Settings tile to send the Android
   clipboard to your Mac; Mac → Android paste and Android OTP auto-copy work automatically.
 
+#### Package AirBridge.app (Finder Services & Launch at Login)
+
+To run AirBridge as a proper macOS app bundle with native Notifications, Launch at Login, and
+Finder right-click Services (`Services → Send via AirBridge` and `Open Link on Phone (AirBridge)`):
+
+```sh
+./macos/scripts/build-app.sh           # release build (pass --debug for debug)
+open macos/build/AirBridge.app
+```
+
+Move `macos/build/AirBridge.app` to `/Applications` for persistent Launch at Login and Finder
+Services registration. Set `CODESIGN_IDENTITY` to sign with a Developer ID instead of ad-hoc
+signing.
+
 ## Protocol
 
 [PROTOCOL.md](PROTOCOL.md) defines Wire Protocol v1: mDNS discovery, the single-port TLS

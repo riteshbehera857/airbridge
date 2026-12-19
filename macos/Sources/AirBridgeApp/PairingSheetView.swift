@@ -12,11 +12,30 @@ struct PairingSheetView: View {
     private var _qrImage = State<CGImage?>(initialValue: nil)
     private var qrImage: CGImage? { _qrImage.wrappedValue }
 
+    private var _didCopyURI = State(initialValue: false)
+    private var didCopyURI: Bool {
+        get { _didCopyURI.wrappedValue }
+        nonmutating set { _didCopyURI.wrappedValue = newValue }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                Label("Pair with Android", systemImage: "qrcode")
-                    .font(.title3.weight(.semibold))
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(MacTheme.brandTealContainer.opacity(0.65))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "qrcode")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(MacTheme.brandTeal)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Pair with Android")
+                        .font(.title3.weight(.semibold))
+                    Text("Scan on your local network")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("Done") { controller.endPairing() }
                     .keyboardShortcut(.cancelAction)
@@ -48,7 +67,7 @@ struct PairingSheetView: View {
     private func qrSection(uri: String, expiresAt: Date) -> some View {
         VStack(spacing: 14) {
             ZStack {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(.white)
                 if let qrImage {
                     Image(decorative: qrImage, scale: 1)
@@ -62,9 +81,10 @@ struct PairingSheetView: View {
             }
             .frame(width: 272, height: 272)
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.08))
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(MacTheme.cardBorder, lineWidth: 1)
             )
+            .shadow(color: Color.black.opacity(0.08), radius: 12, x: 0, y: 4)
             .frame(maxWidth: .infinity)
 
             TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -81,14 +101,30 @@ struct PairingSheetView: View {
                 Spacer(minLength: 4)
                 Button {
                     controller.copyPairingURI()
+                    didCopyURI = true
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(1.5))
+                        didCopyURI = false
+                    }
                 } label: {
-                    Image(systemName: "doc.on.doc")
+                    HStack(spacing: 3) {
+                        Image(systemName: didCopyURI ? "checkmark" : "doc.on.doc")
+                        if didCopyURI {
+                            Text("Copied")
+                                .font(.caption2.weight(.semibold))
+                        }
+                    }
+                    .foregroundStyle(didCopyURI ? MacTheme.brandTeal : .secondary)
                 }
                 .buttonStyle(.borderless)
-                .help("Copy pairing link")
+                .help(didCopyURI ? "Copied pairing link" : "Copy pairing link")
             }
             .padding(10)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 9))
+            .background(MacTheme.subtleFill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(MacTheme.cardBorder, lineWidth: 1)
+            )
         }
     }
 
@@ -110,7 +146,7 @@ struct PairingSheetView: View {
 
             ProgressView(value: remaining, total: PairingSession.tokenLifetime)
                 .progressViewStyle(.linear)
-                .tint(expired ? .red : .accentColor)
+                .tint(expired ? .red : MacTheme.brandTeal)
         }
     }
 
@@ -118,7 +154,7 @@ struct PairingSheetView: View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Pairing request", systemImage: "iphone.gen3")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(MacTheme.brandTeal)
             Text(pending.name)
                 .font(.headline)
             Text(pending.deviceId.uuidString)
@@ -130,10 +166,15 @@ struct PairingSheetView: View {
                 Spacer()
                 Button("Pair") { controller.acceptPendingPairing() }
                     .buttonStyle(.borderedProminent)
+                    .tint(MacTheme.brandTeal)
             }
         }
         .padding(12)
-        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        .background(MacTheme.brandTeal.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(MacTheme.brandTeal.opacity(0.24), lineWidth: 1)
+        )
     }
 
     private var unavailableSection: some View {
@@ -146,6 +187,7 @@ struct PairingSheetView: View {
                 .foregroundStyle(.secondary)
             Button("Generate Code") { controller.refreshPairing() }
                 .buttonStyle(.borderedProminent)
+                .tint(MacTheme.brandTeal)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 24)

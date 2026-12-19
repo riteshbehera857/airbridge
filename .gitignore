@@ -6,6 +6,7 @@
 .Spotlight-V100
 .Trashes
 macos/.build/
+macos/build/
 macos/.swiftpm/
 .swiftpm/
 DerivedData/

@@ -3,6 +3,30 @@ import SwiftUI
 import UniformTypeIdentifiers
 import AirBridgeCore
 
+private enum PopoverTab: String, CaseIterable, Identifiable {
+    case transfers
+    case notifications
+    case clipboard
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .transfers: return "Transfers"
+        case .notifications: return "Notifications"
+        case .clipboard: return "Clipboard"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .transfers: return "arrow.up.arrow.down"
+        case .notifications: return "bell"
+        case .clipboard: return "doc.on.clipboard"
+        }
+    }
+}
+
 struct MenuBarPopoverView: View {
     private var _controller = EnvironmentObject<AppController>()
     private var controller: AppController { _controller.wrappedValue }
@@ -16,33 +40,42 @@ struct MenuBarPopoverView: View {
         nonmutating set { _isDropTargeted.wrappedValue = newValue }
     }
 
+    private var _selectedTab = State(initialValue: PopoverTab.transfers)
+    private var selectedTab: PopoverTab {
+        get { _selectedTab.wrappedValue }
+        nonmutating set { _selectedTab.wrappedValue = newValue }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            header
-            Divider().padding(.horizontal, 16)
+            VStack(spacing: 12) {
+                heroHeaderCard
+                quickActionsRow
+                dropZone
+                if let error = controller.lastError {
+                    errorBanner(error)
+                }
+                tabBar
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+            .padding(.bottom, 10)
+
+            Divider().padding(.horizontal, 14)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    quickActionsRow
-                    dropZone
-                    transfersSection
-                    notificationsSection
-                    clipboardHistorySection
-                    if let error = controller.lastError {
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                VStack(alignment: .leading, spacing: 8) {
+                    tabContent
                 }
-                .padding(16)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             }
-            .frame(maxHeight: 470)
+            .frame(minHeight: 160, maxHeight: 280)
 
             Divider()
             footer
         }
-        .frame(width: 380)
+        .frame(width: 400)
         .sheet(isPresented: isPairingSheetPresented) {
             PairingSheetView().environmentObject(controller)
         }
@@ -62,48 +95,71 @@ struct MenuBarPopoverView: View {
         )
     }
 
-    // MARK: Header
+    private var activeClipboardEntries: [ClipboardHistoryEntry] {
+        Array(controller.clipboardHistory.filter { !$0.isExpired() }.prefix(15))
+    }
 
-    private var header: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 12) {
+    private var mirroredNotificationsNewestFirst: [MirroredNotification] {
+        Array(controller.notifications.notifications.reversed())
+    }
+
+    private func count(for tab: PopoverTab) -> Int {
+        switch tab {
+        case .transfers: return controller.transfers.count
+        case .notifications: return controller.notifications.notifications.count
+        case .clipboard: return activeClipboardEntries.count
+        }
+    }
+
+    // MARK: Hero Header Card
+
+    private var heroHeaderCard: some View {
+        VStack(spacing: 11) {
+            HStack(spacing: 11) {
                 ZStack {
                     Circle()
-                        .fill(statusColor.opacity(0.14))
-                        .frame(width: 38, height: 38)
+                        .fill(statusBadgeBackground)
+                        .frame(width: 40, height: 40)
                     Image(
                         systemName: controller.status.isConnected
                             ? "iphone"
                             : "antenna.radiowaves.left.and.right"
                     )
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(statusColor)
                 }
 
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(controller.peerName ?? "No phone connected")
-                        .font(.headline)
+                        .font(.system(size: 14, weight: .semibold))
                         .lineLimit(1)
+
                     HStack(spacing: 6) {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 6, height: 6)
                         Text(controller.status.title)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+
                         if let transport = controller.activeTransport {
-                            Label(transport.displayLabel, systemImage: transport.systemImage)
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(Color.accentColor.opacity(0.12)))
-                                .foregroundStyle(Color.accentColor)
-                                .lineLimit(1)
-                                .help("Active transport")
+                            transportPill(transport)
                             if controller.transportMode == .auto,
                                transport == .relay || transport == .bluetooth {
-                                Button("Try LAN") {
+                                Button {
                                     controller.checkLanNow()
+                                } label: {
+                                    Text("Try LAN")
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(
+                                            Capsule().fill(MacTheme.subtleFill)
+                                        )
+                                        .foregroundStyle(MacTheme.brandTeal)
                                 }
-                                .buttonStyle(.link)
-                                .font(.caption2.weight(.medium))
+                                .buttonStyle(.plain)
                                 .lineLimit(1)
                                 .help("Retry direct Wi-Fi connection now")
                             }
@@ -111,7 +167,7 @@ struct MenuBarPopoverView: View {
                     }
                 }
 
-                Spacer(minLength: 6)
+                Spacer(minLength: 4)
 
                 if let level = controller.deviceStatus.batteryLevel {
                     batteryBadge(level)
@@ -127,23 +183,49 @@ struct MenuBarPopoverView: View {
             .labelsHidden()
             .controlSize(.small)
         }
-        .padding(16)
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(controller.status.isConnected ? MacTheme.brandTeal.opacity(0.09) : MacTheme.subtleFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(
+                    controller.status.isConnected ? MacTheme.brandTeal.opacity(0.22) : MacTheme.cardBorder,
+                    lineWidth: 1
+                )
+        )
+    }
+
+    private func transportPill(_ transport: ActiveTransport) -> some View {
+        let palette = MacTheme.transportColors(for: transport)
+        return Label(transport.displayLabel, systemImage: transport.systemImage)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(palette.container))
+            .foregroundStyle(palette.content)
+            .lineLimit(1)
+            .help("Active transport")
     }
 
     private func batteryBadge(_ level: Int) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             if controller.deviceStatus.isCharging {
                 Image(systemName: "bolt.fill")
-                    .foregroundStyle(.green)
+                    .font(.caption2)
+                    .foregroundStyle(MacTheme.brandTeal)
             }
             Image(systemName: batterySymbol(level))
+                .font(.caption)
             Text("\(level)%")
+                .font(.caption.weight(.semibold))
                 .monospacedDigit()
         }
-        .font(.caption.weight(.semibold))
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(Capsule().fill(.quaternary))
+        .background(Capsule().fill(MacTheme.cardBackground))
+        .overlay(Capsule().strokeBorder(MacTheme.cardBorder, lineWidth: 1))
         .help(controller.deviceStatus.isCharging ? "Charging" : "On battery")
     }
 
@@ -159,169 +241,306 @@ struct MenuBarPopoverView: View {
 
     private var statusColor: Color {
         switch controller.status {
-        case .connected: return .green
+        case .connected: return MacTheme.brandTeal
         case .searching: return .orange
         case .stopped: return .secondary
         }
     }
 
-    // MARK: Quick actions
+    private var statusBadgeBackground: Color {
+        switch controller.status {
+        case .connected: return MacTheme.brandTeal.opacity(0.18)
+        case .searching: return Color.orange.opacity(0.15)
+        case .stopped: return Color.secondary.opacity(0.14)
+        }
+    }
+
+    // MARK: 4-Button Quick Actions Bar
 
     private var quickActionsRow: some View {
-        HStack(spacing: 8) {
-            Button {
-                controller.toggleRingPhone()
-            } label: {
-                Label(
-                    controller.isRingingPeer ? "Stop Ringing" : "Ring Phone",
-                    systemImage: controller.isRingingPeer
-                        ? "bell.slash.fill"
-                        : "bell.and.waves.left.and.right"
-                )
-                .font(.callout.weight(.medium))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .foregroundStyle(controller.isRingingPeer ? Color.orange : Color.primary)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(
-                            controller.isRingingPeer
-                                ? Color.orange.opacity(0.14)
-                                : Color.primary.opacity(0.04)
-                        )
-                )
+        let connected = controller.status.isConnected
+        return HStack(spacing: 8) {
+            QuickActionTile(
+                title: "Send File",
+                systemImage: "arrow.up.doc",
+                isActive: false
+            ) {
+                controller.pickFilesToSend()
             }
-            .buttonStyle(.plain)
-            .disabled(!controller.status.isConnected)
+            .disabled(!connected)
+            .help("Choose files to send to your phone")
+
+            QuickActionTile(
+                title: "Clipboard",
+                systemImage: "doc.on.clipboard",
+                isActive: false
+            ) {
+                controller.sendClipboard()
+            }
+            .disabled(!connected)
+            .help("Send your Mac clipboard to your phone")
+
+            QuickActionTile(
+                title: "Open Link",
+                systemImage: "safari",
+                isActive: false
+            ) {
+                controller.openClipboardUrlOnPhone()
+            }
+            .disabled(!connected)
+            .help("Open the copied http:// or https:// link on your phone")
+
+            QuickActionTile(
+                title: controller.isRingingPeer ? "Stop" : "Ring Phone",
+                systemImage: controller.isRingingPeer
+                    ? "bell.slash.fill"
+                    : "bell.and.waves.left.and.right",
+                isActive: controller.isRingingPeer,
+                activeTint: .orange
+            ) {
+                controller.toggleRingPhone()
+            }
+            .disabled(!connected)
             .help(
                 controller.isRingingPeer
                     ? "Stop ringing your phone"
                     : "Ring your phone to locate it"
             )
-
-            Button {
-                controller.openClipboardUrlOnPhone()
-            } label: {
-                Label("Open Link", systemImage: "safari")
-                    .font(.callout.weight(.medium))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(Color.primary.opacity(0.04))
-                    )
-            }
-            .buttonStyle(.plain)
-            .disabled(!controller.status.isConnected)
-            .help("Open the copied http:// or https:// link on your phone")
         }
-        .opacity(controller.status.isConnected ? 1 : 0.55)
+        .opacity(connected ? 1 : 0.5)
     }
 
-    // MARK: Drop zone
+    // MARK: Compact AirDrop Drop Zone
 
     private var dropZone: some View {
-        VStack(spacing: 7) {
-            Image(systemName: isDropTargeted ? "arrow.down.circle.fill" : "arrow.down.doc")
-                .font(.system(size: 24, weight: .medium))
-                .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
-            Text(isDropTargeted ? "Drop to send" : "Drop files here to send")
-                .font(.callout.weight(.medium))
-            Button("Send File…") { controller.pickFilesToSend() }
+        let connected = controller.status.isConnected
+        return HStack(spacing: 10) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isDropTargeted ? MacTheme.brandTeal.opacity(0.2) : MacTheme.subtleFill)
+                    .frame(width: 30, height: 30)
+                Image(systemName: isDropTargeted ? "arrow.down.circle.fill" : "arrow.down.doc")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(isDropTargeted ? MacTheme.brandTeal : .secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(isDropTargeted ? "Release to send files" : "Drop files here to send")
+                    .font(.callout.weight(.medium))
+                    .foregroundStyle(isDropTargeted ? MacTheme.brandTeal : .primary)
+                Text("Supports multiple files over direct LAN or relay")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Button("Browse…") { controller.pickFilesToSend() }
                 .controlSize(.small)
+                .disabled(!connected)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 16)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
         .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(isDropTargeted ? Color.accentColor.opacity(0.12) : Color.primary.opacity(0.03))
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(isDropTargeted ? MacTheme.brandTeal.opacity(0.11) : MacTheme.cardBackground)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(
-                    isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.35),
-                    style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])
+                    isDropTargeted ? MacTheme.brandTeal : Color.secondary.opacity(0.32),
+                    style: StrokeStyle(lineWidth: isDropTargeted ? 1.8 : 1.2, dash: [5, 4])
                 )
         )
+        .animation(.easeOut(duration: 0.14), value: isDropTargeted)
         .onDrop(
             of: [UTType.fileURL],
             isTargeted: _isDropTargeted.projectedValue
         ) { providers in
             controller.handleDroppedFiles(providers)
         }
-        .disabled(!controller.status.isConnected)
-        .opacity(controller.status.isConnected ? 1 : 0.55)
-        .help(
-            controller.status.isConnected
-                ? "Send files to your phone"
-                : "Connect a phone to send files"
+        .disabled(!connected)
+        .opacity(connected ? 1 : 0.55)
+        .help(connected ? "Drop one or more files to send to your phone" : "Connect a phone to send files")
+    }
+
+    // MARK: Error Banner
+
+    private func errorBanner(_ error: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption)
+                .foregroundStyle(.red)
+            Text(error)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button {
+                controller.dismissLastError()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss error")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.red.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.red.opacity(0.24), lineWidth: 1)
         )
     }
 
-    // MARK: Transfers
+    // MARK: Tab Bar
 
-    @ViewBuilder
-    private var transfersSection: some View {
-        if !controller.transfers.isEmpty {
-            sectionHeader("Transfers", systemImage: "arrow.up.arrow.down")
-            ForEach(Array(controller.transfers.prefix(4))) { item in
-                TransferRow(item: item)
-            }
-        }
-    }
-
-    // MARK: Notifications
-
-    @ViewBuilder
-    private var notificationsSection: some View {
-        let mirrored = controller.notifications.notifications
-        if !mirrored.isEmpty {
-            sectionHeader("Notifications", systemImage: "bell")
-            ForEach(Array(mirrored.suffix(3).reversed())) { notification in
-                NotificationRow(notification: notification)
-            }
-        }
-    }
-
-    // MARK: Clipboard history
-
-    @ViewBuilder
-    private var clipboardHistorySection: some View {
-        let entries = Array(controller.clipboardHistory.filter { !$0.isExpired() }.prefix(5))
-        if !entries.isEmpty {
-            HStack {
-                sectionHeader("Clipboard History", systemImage: "doc.on.clipboard")
-                Spacer()
-                Button("Clear") {
-                    controller.clearClipboardHistory()
+    private var tabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(PopoverTab.allCases) { tab in
+                let isSelected = selectedTab == tab
+                let badgeCount = count(for: tab)
+                Button {
+                    selectedTab = tab
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(tab.title)
+                            .font(.caption.weight(isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                        if badgeCount > 0 {
+                            Text("\(badgeCount)")
+                                .font(.caption2.weight(.semibold))
+                                .monospacedDigit()
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(
+                                    Capsule().fill(
+                                        isSelected ? MacTheme.brandTeal.opacity(0.18) : Color.primary.opacity(0.08)
+                                    )
+                                )
+                                .foregroundStyle(isSelected ? MacTheme.brandTeal : .secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(isSelected ? MacTheme.cardBackground : Color.clear)
+                            .shadow(
+                                color: isSelected ? Color.black.opacity(0.06) : Color.clear,
+                                radius: 2,
+                                x: 0,
+                                y: 1
+                            )
+                    )
+                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                 }
-                .buttonStyle(.link)
-                .font(.caption2)
+                .buttonStyle(.plain)
             }
-            ForEach(entries) { entry in
-                ClipboardHistoryRow(entry: entry)
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(MacTheme.subtleFill)
+        )
+    }
+
+    // MARK: Tab Content
+
+    @ViewBuilder
+    private var tabContent: some View {
+        switch selectedTab {
+        case .transfers:
+            if controller.transfers.isEmpty {
+                emptyState(
+                    systemImage: "arrow.up.arrow.down.circle",
+                    title: "No transfers yet",
+                    subtitle: "Drop files above or right-click files in Finder → Services → Send via AirBridge."
+                )
+            } else {
+                ForEach(controller.transfers) { item in
+                    TransferRow(item: item)
+                }
+            }
+
+        case .notifications:
+            let mirrored = mirroredNotificationsNewestFirst
+            if mirrored.isEmpty {
+                emptyState(
+                    systemImage: "bell.slash",
+                    title: "All caught up",
+                    subtitle: "Mirrored notifications from your phone will appear here for quick reply and dismiss."
+                )
+            } else {
+                ForEach(mirrored) { notification in
+                    NotificationRow(notification: notification)
+                }
+            }
+
+        case .clipboard:
+            let entries = activeClipboardEntries
+            if entries.isEmpty {
+                emptyState(
+                    systemImage: "doc.on.clipboard",
+                    title: "Clipboard history is empty",
+                    subtitle: "Copied text, images, and OTP codes synced with your phone will appear here."
+                )
+            } else {
+                HStack {
+                    Text("\(entries.count) recent \(entries.count == 1 ? "item" : "items")")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Clear") {
+                        controller.clearClipboardHistory()
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption2.weight(.medium))
+                }
+                .padding(.bottom, 2)
+
+                ForEach(entries) { entry in
+                    ClipboardHistoryRow(entry: entry)
+                }
             }
         }
     }
 
-    private func sectionHeader(_ title: String, systemImage: String) -> some View {
-        Label(title, systemImage: systemImage)
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .textCase(.uppercase)
+    private func emptyState(systemImage: String, title: String, subtitle: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: systemImage)
+                .font(.system(size: 24, weight: .light))
+                .foregroundStyle(.tertiary)
+            Text(title)
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.secondary)
+            Text(subtitle)
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 16)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
     }
 
     // MARK: Footer
 
     private var footer: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 6) {
             FooterButton(title: "Pair", systemImage: "qrcode") {
                 controller.beginPairing()
             }
-            FooterButton(title: "Clipboard", systemImage: "doc.on.clipboard") {
-                controller.sendClipboard()
-            }
-            .disabled(!controller.status.isConnected)
             FooterButton(title: "Settings", systemImage: "gearshape") {
                 NSApplication.shared.activate()
                 openSettings()
@@ -330,8 +549,47 @@ struct MenuBarPopoverView: View {
                 controller.quit()
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+    }
+}
+
+// MARK: - Quick action tile
+
+private struct QuickActionTile: View {
+    let title: String
+    let systemImage: String
+    let isActive: Bool
+    var activeTint: Color = MacTheme.brandTeal
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(isActive ? activeTint : MacTheme.brandTeal)
+                Text(title)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(isActive ? activeTint : .primary)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(isActive ? activeTint.opacity(0.14) : MacTheme.cardBackground)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(
+                        isActive ? activeTint.opacity(0.35) : MacTheme.cardBorder,
+                        lineWidth: 1
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -347,22 +605,22 @@ private struct TransferRow: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Image(
-                    systemName: item.direction == .incoming ? "arrow.down.circle" : "arrow.up.circle"
+                    systemName: item.direction == .incoming ? "arrow.down.circle.fill" : "arrow.up.circle.fill"
                 )
-                .foregroundStyle(.secondary)
+                .foregroundStyle(iconColor)
                 Text(item.title)
                     .font(.callout.weight(.medium))
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 Text(item.statusText)
-                    .font(.caption)
+                    .font(.caption2.weight(.medium))
                     .foregroundStyle(statusColor)
                     .lineLimit(1)
                 if item.canCancel {
                     Button {
                         controller.cancelTransfer(item.id)
                     } label: {
-                        Image(systemName: "xmark.circle")
+                        Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
@@ -373,6 +631,7 @@ private struct TransferRow: View {
             if let progress = item.progress, item.isActive {
                 ProgressView(value: progress)
                     .progressViewStyle(.linear)
+                    .tint(MacTheme.brandTeal)
             } else if item.isActive {
                 ProgressView()
                     .controlSize(.small)
@@ -390,6 +649,7 @@ private struct TransferRow: View {
                 HStack(spacing: 8) {
                     if item.state == .offered {
                         Button("Accept") { controller.acceptTransfer(item.id) }
+                            .tint(MacTheme.brandTeal)
                         Button("Decline") { controller.declineTransfer(item.id) }
                     }
                     if item.state == .completed, item.localURL != nil {
@@ -405,13 +665,29 @@ private struct TransferRow: View {
             }
         }
         .padding(10)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(MacTheme.cardBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(MacTheme.cardBorder, lineWidth: 1)
+        )
+    }
+
+    private var iconColor: Color {
+        switch item.state {
+        case .failed: return .red
+        case .completed: return MacTheme.brandTeal
+        case .cancelled: return .secondary
+        default: return MacTheme.brandTeal.opacity(0.8)
+        }
     }
 
     private var statusColor: Color {
         switch item.state {
         case .failed: return .red
-        case .completed: return .green
+        case .completed: return MacTheme.brandTeal
         case .cancelled: return .secondary
         default: return .secondary
         }
@@ -439,7 +715,7 @@ private struct NotificationRow: View {
                     HStack(spacing: 6) {
                         Text(notification.app)
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(MacTheme.brandTeal)
                         Text(timeLabel)
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
@@ -482,7 +758,14 @@ private struct NotificationRow: View {
             }
         }
         .padding(10)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(MacTheme.cardBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(MacTheme.cardBorder, lineWidth: 1)
+        )
     }
 
     private func sendReply() {
@@ -508,7 +791,7 @@ private struct ClipboardHistoryRow: View {
         HStack(spacing: 8) {
             contentPreview
             Spacer(minLength: 4)
-            HStack(spacing: 6) {
+            HStack(spacing: 7) {
                 Button {
                     controller.copyHistoryEntry(entry)
                 } label: {
@@ -524,7 +807,7 @@ private struct ClipboardHistoryRow: View {
                 } label: {
                     Image(systemName: entry.pinned ? "pin.fill" : "pin")
                         .font(.caption)
-                        .foregroundStyle(entry.pinned ? Color.accentColor : .secondary)
+                        .foregroundStyle(entry.pinned ? MacTheme.brandTeal : .secondary)
                 }
                 .buttonStyle(.plain)
                 .help(entry.pinned ? "Unpin" : "Pin")
@@ -543,7 +826,14 @@ private struct ClipboardHistoryRow: View {
             }
         }
         .padding(10)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(MacTheme.cardBackground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(MacTheme.cardBorder, lineWidth: 1)
+        )
     }
 
     @ViewBuilder
@@ -562,17 +852,17 @@ private struct ClipboardHistoryRow: View {
                     HStack(spacing: 6) {
                         Text(entry.text ?? "")
                             .font(.callout.weight(.semibold).monospaced())
-                            .padding(.horizontal, 6)
+                            .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(
-                                Capsule().fill(Color.accentColor.opacity(0.14))
+                                Capsule().fill(MacTheme.brandTealContainer.opacity(0.65))
                             )
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(MacTheme.brandTeal)
                             .lineLimit(1)
                         if let expiresAt = entry.expiresAt {
                             TimelineView(.periodic(from: .now, by: 1)) { context in
                                 Text(remainingLabel(until: expiresAt, now: context.date))
-                                    .font(.caption2)
+                                    .font(.caption2.weight(.medium))
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                             }
@@ -601,7 +891,7 @@ private struct ClipboardHistoryRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         } else {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Color.primary.opacity(0.08))
+                .fill(MacTheme.subtleFill)
                 .frame(width: 36, height: 36)
                 .overlay(
                     Image(systemName: "photo")
@@ -643,17 +933,21 @@ private struct FooterButton: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 3) {
+            HStack(spacing: 5) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                 Text(title)
-                    .font(.caption2)
+                    .font(.caption.weight(.medium))
             }
             .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.clear)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
-        .padding(.vertical, 4)
     }
 }

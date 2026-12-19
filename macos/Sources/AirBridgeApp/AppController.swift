@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import Network
+import ServiceManagement
 import UniformTypeIdentifiers
 import AirBridgeCore
 
@@ -78,7 +79,12 @@ final class AppController: ObservableObject {
     @Published private(set) var pendingPairRequest: PendingPairRequest?
     @Published private(set) var lastError: String?
     @Published private(set) var isRingingPeer: Bool = false
+    @Published private(set) var launchAtLogin: Bool = false
     @Published var isPairingSheetPresented = false
+
+    var canConfigureLaunchAtLogin: Bool {
+        MacNotificationBridge.isRunningInAppBundle
+    }
 
     /// The link currently carrying traffic (in Auto mode: LAN first, then relay, then BLE).
     @Published private(set) var activeTransport: ActiveTransport?
@@ -300,6 +306,7 @@ final class AppController: ObservableObject {
     func start() async {
         guard !started else { return }
         started = true
+        refreshLaunchAtLoginStatus()
         notificationBridge.start()
         if clipboardSyncEnabled {
             clipboardMonitor.start()
@@ -1755,21 +1762,84 @@ final class AppController: ObservableObject {
         }
     }
 
+    func dismissLastError() {
+        lastError = nil
+    }
+
+    // MARK: Launch at Login
+
+    func refreshLaunchAtLoginStatus() {
+        guard canConfigureLaunchAtLogin else {
+            launchAtLogin = false
+            return
+        }
+        launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        guard canConfigureLaunchAtLogin else {
+            launchAtLogin = false
+            return
+        }
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            refreshLaunchAtLoginStatus()
+        } catch {
+            refreshLaunchAtLoginStatus()
+            lastError = "Launch at Login failed: \(error.localizedDescription)"
+        }
+    }
+
+    // MARK: Finder & URL ingress
+
+    func openUrlOnPhone(_ rawUrl: String) {
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard OpenUrlPayload.isValidHttpUrl(trimmed) else {
+            lastError = "Only http:// and https:// links can be opened on your phone"
+            return
+        }
+        if lastError == "Only http:// and https:// links can be opened on your phone"
+            || lastError == "Copy an http:// or https:// link first" {
+            lastError = nil
+        }
+        Task { [weak self] in
+            do {
+                try await self?.send(.openUrl(OpenUrlPayload(url: trimmed)))
+            } catch {
+                self?.lastError = error.localizedDescription
+            }
+        }
+    }
+
+    func handleIncomingFinderURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        var fileURLs: [URL] = []
+        var webURLs: [URL] = []
+        for url in urls {
+            if url.isFileURL {
+                fileURLs.append(url)
+            } else if let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
+                webURLs.append(url)
+            }
+        }
+        if !fileURLs.isEmpty {
+            sendFiles(fileURLs)
+        }
+        for webURL in webURLs {
+            openUrlOnPhone(webURL.absoluteString)
+        }
+    }
+
     func openClipboardUrlOnPhone() {
         guard let url = clipboardHttpUrl else {
             lastError = "Copy an http:// or https:// link first"
             return
         }
-        if lastError == "Copy an http:// or https:// link first" {
-            lastError = nil
-        }
-        Task { [weak self] in
-            do {
-                try await self?.send(.openUrl(OpenUrlPayload(url: url)))
-            } catch {
-                self?.lastError = error.localizedDescription
-            }
-        }
+        openUrlOnPhone(url)
     }
 
     // MARK: Pairing

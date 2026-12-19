@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import AirBridgeCore
 
@@ -5,8 +6,44 @@ struct SettingsView: View {
     private var _controller = EnvironmentObject<AppController>()
     private var controller: AppController { _controller.wrappedValue }
 
+    private var _peerToUnpair = State<TrustedPeer?>(initialValue: nil)
+    private var peerToUnpair: TrustedPeer? {
+        get { _peerToUnpair.wrappedValue }
+        nonmutating set { _peerToUnpair.wrappedValue = newValue }
+    }
+
+    private var _copiedField = State<String?>(initialValue: nil)
+    private var copiedField: String? {
+        get { _copiedField.wrappedValue }
+        nonmutating set { _copiedField.wrappedValue = newValue }
+    }
+
     var body: some View {
         Form {
+            Section("General") {
+                Toggle(
+                    "Launch at Login",
+                    isOn: Binding(
+                        get: { controller.launchAtLogin },
+                        set: { controller.setLaunchAtLogin($0) }
+                    )
+                )
+                .disabled(!controller.canConfigureLaunchAtLogin)
+
+                if !controller.canConfigureLaunchAtLogin {
+                    Text("Available when running the packaged AirBridge.app bundle.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                LabeledContent("Finder Integration") {
+                    Text("Right-click files or links in Finder → Services → Send via AirBridge")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.trailing)
+                }
+            }
+
             Section("Behavior") {
                 Toggle(
                     "Auto-accept files from trusted devices",
@@ -68,14 +105,20 @@ struct SettingsView: View {
             Section("This Mac") {
                 LabeledContent("Name", value: controller.deviceName)
                 LabeledContent("Device ID") {
-                    Text(controller.identity.deviceId.uuidString)
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
+                    HStack(spacing: 6) {
+                        Text(controller.identity.deviceId.uuidString)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                        copyButton(value: controller.identity.deviceId.uuidString, field: "deviceId", help: "Copy Device ID")
+                    }
                 }
                 LabeledContent("Certificate") {
-                    Text(String(controller.identity.fingerprint.prefix(16)) + "…")
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
+                    HStack(spacing: 6) {
+                        Text(String(controller.identity.fingerprint.prefix(16)) + "…")
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                        copyButton(value: controller.identity.fingerprint, field: "fingerprint", help: "Copy full certificate fingerprint")
+                    }
                 }
             }
 
@@ -96,7 +139,7 @@ struct SettingsView: View {
                             }
                             Spacer()
                             Button("Unpair", role: .destructive) {
-                                controller.unpair(peer)
+                                peerToUnpair = peer
                             }
                             .controlSize(.small)
                         }
@@ -106,7 +149,53 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 540, height: 560)
+        .frame(width: 540, height: 610)
+        .confirmationDialog(
+            "Unpair \(peerToUnpair?.name ?? "device")?",
+            isPresented: isUnpairDialogPresented,
+            titleVisibility: .visible
+        ) {
+            Button("Unpair", role: .destructive) {
+                if let peer = peerToUnpair {
+                    controller.unpair(peer)
+                }
+                peerToUnpair = nil
+            }
+            Button("Cancel", role: .cancel) {
+                peerToUnpair = nil
+            }
+        } message: {
+            Text("This removes the pinned certificate and disconnects the device. You can pair it again anytime using a QR code.")
+        }
+    }
+
+    private var isUnpairDialogPresented: Binding<Bool> {
+        Binding(
+            get: { peerToUnpair != nil },
+            set: { if !$0 { peerToUnpair = nil } }
+        )
+    }
+
+    private func copyButton(value: String, field: String, help: String) -> some View {
+        let isCopied = copiedField == field
+        return Button {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(value, forType: .string)
+            copiedField = field
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1.5))
+                if copiedField == field {
+                    copiedField = nil
+                }
+            }
+        } label: {
+            Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                .font(.caption)
+                .foregroundStyle(isCopied ? MacTheme.brandTeal : .secondary)
+        }
+        .buttonStyle(.borderless)
+        .help(isCopied ? "Copied" : help)
     }
 
     private func binding<T>(
