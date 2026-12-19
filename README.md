@@ -4,13 +4,15 @@
 
 AirBridge connects your Android phone and your Mac directly over the local network. There is no
 account and no telemetry: devices discover each other with mDNS/Bonjour and talk over a pinned TLS
-connection on a single port. Off the LAN, AirBridge falls back to Bluetooth LE or to a blind,
-self-hostable relay that only ever sees encrypted traffic (see
+connection on a single port. Off the LAN, AirBridge falls back to a blind, self-hostable relay
+that only ever sees encrypted traffic, or to Bluetooth LE (see
 [Off-LAN Connectivity](#off-lan-connectivity)).
 
 ## Features
 
 - **AirDrop-style file transfer** between Android and macOS, with per-file verification.
+- **Ask Mac for a file**: type or say what you need on the phone, and the Mac finds it in the
+  folders you allowed and sends it over (see [Ask Mac for a file](#ask-mac-for-a-file)).
 - **Notification mirroring** with quick reply and synced dismiss.
 - **Smart clipboard**: text sync, OTP detection with auto-copy, and optional background Android
   clipboard access via Shizuku or ADB.
@@ -48,19 +50,54 @@ cloud service and is intended to be F-Droid compatible.
 
 ## Off-LAN Connectivity
 
-AirBridge picks a transport automatically, in priority order:
+In **Auto** mode AirBridge picks a transport in this priority order, and moves back to the LAN
+when it becomes reachable again. The Android Home screen can also pin one route (LAN, Relay or
+BLE).
 
-1. **Direct LAN** — mDNS discovery plus pinned mTLS 1.3. Fastest option, and the only one used for
+1. **Direct LAN** — mDNS discovery plus pinned mTLS 1.3. Fastest option for everything, including
    large AirDrop-style file transfers.
-2. **Nearby Offline Bluetooth LE** — CoreBluetooth peripheral on macOS talking to an Android BLE
-   GATT central. Works with no Wi-Fi and no internet at all, for clipboard, OTPs, notifications,
-   calls, and battery status.
-3. **Blind E2EE Relay Server** — the Go server in `relay/`, or the Cloudflare Workers +
+2. **Blind E2EE Relay Server** — the Go server in `relay/`, or the Cloudflare Workers +
    Durable Objects build in `relay-cloudflare/` (fits the Workers Free plan). Self-host the Go
    server with `cd relay && go run .` or the included Dockerfile, or deploy the Cloudflare
    version with `cd relay-cloudflare && npx wrangler deploy`; either works anywhere you have
-   connectivity (5G, another Wi-Fi network). The relay only sees an opaque blinded room ID and
-   AES-256-GCM ciphertext; it never holds keys or plaintext.
+   connectivity (5G, another Wi-Fi network). It carries file transfers too, in end-to-end
+   encrypted 768 KiB chunks. The relay only sees an opaque blinded room ID and
+   AES-256-GCM ciphertext; it never holds keys or plaintext. While a LAN session is up, the phone
+   pauses the relay and resumes it if the LAN drops.
+3. **Nearby Offline Bluetooth LE** — CoreBluetooth peripheral on macOS talking to an Android BLE
+   GATT central. Works with no Wi-Fi and no internet at all, for clipboard, OTPs, notifications,
+   calls, and battery status. File transfers need the LAN or the relay.
+
+## Ask Mac for a file
+
+Need a file that's on your Mac while you're away from it? Ask from the phone.
+
+1. On the Android Home screen, type what you need into **Ask Mac for a file**, for example
+   "resume pdf from last week", or tap the mic and say it.
+2. The Mac searches only the folders you allowed, using Spotlight plus a short scan of those
+   folders, and the phone lists the matches with folder, size and date.
+3. Tap **Send** on the one you want. It arrives like any other transfer and appears under
+   **Recent transfers**.
+
+On the Mac, **AirBridge Settings → Remote File Search** turns the feature on or off (it is on by
+default) and sets which folders the phone may search: Desktop, Documents and Downloads to start
+with. Use **Add Folder…** or the remove buttons to change the list, or **Reset** to go back to the
+defaults. The first search may make macOS ask whether AirBridge can access those folders; a
+folder you don't allow is skipped.
+
+What the phone can and can't reach:
+
+- Only regular files inside the allowed folders. Symlinks that point outside them are refused.
+- Never hidden files or folders, `.git`, `node_modules` or build folders, or files that look like
+  keys or credentials (such as `id_rsa`, `.env`, `.pem`, `.p12`, `.key` or `.kdbx`).
+- The phone gets temporary IDs, never file paths. Results expire after 10 minutes; search again
+  after that.
+- Any paired phone that asks gets the file, with no prompt on the Mac, so only allow folders you
+  are happy to fetch from.
+
+Searching works over any connection, including Bluetooth LE; the file itself is sent over the LAN
+or the relay. Voice input uses the phone's own speech recognizer; if none is installed, the mic
+button is hidden. The packets are defined in [PROTOCOL.md](PROTOCOL.md) §6.20–6.22.
 
 ## Prerequisites
 
