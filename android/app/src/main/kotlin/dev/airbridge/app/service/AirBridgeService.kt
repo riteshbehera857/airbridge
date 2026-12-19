@@ -36,6 +36,7 @@ import dev.airbridge.app.ServiceCommand
 import dev.airbridge.app.TransferDirection
 import dev.airbridge.app.TransferItem
 import dev.airbridge.app.TransferState
+import dev.airbridge.app.TransportMode
 import dev.airbridge.app.relay.AirBridgeNotificationListener
 import dev.airbridge.app.relay.CallMonitor
 import dev.airbridge.app.transport.BleCentralTransport
@@ -132,7 +133,7 @@ class AirBridgeService : Service() {
     private var lanUpgradeJob: Job? = null
     private var clipboardJob: Job? = null
 
-    // Off-LAN continuity links (PROTOCOL §15/§16), priority LAN > Bluetooth > Relay.
+    // Off-LAN continuity links (PROTOCOL §15/§16), priority in Auto: LAN > Relay > Bluetooth.
     private var bleTransport: BleCentralTransport? = null
     private var relayTransport: RelayClientTransport? = null
     private var blePeer: TrustedPeer? = null
@@ -334,14 +335,15 @@ class AirBridgeService : Service() {
         }.also { it.start() }
     }
 
-    /** Re-evaluates the BLE/relay fallbacks whenever a setting or the peer list changes. */
+    /** Re-evaluates the BLE/relay transports whenever a setting, mode, or peer list changes. */
     private suspend fun observeTransportPreferences() {
         combine(
             container.preferences.bleFallbackEnabled,
             container.preferences.relayEnabled,
             container.preferences.relayUrl,
+            container.preferences.transportMode,
             container.state.trustedPeers
-        ) { _, _, _, _ -> Unit }
+        ) { _, _, _, _, _ -> Unit }
             .collect { updateOffLanTransports() }
     }
 
@@ -475,6 +477,10 @@ class AirBridgeService : Service() {
             connection.close()
             return
         }
+        if (!allowsLan()) {
+            connection.close()
+            return
+        }
         val peer = container.trustStore.peerByCertificate(connection.peerCertificateFingerprint)
             ?: run {
                 connection.close()
@@ -549,7 +555,21 @@ class AirBridgeService : Service() {
 
     private fun activeSession(): ControlSession? = synchronized(sessionLock) { session }
 
+    private fun allowsLan(mode: TransportMode = container.preferences.transportMode.value): Boolean =
+        mode == TransportMode.AUTO || mode == TransportMode.LAN
+
+    private fun closeActiveLanSession() {
+        val current = synchronized(sessionLock) {
+            session.also { session = null }
+        }
+        current?.let { runCatching { it.connection.close() } }
+    }
+
     private fun install(candidate: ControlSession): Boolean {
+        if (!allowsLan()) {
+            candidate.connection.close()
+            return false
+        }
         synchronized(sessionLock) {
             val existing = session
             if (existing != null && existing !== candidate) {
@@ -635,6 +655,7 @@ class AirBridgeService : Service() {
 
     private fun maybeConnect(device: DiscoveredDevice, force: Boolean = false) {
         scope.launch {
+            if (!allowsLan()) return@launch
             val now = System.currentTimeMillis()
             if (!force && now - (connectAttempts[device.deviceId] ?: 0L) < 10_000) return@launch
             if (container.trustStore.peer(device.deviceId) == null) return@launch
@@ -667,29 +688,63 @@ class AirBridgeService : Service() {
 
     // MARK: Off-LAN continuity transports
 
-    /** Starts/stops the BLE and relay fallbacks from the current preferences. */
+    /** Starts/stops the BLE and relay transports from [TransportMode] and preferences. */
     @Synchronized
     private fun updateOffLanTransports() {
+        val mode = container.preferences.transportMode.value
         val trusted = container.state.trustedPeers.value
         val bleEnabled = container.preferences.bleFallbackEnabled.value
         val relayEnabled = container.preferences.relayEnabled.value
         val relayUrl = container.preferences.relayUrl.value.trim()
+        val hasValidRelayUrl = RelayClientTransport.isValidBaseUrl(relayUrl)
+
+        if (!allowsLan(mode)) {
+            closeActiveLanSession()
+        }
         val lanActive = activeSession() != null
 
-        if (bleEnabled && trusted.isNotEmpty() && BleCentralTransport.hasPermissions(this)) {
+        val shouldRunBle: Boolean
+        val shouldRunRelay: Boolean
+        when (mode) {
+            TransportMode.AUTO -> {
+                shouldRunBle = bleEnabled && trusted.isNotEmpty() &&
+                    BleCentralTransport.hasPermissions(this)
+                // The relay yields to a live LAN session once no relay file transfer is active,
+                // and resumes when it drops.
+                val keepRelayForTransfer = lanActive && hasActiveRelayTransfer()
+                shouldRunRelay = relayEnabled && hasValidRelayUrl && trusted.isNotEmpty() &&
+                    (!lanActive || keepRelayForTransfer)
+            }
+
+            TransportMode.LAN -> {
+                shouldRunBle = false
+                shouldRunRelay = false
+            }
+
+            TransportMode.RELAY -> {
+                shouldRunBle = false
+                shouldRunRelay = hasValidRelayUrl && trusted.isNotEmpty()
+            }
+
+            TransportMode.BLUETOOTH -> {
+                shouldRunBle = trusted.isNotEmpty() && BleCentralTransport.hasPermissions(this)
+                shouldRunRelay = false
+            }
+        }
+
+        if (mode == TransportMode.RELAY && !hasValidRelayUrl) {
+            container.state.setError(MISSING_RELAY_URL_ERROR)
+        } else if (container.state.lastError.value == MISSING_RELAY_URL_ERROR) {
+            container.state.setError(null)
+        }
+
+        if (shouldRunBle) {
             startBleIfNeeded()
         } else {
             stopBle()
         }
 
-        // The relay yields to a live LAN session once no relay file transfer is active,
-        // and resumes when it drops.
-        val keepRelayForTransfer = lanActive && hasActiveRelayTransfer()
-        if (relayEnabled &&
-            RelayClientTransport.isValidBaseUrl(relayUrl) &&
-            trusted.isNotEmpty() &&
-            (!lanActive || keepRelayForTransfer)
-        ) {
+        if (shouldRunRelay) {
             startRelayIfNeeded(relayUrl, trusted.first())
         } else {
             stopRelay()
@@ -806,14 +861,21 @@ class AirBridgeService : Service() {
         transport.stop()
     }
 
-    /** Recomputes the preferred link: LAN mTLS > Bluetooth > Relay. */
+    /** Recomputes the preferred link according to [TransportMode]; AUTO is LAN > Relay > Bluetooth. */
     private fun refreshConnectionState() {
+        val mode = container.preferences.transportMode.value
         val lan = activeSession()
-        val transport = when {
-            lan != null -> ActiveTransport.LAN
-            blePeer != null -> ActiveTransport.BLUETOOTH
-            relayPeer != null -> ActiveTransport.RELAY
-            else -> null
+        val transport = when (mode) {
+            TransportMode.AUTO -> when {
+                lan != null -> ActiveTransport.LAN
+                relayPeer != null -> ActiveTransport.RELAY
+                blePeer != null -> ActiveTransport.BLUETOOTH
+                else -> null
+            }
+
+            TransportMode.LAN -> if (lan != null) ActiveTransport.LAN else null
+            TransportMode.RELAY -> if (relayPeer != null) ActiveTransport.RELAY else null
+            TransportMode.BLUETOOTH -> if (blePeer != null) ActiveTransport.BLUETOOTH else null
         }
         if (transport == null) {
             container.state.setDisconnected()
@@ -821,8 +883,8 @@ class AirBridgeService : Service() {
         }
         val peer = when (transport) {
             ActiveTransport.LAN -> lan!!.peer
-            ActiveTransport.BLUETOOTH -> blePeer!!
             ActiveTransport.RELAY -> relayPeer!!
+            ActiveTransport.BLUETOOTH -> blePeer!!
         }
         container.state.setConnected(peer.name, peer.deviceId, transport)
     }
@@ -876,7 +938,7 @@ class AirBridgeService : Service() {
         val changed = current != lastLanIPv4s
         lastLanIPv4s = current
         if (!changed || current.isEmpty()) return
-        if (activeSession() != null) return
+        if (!allowsLan() || activeSession() != null) return
         scope.launch {
             restartMdnsDiscovery()
             sendLanEndpointHintToOffLanTransports()
@@ -959,6 +1021,7 @@ class AirBridgeService : Service() {
     }
 
     private suspend fun sendLanEndpointHint(transport: ActiveTransport) {
+        if (!allowsLan()) return
         val data = makeLanEndpointHintBytes() ?: return
         when (transport) {
             ActiveTransport.BLUETOOTH -> {
@@ -976,6 +1039,7 @@ class AirBridgeService : Service() {
     }
 
     private suspend fun sendLanEndpointHintToOffLanTransports() {
+        if (!allowsLan()) return
         val data = makeLanEndpointHintBytes() ?: return
         bleTransport?.takeIf { it.isConnected }?.let { ble ->
             runCatching { ble.sendRawPayload(data) }
@@ -996,15 +1060,17 @@ class AirBridgeService : Service() {
             return
         }
         lanHints[peer.deviceId] = hint
-        if (activeSession() != null || hasActiveRelayTransfer()) return
+        if (!allowsLan() || activeSession() != null || hasActiveRelayTransfer()) return
         attemptLanUpgrade(peer.deviceId, preferredHint = hint, ignoreCooldown = false)
     }
 
     private suspend fun lanUpgradeLoop() {
         while (currentCoroutineContext().isActive) {
             delay(LAN_UPGRADE_CHECK_INTERVAL_MILLIS)
+            val mode = container.preferences.transportMode.value
+            if (!allowsLan(mode)) continue
             if (activeSession() != null) continue
-            if (blePeer == null && relayPeer == null) continue
+            if (mode == TransportMode.AUTO && blePeer == null && relayPeer == null) continue
             if (hasActiveRelayTransfer()) continue
             if (localPrivateIPv4s().isEmpty()) continue
             attemptLanUpgrade(ignoreCooldown = false)
@@ -1012,7 +1078,7 @@ class AirBridgeService : Service() {
     }
 
     private suspend fun attemptLanUpgrade(ignoreCooldown: Boolean = false) {
-        if (activeSession() != null || hasActiveRelayTransfer()) return
+        if (!allowsLan() || activeSession() != null || hasActiveRelayTransfer()) return
         val seen = LinkedHashSet<String>()
         listOfNotNull(blePeer?.deviceId, relayPeer?.deviceId).forEach { seen.add(it) }
         val trustedIds = container.state.trustedPeers.value.map { it.deviceId }.toSet()
@@ -1020,7 +1086,7 @@ class AirBridgeService : Service() {
             if (device.deviceId in trustedIds) seen.add(device.deviceId)
         }
         for (deviceId in seen) {
-            if (activeSession() != null || hasActiveRelayTransfer()) break
+            if (!allowsLan() || activeSession() != null || hasActiveRelayTransfer()) break
             attemptLanUpgrade(deviceId, ignoreCooldown = ignoreCooldown)
         }
     }
@@ -1030,7 +1096,7 @@ class AirBridgeService : Service() {
         preferredHint: LanEndpointHint? = null,
         ignoreCooldown: Boolean = false
     ) {
-        if (activeSession() != null || hasActiveRelayTransfer()) return
+        if (!allowsLan() || activeSession() != null || hasActiveRelayTransfer()) return
         if (container.trustStore.peer(deviceId) == null) return
 
         val now = System.currentTimeMillis()
@@ -1048,11 +1114,11 @@ class AirBridgeService : Service() {
             if (hint != null) {
                 val candidates = LanAddressMatcher.prioritizeCandidates(hint.hosts, localHosts)
                 for (host in candidates) {
-                    if (activeSession() != null || hasActiveRelayTransfer()) return
+                    if (!allowsLan() || activeSession() != null || hasActiveRelayTransfer()) return
                     if (tryUpgradeConnect(deviceId, host, hint.port)) return
                 }
             }
-            if (activeSession() != null || hasActiveRelayTransfer()) return
+            if (!allowsLan() || activeSession() != null || hasActiveRelayTransfer()) return
             val endpoint = endpointFor(deviceId) ?: return
             tryUpgradeConnect(deviceId, endpoint.first, endpoint.second)
         } finally {
@@ -1073,7 +1139,7 @@ class AirBridgeService : Service() {
         } catch (_: Exception) {
             return false
         }
-        if (activeSession() != null || hasActiveRelayTransfer()) {
+        if (!allowsLan() || activeSession() != null || hasActiveRelayTransfer()) {
             connection.close()
             return false
         }
@@ -1177,40 +1243,77 @@ class AirBridgeService : Service() {
         sendEnvelope(envelope)
     }
 
-    /** Routes one envelope over the active link: LAN, then Bluetooth, then relay. */
+    /** Routes one envelope according to [TransportMode]; AUTO is LAN > Relay > Bluetooth. */
     private suspend fun sendEnvelope(envelope: ControlEnvelope) {
-        val lan = activeSession()
-        if (lan != null) {
-            try {
-                lan.connection.send(envelope)
-            } catch (_: Exception) {
-                lan.connection.close()
+        when (container.preferences.transportMode.value) {
+            TransportMode.AUTO -> {
+                val lan = activeSession()
+                if (lan != null) {
+                    try {
+                        lan.connection.send(envelope)
+                    } catch (_: Exception) {
+                        lan.connection.close()
+                    }
+                    return
+                }
+                val relay = relayTransport
+                if (relay != null && relay.isConnected) {
+                    try {
+                        relay.send(envelope)
+                        return
+                    } catch (_: Exception) {
+                        // Fall through to Bluetooth.
+                    }
+                }
+                val ble = bleTransport
+                if (ble != null && ble.isConnected) {
+                    try {
+                        ble.send(envelope)
+                    } catch (_: Exception) {
+                        // Nothing else to try.
+                    }
+                }
             }
-            return
-        }
-        val ble = bleTransport
-        if (ble != null && ble.isConnected) {
-            try {
-                ble.send(envelope)
-                return
-            } catch (_: Exception) {
-                // Fall through to the relay.
+
+            TransportMode.LAN -> {
+                val lan = activeSession() ?: return
+                try {
+                    lan.connection.send(envelope)
+                } catch (_: Exception) {
+                    lan.connection.close()
+                }
             }
-        }
-        val relay = relayTransport
-        if (relay != null && relay.isConnected) {
-            try {
-                relay.send(envelope)
-            } catch (_: Exception) {
-                // Nothing else to try.
+
+            TransportMode.RELAY -> {
+                val relay = relayTransport?.takeIf { it.isConnected } ?: return
+                try {
+                    relay.send(envelope)
+                } catch (_: Exception) {
+                    // Relay unavailable.
+                }
+            }
+
+            TransportMode.BLUETOOTH -> {
+                val ble = bleTransport?.takeIf { it.isConnected } ?: return
+                try {
+                    ble.send(envelope)
+                } catch (_: Exception) {
+                    // Bluetooth unavailable.
+                }
             }
         }
     }
 
-    private fun hasAnyLink(): Boolean =
-        activeSession() != null ||
-            bleTransport?.isConnected == true ||
-            relayTransport?.isConnected == true
+    private fun hasAnyLink(): Boolean = when (container.preferences.transportMode.value) {
+        TransportMode.AUTO ->
+            activeSession() != null ||
+                relayTransport?.isConnected == true ||
+                bleTransport?.isConnected == true
+
+        TransportMode.LAN -> activeSession() != null
+        TransportMode.RELAY -> relayTransport?.isConnected == true
+        TransportMode.BLUETOOTH -> bleTransport?.isConnected == true
+    }
 
     private fun trySend(connection: TlsConnection, payload: PacketPayload) {
         try {
@@ -1440,10 +1543,15 @@ class AirBridgeService : Service() {
     }
 
     private suspend fun sendFiles(uris: List<Uri>) {
-        val controlSession = activeSession()
-        val relay = relayTransport?.takeIf { it.isConnected }
+        val mode = container.preferences.transportMode.value
+        val controlSession = if (allowsLan(mode)) activeSession() else null
+        val relay = if (mode == TransportMode.AUTO || mode == TransportMode.RELAY) {
+            relayTransport?.takeIf { it.isConnected }
+        } else {
+            null
+        }
         if (controlSession == null && relay == null) {
-            if (bleTransport?.isConnected == true) {
+            if (mode == TransportMode.BLUETOOTH || bleTransport?.isConnected == true) {
                 container.state.setError("File transfer requires Wi-Fi or Relay")
             } else {
                 container.state.setError("Connect to your Mac first")
@@ -1787,7 +1895,7 @@ class AirBridgeService : Service() {
             is ServiceCommand.AcceptFileOffer -> acceptFileOffer(command.transferId)
             is ServiceCommand.DeclineFileOffer -> declineFileOffer(command.transferId)
             is ServiceCommand.Connect -> {
-                if (activeSession() != null) return
+                if (!allowsLan() || activeSession() != null) return
                 val device = container.state.discoveredDevices.value
                     .firstOrNull { it.deviceId == command.deviceId }
                 if (device == null && container.trustStore.peer(command.deviceId) == null) {
@@ -1805,14 +1913,24 @@ class AirBridgeService : Service() {
 
             is ServiceCommand.Disconnect -> disconnect(command.deviceId)
             ServiceCommand.RefreshTransports -> updateOffLanTransports()
-            ServiceCommand.CheckLanNow -> {
-                if (activeSession() != null) return
-                scope.launch {
-                    restartMdnsDiscovery()
-                    sendLanEndpointHintToOffLanTransports()
-                    attemptLanUpgrade(ignoreCooldown = true)
+            is ServiceCommand.SetTransportMode -> {
+                container.preferences.setTransportMode(command.mode)
+                updateOffLanTransports()
+                if (command.mode == TransportMode.LAN || command.mode == TransportMode.AUTO) {
+                    checkLanNow()
                 }
             }
+
+            ServiceCommand.CheckLanNow -> checkLanNow()
+        }
+    }
+
+    private fun checkLanNow() {
+        if (!allowsLan() || activeSession() != null) return
+        scope.launch {
+            restartMdnsDiscovery()
+            sendLanEndpointHintToOffLanTransports()
+            attemptLanUpgrade(ignoreCooldown = true)
         }
     }
 
@@ -1833,6 +1951,7 @@ class AirBridgeService : Service() {
         const val CHANNEL_ID = "airbridge_connection"
         const val NOTIFICATION_ID = 41
         private const val CLIPBOARD_LABEL = "AirBridge"
+        private const val MISSING_RELAY_URL_ERROR = "Set a Relay URL in Settings first"
         private const val RELAY_FILE_COMPLETE_TIMEOUT_MILLIS = 30_000L
         private const val LAN_KEEPALIVE_INTERVAL_MILLIS = 10_000L
         private const val LAN_INACTIVITY_TIMEOUT_MILLIS = 25_000L

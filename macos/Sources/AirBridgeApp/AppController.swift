@@ -38,7 +38,10 @@ final class AppController: ObservableObject {
         static let bleFallbackEnabled = "bleFallbackEnabled"
         static let relayEnabled = "relayEnabled"
         static let relayURL = "relayURL"
+        static let transportMode = "transportMode"
     }
+
+    private static let missingRelayURLError = "Set a Relay URL in Settings first"
 
     private enum TransportTiming {
         static let lanKeepaliveInterval: Duration = .seconds(10)
@@ -72,10 +75,19 @@ final class AppController: ObservableObject {
     @Published private(set) var lastError: String?
     @Published var isPairingSheetPresented = false
 
-    /// The link currently carrying traffic (LAN first, then BLE, then relay).
+    /// The link currently carrying traffic (in Auto mode: LAN first, then relay, then BLE).
     @Published private(set) var activeTransport: ActiveTransport?
     /// Last reported CoreBluetooth state, for the settings screen.
     @Published private(set) var bluetoothState: BluetoothState = .unknown
+
+    /// User-selected transport routing mode (default `.auto`).
+    @Published var transportMode: TransportMode {
+        didSet {
+            guard transportMode != oldValue else { return }
+            defaults.set(transportMode.rawValue, forKey: PreferenceKey.transportMode)
+            applyTransportMode()
+        }
+    }
 
     // MARK: Preferences
 
@@ -132,6 +144,13 @@ final class AppController: ObservableObject {
     @Published var relayURL: String {
         didSet {
             defaults.set(relayURL, forKey: PreferenceKey.relayURL)
+            if transportMode == .relay {
+                if relayURLValue == nil {
+                    lastError = Self.missingRelayURLError
+                } else if lastError == Self.missingRelayURLError {
+                    lastError = nil
+                }
+            }
             updateOffLanTransports()
         }
     }
@@ -236,6 +255,12 @@ final class AppController: ObservableObject {
         self.relayEnabled =
             defaults.object(forKey: PreferenceKey.relayEnabled) as? Bool ?? false
         self.relayURL = defaults.string(forKey: PreferenceKey.relayURL) ?? ""
+        if let rawMode = defaults.string(forKey: PreferenceKey.transportMode),
+           let mode = TransportMode(rawValue: rawMode) {
+            self.transportMode = mode
+        } else {
+            self.transportMode = .auto
+        }
 
         self.fileTransferService = FileTransferService(destinationDirectory: downloads)
         self.browser = BonjourBrowser()
@@ -294,7 +319,9 @@ final class AppController: ObservableObject {
                     if activeControlSession == nil {
                         status = .searching
                     }
-                    Task { await self.sendLanEndpointHintToOffLanTransports() }
+                    if allowsLan {
+                        Task { await self.sendLanEndpointHintToOffLanTransports() }
+                    }
                     return
                 } catch {
                     lastFailure = error
@@ -348,7 +375,7 @@ final class AppController: ObservableObject {
         }
         discoveredDevices = relevant
 
-        guard activeControlSession == nil, !hasActiveRelayTransfer else { return }
+        guard allowsLan, activeControlSession == nil, !hasActiveRelayTransfer else { return }
         let trustedIds = Set(trustedPeers.map(\.deviceId))
         let candidateIds = relevant.compactMap { service -> UUID? in
             guard let deviceId = service.txt?.deviceId, trustedIds.contains(deviceId) else {
@@ -414,7 +441,7 @@ final class AppController: ObservableObject {
             return
         }
 
-        guard lanAppeared || ipsChanged else { return }
+        guard allowsLan, lanAppeared || ipsChanged else { return }
         restartBrowser()
         Task {
             await self.sendLanEndpointHintToOffLanTransports()
@@ -482,6 +509,10 @@ final class AppController: ObservableObject {
                 await handlePairRequest(request, connection: connection)
                 return
             }
+            guard allowsLan else {
+                connection.close()
+                return
+            }
             guard let peer = authenticateTrusted(connection) else {
                 connection.close()
                 return
@@ -529,22 +560,99 @@ final class AppController: ObservableObject {
         updateOffLanTransports()
     }
 
-    /// Recomputes the preferred transport: LAN mTLS > Bluetooth > Relay.
+    private var allowsLan: Bool {
+        transportMode == .auto || transportMode == .lan
+    }
+
+    func setTransportMode(_ mode: TransportMode) {
+        guard transportMode != mode else {
+            if mode == .lan {
+                checkLanNow()
+            } else if mode == .relay, relayURLValue == nil {
+                lastError = Self.missingRelayURLError
+            }
+            return
+        }
+        transportMode = mode
+    }
+
+    private func applyTransportMode() {
+        if lastError == Self.missingRelayURLError,
+           transportMode != .relay || relayURLValue != nil {
+            lastError = nil
+        }
+
+        switch transportMode {
+        case .auto:
+            updateOffLanTransports()
+            if activeControlSession == nil, !hasActiveRelayTransfer {
+                checkLanNow()
+            }
+        case .lan:
+            updateOffLanTransports()
+            checkLanNow()
+        case .relay:
+            if let session = activeControlSession {
+                session.connection.close()
+                activeControlSession = nil
+            }
+            if relayURLValue == nil {
+                lastError = Self.missingRelayURLError
+            }
+            updateOffLanTransports()
+        case .bluetooth:
+            if let session = activeControlSession {
+                session.connection.close()
+                activeControlSession = nil
+            }
+            updateOffLanTransports()
+        }
+    }
+
+    /// Recomputes the preferred transport according to `transportMode`.
+    /// In `.auto` mode, priority is LAN mTLS > Relay > Bluetooth.
     private func refreshActiveTransport() {
         let transport: ActiveTransport?
         let peer: TrustedPeer?
-        if let session = activeControlSession {
-            transport = .lan
-            peer = session.peer
-        } else if let blePeer {
-            transport = .bluetooth
-            peer = blePeer
-        } else if let relayPeer {
-            transport = .relay
-            peer = relayPeer
-        } else {
-            transport = nil
-            peer = nil
+        switch transportMode {
+        case .auto:
+            if let session = activeControlSession {
+                transport = .lan
+                peer = session.peer
+            } else if let relayPeer {
+                transport = .relay
+                peer = relayPeer
+            } else if let blePeer {
+                transport = .bluetooth
+                peer = blePeer
+            } else {
+                transport = nil
+                peer = nil
+            }
+        case .lan:
+            if let session = activeControlSession {
+                transport = .lan
+                peer = session.peer
+            } else {
+                transport = nil
+                peer = nil
+            }
+        case .relay:
+            if let relayPeer {
+                transport = .relay
+                peer = relayPeer
+            } else {
+                transport = nil
+                peer = nil
+            }
+        case .bluetooth:
+            if let blePeer {
+                transport = .bluetooth
+                peer = blePeer
+            } else {
+                transport = nil
+                peer = nil
+            }
         }
 
         let previous = activeTransport
@@ -587,6 +695,7 @@ final class AppController: ObservableObject {
     // MARK: Outgoing connections
 
     private func ensureControlSession() async throws -> ControlSession {
+        guard allowsLan else { throw AppError.peerUnavailable }
         if let existing = activeControlSession {
             return existing
         }
@@ -691,24 +800,58 @@ final class AppController: ObservableObject {
         try await send(ControlEnvelope(payload: payload))
     }
 
-    /// Routes an envelope to the preferred live link: LAN, then BLE, then relay.
+    /// Routes an envelope according to `transportMode`.
+    /// In `.auto` mode, priority is LAN mTLS > Relay > Bluetooth.
     private func send(_ envelope: ControlEnvelope) async throws {
-        if let session = activeControlSession {
+        switch transportMode {
+        case .auto:
+            if let session = activeControlSession {
+                try await session.connection.send(envelope)
+                return
+            }
+            try await sendOffLan(envelope)
+        case .lan:
+            guard let session = activeControlSession else {
+                throw AppError.notConnected
+            }
             try await session.connection.send(envelope)
-            return
+        case .relay:
+            guard let relay = relayTransport, await relay.isConnected else {
+                throw AppError.notConnected
+            }
+            try await relay.send(envelope)
+        case .bluetooth:
+            guard let ble = bleTransport, ble.isConnected else {
+                throw AppError.notConnected
+            }
+            try await ble.send(envelope)
         }
-        try await sendOffLan(envelope)
     }
 
-    /// Sends over the nearby Bluetooth or blind relay session (no LAN).
+    /// Sends over the blind relay or nearby Bluetooth session (no LAN), honoring `transportMode`.
     private func sendOffLan(_ envelope: ControlEnvelope) async throws {
-        if let ble = bleTransport, ble.isConnected {
-            try await ble.send(envelope)
-            return
-        }
-        if let relay = relayTransport, await relay.isConnected {
-            try await relay.send(envelope)
-            return
+        switch transportMode {
+        case .auto:
+            if let relay = relayTransport, await relay.isConnected {
+                try await relay.send(envelope)
+                return
+            }
+            if let ble = bleTransport, ble.isConnected {
+                try await ble.send(envelope)
+                return
+            }
+        case .relay:
+            if let relay = relayTransport, await relay.isConnected {
+                try await relay.send(envelope)
+                return
+            }
+        case .bluetooth:
+            if let ble = bleTransport, ble.isConnected {
+                try await ble.send(envelope)
+                return
+            }
+        case .lan:
+            break
         }
         throw AppError.notConnected
     }
@@ -728,23 +871,48 @@ final class AppController: ObservableObject {
 
     var relayURLIsValid: Bool { relayURL.isEmpty || relayURLValue != nil }
 
-    /// Starts/stops the BLE and relay fallbacks from the current preferences.
+    /// Starts/stops the BLE and relay transports from `transportMode` and preferences.
     private func updateOffLanTransports() {
         guard !updatingOffLanTransports else { return }
         updatingOffLanTransports = true
         defer { updatingOffLanTransports = false }
 
-        if bleFallbackEnabled && !trustedPeers.isEmpty {
+        let hasPeers = !trustedPeers.isEmpty
+        let shouldRunBle: Bool
+        let shouldRunRelay: Bool
+
+        switch transportMode {
+        case .auto:
+            shouldRunBle = bleFallbackEnabled && hasPeers
+            // Relay yields to a live LAN control session once no relay file transfer is active,
+            // and comes back when it drops.
+            let keepRelayForTransfer = activeControlSession != nil && hasActiveRelayTransfer
+            shouldRunRelay = relayEnabled && relayURLValue != nil && hasPeers &&
+                (activeControlSession == nil || keepRelayForTransfer)
+        case .lan:
+            shouldRunBle = false
+            shouldRunRelay = false
+        case .relay:
+            shouldRunBle = false
+            shouldRunRelay = relayURLValue != nil && hasPeers
+        case .bluetooth:
+            shouldRunBle = hasPeers
+            shouldRunRelay = false
+        }
+
+        if transportMode == .relay && relayURLValue == nil {
+            lastError = Self.missingRelayURLError
+        } else if lastError == Self.missingRelayURLError {
+            lastError = nil
+        }
+
+        if shouldRunBle {
             startBleIfNeeded()
         } else {
             stopBle()
         }
 
-        // Relay yields to a live LAN control session once no relay file transfer is active,
-        // and comes back when it drops.
-        let keepRelayForTransfer = activeControlSession != nil && hasActiveRelayTransfer
-        if relayEnabled, relayURLValue != nil, !trustedPeers.isEmpty,
-           activeControlSession == nil || keepRelayForTransfer {
+        if shouldRunRelay {
             startRelayIfNeeded()
         } else {
             stopRelay()
@@ -901,7 +1069,7 @@ final class AppController: ObservableObject {
     }
 
     private func sendLanEndpointHint(via transport: ActiveTransport) async {
-        guard let data = makeLanEndpointHintData() else { return }
+        guard allowsLan, let data = makeLanEndpointHintData() else { return }
         switch transport {
         case .bluetooth:
             if let ble = bleTransport, ble.isConnected {
@@ -917,7 +1085,7 @@ final class AppController: ObservableObject {
     }
 
     private func sendLanEndpointHintToOffLanTransports() async {
-        guard let data = makeLanEndpointHintData() else { return }
+        guard allowsLan, let data = makeLanEndpointHintData() else { return }
         if let ble = bleTransport, ble.isConnected {
             try? await ble.sendRawPayload(data)
         }
@@ -946,7 +1114,7 @@ final class AppController: ObservableObject {
             return
         }
         lanHints[peer.deviceId] = hint
-        guard activeControlSession == nil, !hasActiveRelayTransfer else { return }
+        guard allowsLan, activeControlSession == nil, !hasActiveRelayTransfer else { return }
         await attemptLanUpgrade(to: peer.deviceId, preferredHint: hint)
     }
 
@@ -962,16 +1130,19 @@ final class AppController: ObservableObject {
     }
 
     private func runPeriodicLanUpgradeCheck() async {
-        guard activeControlSession == nil,
-              blePeer != nil || relayPeer != nil,
+        guard allowsLan,
+              activeControlSession == nil,
               !hasActiveRelayTransfer,
               !LocalNetworkAddress.allPrivateIPv4s().isEmpty
         else { return }
+        if transportMode == .auto, blePeer == nil, relayPeer == nil {
+            return
+        }
         await attemptLanUpgrade(ignoreCooldown: false)
     }
 
     func checkLanNow() {
-        guard activeControlSession == nil else { return }
+        guard allowsLan, activeControlSession == nil else { return }
         restartBrowser()
         Task {
             await self.sendLanEndpointHintToOffLanTransports()
@@ -980,7 +1151,7 @@ final class AppController: ObservableObject {
     }
 
     private func attemptLanUpgrade(ignoreCooldown: Bool = false) async {
-        guard activeControlSession == nil, !hasActiveRelayTransfer else { return }
+        guard allowsLan, activeControlSession == nil, !hasActiveRelayTransfer else { return }
         var seen = Set<UUID>()
         var candidateIds: [UUID] = []
         for id in [blePeer?.deviceId, relayPeer?.deviceId].compactMap({ $0 }) {
@@ -1005,7 +1176,8 @@ final class AppController: ObservableObject {
         preferredHint: LanEndpointHint? = nil,
         ignoreCooldown: Bool = false
     ) async {
-        guard activeControlSession == nil,
+        guard allowsLan,
+              activeControlSession == nil,
               !hasActiveRelayTransfer,
               !lanUpgradeInFlight.contains(deviceId),
               let tlsIdentity,
@@ -1032,7 +1204,7 @@ final class AppController: ObservableObject {
                 localHosts: localHosts
             )
             for host in candidates {
-                guard activeControlSession == nil, !hasActiveRelayTransfer else { return }
+                guard allowsLan, activeControlSession == nil, !hasActiveRelayTransfer else { return }
                 if let connection = try? await TLSClient.connect(
                     host: host,
                     port: hint.port,
@@ -1053,7 +1225,7 @@ final class AppController: ObservableObject {
 
         do {
             let resolved = try await endpoint(for: deviceId)
-            guard activeControlSession == nil, !hasActiveRelayTransfer else { return }
+            guard allowsLan, activeControlSession == nil, !hasActiveRelayTransfer else { return }
             let connection = try await TLSClient.connect(
                 host: resolved.host,
                 port: resolved.port,
@@ -1071,7 +1243,7 @@ final class AppController: ObservableObject {
         _ connection: TLSConnection,
         peer: TrustedPeer
     ) async {
-        guard !hasActiveRelayTransfer else {
+        guard allowsLan, !hasActiveRelayTransfer else {
             connection.close()
             return
         }
@@ -1523,26 +1695,57 @@ final class AppController: ObservableObject {
         )
 
         do {
-            if let session = await preferredControlSession() {
+            switch transportMode {
+            case .auto:
+                if let session = await preferredControlSession() {
+                    try await sendFilesOverLAN(
+                        session,
+                        transferId: transferId,
+                        files: files,
+                        urlByFileId: urlByFileId
+                    )
+                } else if let relay = relayTransport, await relay.isConnected {
+                    try await sendFilesOverRelay(
+                        relay,
+                        transferId: transferId,
+                        files: files,
+                        urlByFileId: urlByFileId
+                    )
+                } else if bleTransport?.isConnected == true {
+                    let message = "File transfer requires Wi-Fi or Relay"
+                    updateTransfer(transferId) { $0.state = .failed(message) }
+                    lastError = message
+                } else {
+                    throw AppError.notConnected
+                }
+            case .lan:
+                guard let session = await preferredControlSession() else {
+                    throw AppError.notConnected
+                }
                 try await sendFilesOverLAN(
                     session,
                     transferId: transferId,
                     files: files,
                     urlByFileId: urlByFileId
                 )
-            } else if let relay = relayTransport, await relay.isConnected {
+            case .relay:
+                guard let relay = relayTransport, await relay.isConnected else {
+                    throw AppError.notConnected
+                }
                 try await sendFilesOverRelay(
                     relay,
                     transferId: transferId,
                     files: files,
                     urlByFileId: urlByFileId
                 )
-            } else if bleTransport?.isConnected == true {
-                let message = "File transfer requires Wi-Fi or Relay"
-                updateTransfer(transferId) { $0.state = .failed(message) }
-                lastError = message
-            } else {
-                throw AppError.notConnected
+            case .bluetooth:
+                if bleTransport?.isConnected == true {
+                    let message = "File transfer requires Wi-Fi or Relay"
+                    updateTransfer(transferId) { $0.state = .failed(message) }
+                    lastError = message
+                } else {
+                    throw AppError.notConnected
+                }
             }
         } catch {
             outgoingPendingFiles[transferId] = nil
@@ -1555,6 +1758,7 @@ final class AppController: ObservableObject {
 
     /// The live LAN control session, opening one when a paired phone is discoverable.
     private func preferredControlSession() async -> ControlSession? {
+        guard allowsLan else { return nil }
         if let existing = activeControlSession {
             return existing
         }

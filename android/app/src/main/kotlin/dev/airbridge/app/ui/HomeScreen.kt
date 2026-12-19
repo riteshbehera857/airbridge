@@ -36,6 +36,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,6 +62,8 @@ import dev.airbridge.app.ServiceCommand
 import dev.airbridge.app.TransferDirection
 import dev.airbridge.app.TransferItem
 import dev.airbridge.app.TransferState
+import dev.airbridge.app.TransportMode
+import dev.airbridge.app.transport.RelayClientTransport
 import dev.airbridge.core.ClipboardSetPayload
 
 @Composable
@@ -74,6 +79,9 @@ fun HomeScreen(
     val transfers by container.state.transfers.collectAsStateWithLifecycle()
     val peerStatus by container.state.peerStatus.collectAsStateWithLifecycle()
     val trustedPeers by container.state.trustedPeers.collectAsStateWithLifecycle()
+    val transportMode by container.preferences.transportMode.collectAsStateWithLifecycle()
+    val relayUrl by container.preferences.relayUrl.collectAsStateWithLifecycle()
+    val hasValidRelayUrl = RelayClientTransport.isValidBaseUrl(relayUrl.trim())
 
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -109,8 +117,15 @@ fun HomeScreen(
         ConnectionCard(
             connection = connection,
             peerStatus = peerStatus,
+            transportMode = transportMode,
+            hasValidRelayUrl = hasValidRelayUrl,
+            onSelectMode = { mode ->
+                container.preferences.setTransportMode(mode)
+                container.submit(ServiceCommand.SetTransportMode(mode))
+            },
             onScan = onScan,
-            onTryLan = { container.submit(ServiceCommand.CheckLanNow) }
+            onTryLan = { container.submit(ServiceCommand.CheckLanNow) },
+            onOpenSettings = onOpenSettings
         )
 
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -168,8 +183,12 @@ fun HomeScreen(
 private fun ConnectionCard(
     connection: ConnectionState,
     peerStatus: PeerStatus,
+    transportMode: TransportMode,
+    hasValidRelayUrl: Boolean,
+    onSelectMode: (TransportMode) -> Unit,
     onScan: () -> Unit,
-    onTryLan: () -> Unit
+    onTryLan: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     ElevatedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -197,8 +216,9 @@ private fun ConnectionCard(
                     modifier = Modifier.weight(1f)
                 )
                 if (connection is ConnectionState.Connected) {
-                    if (connection.transport == ActiveTransport.RELAY ||
-                        connection.transport == ActiveTransport.BLUETOOTH
+                    if (transportMode == TransportMode.AUTO &&
+                        (connection.transport == ActiveTransport.RELAY ||
+                            connection.transport == ActiveTransport.BLUETOOTH)
                     ) {
                         TextButton(
                             onClick = onTryLan,
@@ -235,6 +255,39 @@ private fun ConnectionCard(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                val modes = TransportMode.entries
+                modes.forEachIndexed { index, mode ->
+                    SegmentedButton(
+                        selected = transportMode == mode,
+                        onClick = { onSelectMode(mode) },
+                        shape = SegmentedButtonDefaults.itemShape(
+                            index = index,
+                            count = modes.size
+                        ),
+                        label = {
+                            Text(
+                                mode.label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    )
+                }
+            }
+            if (transportMode == TransportMode.RELAY && !hasValidRelayUrl) {
+                TextButton(
+                    onClick = onOpenSettings,
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        "Set Relay URL in Settings",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
             }
         }
     }

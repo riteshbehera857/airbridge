@@ -29,6 +29,10 @@ class AppPreferences(context: Context) {
     private val _relayUrl = MutableStateFlow(prefs.getString(KEY_RELAY_URL, "").orEmpty())
     val relayUrl: StateFlow<String> = _relayUrl.asStateFlow()
 
+    private val _transportMode =
+        MutableStateFlow(TransportMode.fromWire(prefs.getString(KEY_TRANSPORT_MODE, null)))
+    val transportMode: StateFlow<TransportMode> = _transportMode.asStateFlow()
+
     fun setAutoCopyOtp(value: Boolean) {
         _autoCopyOtp.value = value
         prefs.edit().putBoolean(KEY_AUTO_COPY_OTP, value).apply()
@@ -59,6 +63,11 @@ class AppPreferences(context: Context) {
         prefs.edit().putString(KEY_RELAY_URL, value).apply()
     }
 
+    fun setTransportMode(mode: TransportMode) {
+        _transportMode.value = mode
+        prefs.edit().putString(KEY_TRANSPORT_MODE, mode.wire).apply()
+    }
+
     private companion object {
         const val FILE_NAME = "airbridge_preferences"
         const val KEY_AUTO_COPY_OTP = "autoCopyOtp"
@@ -67,5 +76,6 @@ class AppPreferences(context: Context) {
         const val KEY_BLE_FALLBACK = "bleFallbackEnabled"
         const val KEY_RELAY_ENABLED = "relayEnabled"
         const val KEY_RELAY_URL = "relayUrl"
+        const val KEY_TRANSPORT_MODE = "transportMode"
     }
 }

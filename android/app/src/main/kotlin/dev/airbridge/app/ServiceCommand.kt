@@ -20,6 +20,9 @@ sealed interface ServiceCommand {
     /** Re-evaluates the off-LAN transports after a preference or permission change. */
     data object RefreshTransports : ServiceCommand
 
+    /** Switches the active transport routing mode. */
+    data class SetTransportMode(val mode: TransportMode) : ServiceCommand
+
     /** Restarts mDNS, sends a fresh LAN hint over off-LAN links, and probes LAN immediately. */
     data object CheckLanNow : ServiceCommand
 }

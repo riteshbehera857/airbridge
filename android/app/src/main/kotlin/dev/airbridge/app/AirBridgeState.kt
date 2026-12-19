@@ -15,11 +15,24 @@ data class DiscoveredDevice(
     val fingerprintPrefix: String
 )
 
-/** Which link currently carries control and continuity traffic (LAN first, then Bluetooth, then relay). */
+/** Which link currently carries control and continuity traffic (in Auto: LAN, then relay, then Bluetooth). */
 enum class ActiveTransport(val label: String) {
     LAN("LAN"),
-    BLUETOOTH("Bluetooth"),
-    RELAY("Relay")
+    RELAY("Relay"),
+    BLUETOOTH("Bluetooth")
+}
+
+/** User-selected transport routing mode. */
+enum class TransportMode(val wire: String, val label: String) {
+    AUTO("auto", "Auto"),
+    LAN("lan", "LAN"),
+    RELAY("relay", "Relay"),
+    BLUETOOTH("bluetooth", "BLE");
+
+    companion object {
+        fun fromWire(value: String?): TransportMode =
+            entries.firstOrNull { it.wire == value } ?: AUTO
+    }
 }
 
 sealed interface ConnectionState {

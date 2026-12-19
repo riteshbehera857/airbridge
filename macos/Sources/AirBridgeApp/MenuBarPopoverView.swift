@@ -53,58 +53,77 @@ struct MenuBarPopoverView: View {
         )
     }
 
+    private var transportModeBinding: Binding<TransportMode> {
+        Binding(
+            get: { controller.transportMode },
+            set: { controller.setTransportMode($0) }
+        )
+    }
+
     // MARK: Header
 
     private var header: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(statusColor.opacity(0.14))
-                    .frame(width: 38, height: 38)
-                Image(
-                    systemName: controller.status.isConnected
-                        ? "iphone"
-                        : "antenna.radiowaves.left.and.right"
-                )
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(statusColor)
-            }
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(statusColor.opacity(0.14))
+                        .frame(width: 38, height: 38)
+                    Image(
+                        systemName: controller.status.isConnected
+                            ? "iphone"
+                            : "antenna.radiowaves.left.and.right"
+                    )
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(statusColor)
+                }
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(controller.peerName ?? "No phone connected")
-                    .font(.headline)
-                    .lineLimit(1)
-                HStack(spacing: 6) {
-                    Text(controller.status.title)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if let transport = controller.activeTransport {
-                        Label(transport.displayLabel, systemImage: transport.systemImage)
-                            .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.accentColor.opacity(0.12)))
-                            .foregroundStyle(Color.accentColor)
-                            .lineLimit(1)
-                            .help("Active transport")
-                        if transport == .relay || transport == .bluetooth {
-                            Button("Try LAN") {
-                                controller.checkLanNow()
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(controller.peerName ?? "No phone connected")
+                        .font(.headline)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(controller.status.title)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if let transport = controller.activeTransport {
+                            Label(transport.displayLabel, systemImage: transport.systemImage)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+                                .foregroundStyle(Color.accentColor)
+                                .lineLimit(1)
+                                .help("Active transport")
+                            if controller.transportMode == .auto,
+                               transport == .relay || transport == .bluetooth {
+                                Button("Try LAN") {
+                                    controller.checkLanNow()
+                                }
+                                .buttonStyle(.link)
+                                .font(.caption2.weight(.medium))
+                                .lineLimit(1)
+                                .help("Retry direct Wi-Fi connection now")
                             }
-                            .buttonStyle(.link)
-                            .font(.caption2.weight(.medium))
-                            .lineLimit(1)
-                            .help("Retry direct Wi-Fi connection now")
                         }
                     }
                 }
+
+                Spacer(minLength: 6)
+
+                if let level = controller.deviceStatus.batteryLevel {
+                    batteryBadge(level)
+                }
             }
 
-            Spacer(minLength: 6)
-
-            if let level = controller.deviceStatus.batteryLevel {
-                batteryBadge(level)
+            Picker("Transport", selection: transportModeBinding) {
+                ForEach(TransportMode.allCases) { mode in
+                    Text(mode.displayLabel).tag(mode)
+                }
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .controlSize(.small)
         }
         .padding(16)
     }

@@ -32,25 +32,44 @@ enum ConnectionStatus: Equatable, Sendable {
 
 /// Which link currently carries control/continuity traffic.
 ///
-/// Priority is LAN mTLS first, then nearby Bluetooth, then the blind relay.
+/// Priority in Auto mode is LAN mTLS first, then the blind relay, then nearby Bluetooth.
 enum ActiveTransport: String, CaseIterable, Equatable, Sendable {
     case lan
-    case bluetooth
     case relay
+    case bluetooth
 
     var displayLabel: String {
         switch self {
         case .lan: return "LAN"
-        case .bluetooth: return "Bluetooth"
         case .relay: return "Relay"
+        case .bluetooth: return "Bluetooth"
         }
     }
 
     var systemImage: String {
         switch self {
         case .lan: return "wifi"
-        case .bluetooth: return "dot.radiowaves.left.and.right"
         case .relay: return "cloud"
+        case .bluetooth: return "dot.radiowaves.left.and.right"
+        }
+    }
+}
+
+/// User-selected transport routing mode.
+enum TransportMode: String, CaseIterable, Identifiable, Sendable {
+    case auto
+    case lan
+    case relay
+    case bluetooth
+
+    var id: String { rawValue }
+
+    var displayLabel: String {
+        switch self {
+        case .auto: return "Auto"
+        case .lan: return "LAN"
+        case .relay: return "Relay"
+        case .bluetooth: return "BLE"
         }
     }
 }
