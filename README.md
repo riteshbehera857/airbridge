@@ -85,6 +85,11 @@ with. Use **Add Folder…** or the remove buttons to change the list, or **Reset
 defaults. The first search may make macOS ask whether AirBridge can access those folders; a
 folder you don't allow is skipped.
 
+Turn on **Ask before sending files** in the same section to approve each request. The Mac then
+shows a small panel naming the file and the phone, with **Allow** and **Deny**, and the phone shows
+"Waiting for approval on your Mac…" until you answer. A request you don't answer within a minute
+is denied. It is off by default.
+
 What the phone can and can't reach:
 
 - Only regular files inside the allowed folders. Symlinks that point outside them are refused.
@@ -92,12 +97,12 @@ What the phone can and can't reach:
   keys or credentials (such as `id_rsa`, `.env`, `.pem`, `.p12`, `.key` or `.kdbx`).
 - The phone gets temporary IDs, never file paths. Results expire after 10 minutes; search again
   after that.
-- Any paired phone that asks gets the file, with no prompt on the Mac, so only allow folders you
-  are happy to fetch from.
+- Unless **Ask before sending files** is on, any paired phone that asks gets the file with no
+  prompt on the Mac, so only allow folders you are happy to fetch from.
 
 Searching works over any connection, including Bluetooth LE; the file itself is sent over the LAN
 or the relay. Voice input uses the phone's own speech recognizer; if none is installed, the mic
-button is hidden. The packets are defined in [PROTOCOL.md](PROTOCOL.md) §6.20–6.22.
+button is hidden. The packets are defined in [PROTOCOL.md](PROTOCOL.md) §6.20–6.23.
 
 ## Prerequisites
 

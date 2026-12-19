@@ -103,7 +103,9 @@ data class MacFileSearchState(
     val results: List<dev.airbridge.core.FileSearchResult> = emptyList(),
     val error: String? = null,
     val hasSearched: Boolean = false,
-    val requestedResultIds: Set<String> = emptySet()
+    val requestedResultIds: Set<String> = emptySet(),
+    val awaitingApprovalResultIds: Set<String> = emptySet(),
+    val declinedResultIds: Set<String> = emptySet()
 )
 
 /**

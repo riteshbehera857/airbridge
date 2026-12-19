@@ -170,6 +170,12 @@ public enum FileRejectReason: String, Codable, Sendable {
     case error
 }
 
+public enum FileFetchStatus: String, Codable, Equatable, Sendable, CaseIterable {
+    case awaitingApproval = "awaiting_approval"
+    case denied
+    case unavailable
+}
+
 // MARK: - Packet type
 
 public enum PacketType: String, Codable, CaseIterable, Sendable {
@@ -195,6 +201,7 @@ public enum PacketType: String, Codable, CaseIterable, Sendable {
     case fileSearchRequest = "file_search_request"
     case fileSearchResults = "file_search_results"
     case fileFetchRequest = "file_fetch_request"
+    case fileFetchStatus = "file_fetch_status"
 }
 
 // MARK: - Payload: ping / pong
@@ -1062,6 +1069,35 @@ extension FileFetchRequestPayload: Codable {
     }
 }
 
+public struct FileFetchStatusPayload: Equatable, Sendable {
+    public var resultId: UUID
+    public var status: FileFetchStatus
+
+    public init(resultId: UUID, status: FileFetchStatus) {
+        self.resultId = resultId
+        self.status = status
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case resultId, status
+    }
+}
+
+extension FileFetchStatusPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["resultId", "status"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        resultId = try container.decodeCanonicalUUID(forKey: .resultId)
+        status = try container.decode(FileFetchStatus.self, forKey: .status)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(resultId, forKey: .resultId)
+        try container.encode(status, forKey: .status)
+    }
+}
+
 // MARK: - Payload: device actions
 
 public struct OpenUrlPayload: Codable, Equatable, Sendable {
@@ -1158,6 +1194,7 @@ public enum PacketPayload: Equatable, Sendable {
     case fileSearchRequest(FileSearchRequestPayload)
     case fileSearchResults(FileSearchResultsPayload)
     case fileFetchRequest(FileFetchRequestPayload)
+    case fileFetchStatus(FileFetchStatusPayload)
 
     public var type: PacketType {
         switch self {
@@ -1183,6 +1220,7 @@ public enum PacketPayload: Equatable, Sendable {
         case .fileSearchRequest: return .fileSearchRequest
         case .fileSearchResults: return .fileSearchResults
         case .fileFetchRequest: return .fileFetchRequest
+        case .fileFetchStatus: return .fileFetchStatus
         }
     }
 }
@@ -1297,6 +1335,10 @@ extension ControlEnvelope: Codable {
             payload = .fileFetchRequest(
                 try container.decode(FileFetchRequestPayload.self, forKey: .payload)
             )
+        case .fileFetchStatus:
+            payload = .fileFetchStatus(
+                try container.decode(FileFetchStatusPayload.self, forKey: .payload)
+            )
         }
     }
 
@@ -1350,6 +1392,8 @@ extension ControlEnvelope: Codable {
         case .fileSearchResults(let value):
             try container.encode(value, forKey: .payload)
         case .fileFetchRequest(let value):
+            try container.encode(value, forKey: .payload)
+        case .fileFetchStatus(let value):
             try container.encode(value, forKey: .payload)
         }
     }

@@ -446,6 +446,56 @@ struct LoopbackIntegrationTests {
         #expect(zip(finalReceived, finalReceived.dropFirst()).allSatisfy { $0 <= $1 })
     }
 
+    @Test("receiveEnvelope skips envelopes with an unknown type")
+    func receiveEnvelopeSkipsUnknownType() async throws {
+        let hostIdentity = try DeviceIdentity()
+        let clientIdentity = try DeviceIdentity()
+        let hostTLS = try hostIdentity.tlsIdentity()
+        let clientTLS = try clientIdentity.tlsIdentity()
+
+        let gate = AsyncGate<ControlEnvelope>()
+        let listener = try TLSListener(
+            port: 0,
+            identity: hostTLS,
+            verification: .pairing(expectedFingerprint: clientIdentity.fingerprint),
+            requiredLocalEndpoint: .hostPort(host: "127.0.0.1", port: .any)
+        ) { connection in
+            Task {
+                defer { connection.close() }
+                do {
+                    _ = try await connection.receiveChannel()
+                    let envelope = try await connection.receiveEnvelope(timeout: 10)
+                    gate.resolve(.success(envelope))
+                } catch {
+                    gate.resolve(.failure(error))
+                }
+            }
+        }
+
+        let port = try await listener.start()
+        defer { listener.stop() }
+
+        let client = try await TLSClient.connect(
+            host: "127.0.0.1",
+            port: port,
+            identity: clientTLS,
+            verification: .pairing(expectedFingerprint: hostIdentity.fingerprint)
+        )
+        defer { client.close() }
+
+        try await client.sendChannel(.control)
+        let unknown = "{\"v\":1,\"id\":\"00000000-0000-4000-8000-000000000099\",\"ts\":1797465600099,\"type\":\"future_packet\",\"payload\":{}}"
+        try await client.sendControl(Data(unknown.utf8))
+        try await client.send(ControlEnvelope(payload: .ping(PingPayload(nonce: "after-unknown"))))
+
+        let received = try await gate.wait(timeout: 10)
+        guard case let .ping(ping) = received.payload else {
+            Issue.record("expected ping after unknown type, got \(received.payload)")
+            return
+        }
+        #expect(ping.nonce == "after-unknown")
+    }
+
     @Test("RelayFileReceiver abort deletes partial temp file and unregisters offer")
     func relayAbortDeletesPartial() throws {
         let destination = FileManager.default.temporaryDirectory

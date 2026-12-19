@@ -111,6 +111,10 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if controller.remoteFileSearchEnabled {
+                    Toggle("Ask before sending files", isOn: binding(\.remoteFetchRequiresApproval))
+                    Text("Your Mac asks you to allow or deny each file your phone requests. Requests you don't answer within a minute are denied.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     if controller.searchableDirectories.isEmpty {
                         Text("No folders selected")
                             .foregroundStyle(.secondary)

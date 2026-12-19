@@ -239,8 +239,16 @@ class TlsConnection internal constructor(
         }
     }
 
-    fun receiveEnvelope(timeoutMillis: Int? = null): ControlEnvelope =
-        ControlEnvelope.decode(receiveControlFrame(timeoutMillis))
+    /**
+     * Receives the next envelope. Envelopes with an unknown `type` are skipped
+     * (PROTOCOL §4); a known type with an invalid payload still throws.
+     */
+    fun receiveEnvelope(timeoutMillis: Int? = null): ControlEnvelope {
+        while (true) {
+            val frame = receiveControlFrame(timeoutMillis)
+            ControlEnvelope.decodeIfKnown(frame)?.let { return it }
+        }
+    }
 
     override fun close() {
         try {

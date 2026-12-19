@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://airbridge.dev/protocol/v1/envelope.schema.json",
   "title": "AirBridge Control Envelope v1",
-  "description": "Schema for the AirBridge Wire Protocol v1 control envelope and all 22 payload types. See PROTOCOL.md.",
+  "description": "Schema for the AirBridge Wire Protocol v1 control envelope and all 23 payload types. See PROTOCOL.md.",
   "type": "object",
   "required": ["v", "id", "ts", "type", "payload"],
   "additionalProperties": false,
@@ -42,7 +42,8 @@
         "file_cancel",
         "file_search_request",
         "file_search_results",
-        "file_fetch_request"
+        "file_fetch_request",
+        "file_fetch_status"
       ]
     },
     "payload": {
@@ -182,6 +183,12 @@
           "properties": {
             "type": { "const": "file_fetch_request" },
             "payload": { "$ref": "#/$defs/file_fetch_request" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "file_fetch_status" },
+            "payload": { "$ref": "#/$defs/file_fetch_status" }
           }
         }
       ]
@@ -604,6 +611,18 @@
       "additionalProperties": false,
       "properties": {
         "resultId": { "$ref": "#/$defs/uuid" }
+      }
+    },
+    "file_fetch_status": {
+      "type": "object",
+      "required": ["resultId", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "resultId": { "$ref": "#/$defs/uuid" },
+        "status": {
+          "type": "string",
+          "enum": ["awaiting_approval", "denied", "unavailable"]
+        }
       }
     }
   }

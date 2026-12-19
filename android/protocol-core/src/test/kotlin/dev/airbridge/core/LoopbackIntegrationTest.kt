@@ -254,6 +254,48 @@ class LoopbackIntegrationTest {
 
     @Test
     @Timeout(value = 2, unit = TimeUnit.MINUTES)
+    fun `receiveEnvelope skips envelopes with an unknown type`() {
+        val hostIdentity = DeviceIdentity.generate()
+        val clientIdentity = DeviceIdentity.generate()
+        val receivedFuture = CompletableFuture<ControlEnvelope>()
+
+        TlsServer(
+            hostIdentity,
+            PeerVerification.Pairing(clientIdentity.fingerprint)
+        ).use { listener ->
+            val port = listener.port
+            val serverThread = thread {
+                try {
+                    listener.accept().use { connection ->
+                        connection.receiveChannel()
+                        receivedFuture.complete(connection.receiveEnvelope(10_000))
+                    }
+                } catch (error: Throwable) {
+                    receivedFuture.completeExceptionally(error)
+                }
+            }
+
+            TlsClient.connect(
+                "127.0.0.1",
+                port,
+                clientIdentity,
+                PeerVerification.Pairing(hostIdentity.fingerprint)
+            ).use { client ->
+                client.sendChannel(ChannelDiscriminator.CONTROL)
+                val unknown =
+                    """{"v":1,"id":"00000000-0000-4000-8000-000000000099","ts":1797465600099,"type":"future_packet","payload":{}}"""
+                client.sendControl(unknown.toByteArray(Charsets.UTF_8))
+                client.send(ControlEnvelope.create(PingPayload("after-unknown")))
+            }
+
+            val received = receivedFuture.get(10, TimeUnit.SECONDS)
+            assertEquals("after-unknown", (received.payload as PingPayload).nonce)
+            serverThread.join(5_000)
+        }
+    }
+
+    @Test
+    @Timeout(value = 2, unit = TimeUnit.MINUTES)
     fun `bulk transfer with a mismatched hash deletes the partial file`() {
         val hostIdentity = DeviceIdentity.generate()
         val clientIdentity = DeviceIdentity.generate()

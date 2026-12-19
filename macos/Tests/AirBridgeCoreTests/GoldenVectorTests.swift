@@ -41,7 +41,7 @@ struct GoldenVectorTests {
     func controlPacketVectors() throws {
         let file = try TestSupport.loadJSON(ControlVectorFile.self, named: "control_packets.json")
         #expect(file.protocolVersion == 1)
-        #expect(file.vectors.count == 22)
+        #expect(file.vectors.count == 23)
         #expect(PacketType.allCases.count == file.vectors.count)
 
         for vector in file.vectors {
@@ -346,6 +346,41 @@ struct GoldenVectorTests {
         for raw in invalidPayloads {
             #expect(throws: (any Error).self, "expected rejection for \(raw)") {
                 try JSONDecoder().decode(FileFetchRequestPayload.self, from: Data(raw.utf8))
+            }
+        }
+    }
+
+    @Test("FileFetchStatusPayload validation")
+    func fileFetchStatusPayloadValidation() throws {
+        let file = try TestSupport.loadJSON(ControlVectorFile.self, named: "control_packets.json")
+        let vector = try #require(file.vectors.first { $0.type == "file_fetch_status" })
+
+        let resultId = try #require(UUID(uuidString: "11111111-aaaa-4bbb-8ccc-222222222222"))
+        guard case .fileFetchStatus(let decodedVector) = vector.envelope.payload else {
+            Issue.record("expected file_fetch_status payload, got \(vector.envelope.payload)")
+            return
+        }
+        #expect(decodedVector == FileFetchStatusPayload(resultId: resultId, status: .awaitingApproval))
+        #expect(try vector.envelope.canonicalJSONString() == vector.canonical)
+
+        for status in FileFetchStatus.allCases {
+            let payload = FileFetchStatusPayload(resultId: resultId, status: status)
+            let data = try CanonicalJSON.encode(payload)
+            #expect(try JSONDecoder().decode(FileFetchStatusPayload.self, from: data) == payload)
+            let envelope = ControlEnvelope(payload: .fileFetchStatus(payload))
+            #expect(try ControlEnvelope.decode(from: try envelope.canonicalJSON()) == envelope)
+        }
+
+        let invalidPayloads = [
+            "{\"extra\":true,\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\",\"status\":\"awaiting_approval\"}",
+            "{\"resultId\":\"11111111-AAAA-4BBB-8CCC-222222222222\",\"status\":\"awaiting_approval\"}",
+            "{\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\",\"status\":null}",
+            "{\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\"}",
+            "{\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\",\"status\":\"approved\"}",
+        ]
+        for raw in invalidPayloads {
+            #expect(throws: (any Error).self, "expected rejection for \(raw)") {
+                try JSONDecoder().decode(FileFetchStatusPayload.self, from: Data(raw.utf8))
             }
         }
     }

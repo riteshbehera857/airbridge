@@ -69,6 +69,8 @@ import dev.airbridge.core.FileAcceptPayload
 import dev.airbridge.core.FileCancelPayload
 import dev.airbridge.core.FileCompletePayload
 import dev.airbridge.core.FileFetchRequestPayload
+import dev.airbridge.core.FileFetchStatus
+import dev.airbridge.core.FileFetchStatusPayload
 import dev.airbridge.core.FileOfferPayload
 import dev.airbridge.core.FileRejectPayload
 import dev.airbridge.core.FileRejectReason
@@ -183,6 +185,8 @@ class AirBridgeService : Service() {
     )
 
     private val pendingResponses = ConcurrentHashMap<String, CompletableDeferred<PacketPayload>>()
+    private val fetchWatches = ConcurrentHashMap<String, FetchWatch>()
+    private val fetchWatchTokenCounter = AtomicLong(0L)
     private val pendingOffers = ConcurrentHashMap<String, FileOfferPayload>()
     private val offerPurposes = ConcurrentHashMap<String, FileTransferPurpose>()
     private val outgoingFiles = ConcurrentHashMap<String, Map<String, PreparedFile>>()
@@ -224,6 +228,8 @@ class AirBridgeService : Service() {
         val endpoint: Pair<String, Int>?,
         @Volatile var lastActivity: Long = System.currentTimeMillis()
     )
+
+    private data class FetchWatch(val token: Long, val deadline: Long)
 
     private data class PreparedFile(
         val fileId: String,
@@ -1425,6 +1431,7 @@ class AirBridgeService : Service() {
             }
 
             is FileSearchRequestPayload, is FileFetchRequestPayload -> Unit
+            is FileFetchStatusPayload -> handleFetchStatus(payload)
 
             else -> Unit
         }
@@ -2868,11 +2875,20 @@ class AirBridgeService : Service() {
             .firstOrNull { it.resultId == resultId }?.name
         val requestedAt = System.currentTimeMillis()
         container.state.updateMacFileSearch { current ->
-            current.copy(requestedResultIds = current.requestedResultIds + resultId)
+            current.copy(
+                requestedResultIds = current.requestedResultIds + resultId,
+                declinedResultIds = current.declinedResultIds - resultId,
+                awaitingApprovalResultIds = current.awaitingApprovalResultIds - resultId
+            )
         }
+        // Registered before sending so a fast awaiting_approval reply can extend it.
+        val token = fetchWatchTokenCounter.incrementAndGet()
+        val initialWatch = FetchWatch(token, requestedAt + FETCH_WATCHDOG_MILLIS)
+        fetchWatches[resultId] = initialWatch
         try {
             sendPayload(FileFetchRequestPayload(resultId))
         } catch (error: Exception) {
+            fetchWatches.remove(resultId, initialWatch)
             if (error is CancellationException) throw error
             container.state.updateMacFileSearch { current ->
                 if (resultId in current.requestedResultIds) {
@@ -2887,32 +2903,95 @@ class AirBridgeService : Service() {
             return
         }
         scope.launch {
-            val deadline = requestedAt + FETCH_WATCHDOG_MILLIS
-            while (System.currentTimeMillis() < deadline) {
+            while (true) {
                 currentCoroutineContext().ensureActive()
                 if (hasIncomingTransfer(requestedName, requestedAt)) {
                     container.state.updateMacFileSearch { current ->
-                        current.copy(requestedResultIds = current.requestedResultIds - resultId)
+                        current.copy(
+                            requestedResultIds = current.requestedResultIds - resultId,
+                            awaitingApprovalResultIds =
+                                current.awaitingApprovalResultIds - resultId
+                        )
+                    }
+                    fetchWatches[resultId]?.takeIf { it.token == token }?.let {
+                        fetchWatches.remove(resultId, it)
                     }
                     return@launch
                 }
+                val watch = fetchWatches[resultId]
+                if (watch == null || watch.token != token) return@launch
+                if (System.currentTimeMillis() >= watch.deadline) break
                 delay(FETCH_WATCHDOG_POLL_MILLIS)
             }
             if (hasIncomingTransfer(requestedName, requestedAt)) {
                 container.state.updateMacFileSearch { current ->
-                    current.copy(requestedResultIds = current.requestedResultIds - resultId)
+                    current.copy(
+                        requestedResultIds = current.requestedResultIds - resultId,
+                        awaitingApprovalResultIds = current.awaitingApprovalResultIds - resultId
+                    )
                 }
             } else {
                 container.state.updateMacFileSearch { current ->
-                    if (resultId in current.requestedResultIds) {
+                    if (resultId in current.requestedResultIds ||
+                        resultId in current.awaitingApprovalResultIds
+                    ) {
+                        val error = if (resultId in current.awaitingApprovalResultIds) {
+                            "Your Mac didn't answer in time."
+                        } else {
+                            "Your Mac didn't send the file. Results expire after " +
+                                "10 minutes — search again."
+                        }
                         current.copy(
                             requestedResultIds = current.requestedResultIds - resultId,
-                            error = "Your Mac didn't send the file. Results expire after " +
-                                "10 minutes — search again."
+                            awaitingApprovalResultIds =
+                                current.awaitingApprovalResultIds - resultId,
+                            error = error
                         )
                     } else {
                         current
                     }
+                }
+            }
+            fetchWatches[resultId]?.takeIf { it.token == token }?.let {
+                fetchWatches.remove(resultId, it)
+            }
+        }
+    }
+
+    private fun handleFetchStatus(payload: FileFetchStatusPayload) {
+        val resultId = payload.resultId
+        if (resultId !in container.state.macFileSearch.value.requestedResultIds) return
+        when (payload.status) {
+            FileFetchStatus.AWAITING_APPROVAL -> {
+                container.state.updateMacFileSearch { current ->
+                    current.copy(
+                        awaitingApprovalResultIds = current.awaitingApprovalResultIds + resultId
+                    )
+                }
+                fetchWatches.computeIfPresent(resultId) { _, watch ->
+                    watch.copy(deadline = System.currentTimeMillis() + FETCH_APPROVAL_WAIT_MILLIS)
+                }
+            }
+
+            FileFetchStatus.DENIED -> {
+                fetchWatches.remove(resultId)
+                container.state.updateMacFileSearch { current ->
+                    current.copy(
+                        requestedResultIds = current.requestedResultIds - resultId,
+                        awaitingApprovalResultIds = current.awaitingApprovalResultIds - resultId,
+                        declinedResultIds = current.declinedResultIds + resultId
+                    )
+                }
+            }
+
+            FileFetchStatus.UNAVAILABLE -> {
+                fetchWatches.remove(resultId)
+                container.state.updateMacFileSearch { current ->
+                    current.copy(
+                        requestedResultIds = current.requestedResultIds - resultId,
+                        awaitingApprovalResultIds = current.awaitingApprovalResultIds - resultId,
+                        error = "Your Mac can't send that file now. Search again."
+                    )
                 }
             }
         }
@@ -3094,6 +3173,7 @@ class AirBridgeService : Service() {
         private const val SEARCH_TIMEOUT_MILLIS = 15_000L
         private const val FETCH_WATCHDOG_MILLIS = 20_000L
         private const val FETCH_WATCHDOG_POLL_MILLIS = 500L
+        private const val FETCH_APPROVAL_WAIT_MILLIS = 90_000L
 
         fun start(context: Context) {
             val intent = Intent(context, AirBridgeService::class.java)

@@ -829,6 +829,9 @@ private fun MacSearchResultsSheet(
                                 MacSearchResultRow(
                                     result = result,
                                     requested = result.resultId in search.requestedResultIds,
+                                    awaitingApproval =
+                                        result.resultId in search.awaitingApprovalResultIds,
+                                    declined = result.resultId in search.declinedResultIds,
                                     onSend = { onFetch(result.resultId) }
                                 )
                                 if (index < search.results.lastIndex) {
@@ -853,6 +856,8 @@ private fun MacSearchResultsSheet(
 private fun MacSearchResultRow(
     result: FileSearchResult,
     requested: Boolean,
+    awaitingApproval: Boolean = false,
+    declined: Boolean = false,
     onSend: () -> Unit
 ) {
     Row(
@@ -887,12 +892,43 @@ private fun MacSearchResultRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            when {
+                awaitingApproval -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StatusDot(
+                        filled = false,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        size = 6.dp
+                    )
+                    Text(
+                        text = "Waiting for approval on your Mac…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                declined -> Text(
+                    text = "Your Mac declined",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
         InlinePillButton(
-            text = if (requested) "Requested…" else "Send",
+            text = when {
+                awaitingApproval -> "Waiting…"
+                requested -> "Requested…"
+                else -> "Send"
+            },
             onClick = onSend,
             emphasized = true,
-            enabled = !requested
+            enabled = !requested && !awaitingApproval
         )
     }
 }

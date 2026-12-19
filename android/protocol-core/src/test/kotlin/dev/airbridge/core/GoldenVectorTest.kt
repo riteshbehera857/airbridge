@@ -86,7 +86,7 @@ class GoldenVectorTest {
     fun controlPacketVectors() {
         val file = load(ControlVectorFile.serializer(), "control_packets.json")
         assertEquals(1, file.protocolVersion)
-        assertEquals(22, file.vectors.size)
+        assertEquals(23, file.vectors.size)
         assertEquals(
             PacketType.entries.toSet(),
             file.vectors.map { it.envelope.type }.toSet(),
@@ -466,6 +466,50 @@ class GoldenVectorTest {
 
         val extraField =
             """{"v":1,"id":"00000000-0000-4000-8000-000000000022","ts":1797465600022,"type":"file_fetch_request","payload":{"resultId":"$resultId","extra":true}}"""
+        assertThrows<ProtocolException> { ControlEnvelope.decode(extraField) }
+        assertThrows<ProtocolException> { vectorJson.decodeFromString(ControlEnvelope.serializer(), extraField) }
+    }
+
+    @Test
+    fun fileFetchStatusPayloadValidation() {
+        val resultId = "11111111-aaaa-4bbb-8ccc-222222222222"
+
+        val file = load(ControlVectorFile.serializer(), "control_packets.json")
+        val vector = file.vectors.first { it.type == "file_fetch_status" }
+        assertEquals(
+            FileFetchStatusPayload(resultId = resultId, status = FileFetchStatus.AWAITING_APPROVAL),
+            vector.envelope.payload
+        )
+        assertEquals(vector.canonical, vector.envelope.canonicalJsonString())
+
+        for (status in FileFetchStatus.entries) {
+            val payload = FileFetchStatusPayload(resultId = resultId, status = status)
+            val payloadJson = Json.encodeToString(FileFetchStatusPayload.serializer(), payload)
+            assertEquals(payload, Json.decodeFromString(FileFetchStatusPayload.serializer(), payloadJson))
+            val envelope = ControlEnvelope.create(payload)
+            assertEquals(envelope, ControlEnvelope.decode(envelope.canonicalJsonString()))
+        }
+
+        assertThrows<ProtocolException> { FileFetchStatusPayload(resultId = "not-a-uuid", status = FileFetchStatus.DENIED) }
+        assertThrows<ProtocolException> {
+            FileFetchStatusPayload(resultId = "11111111-AAAA-4BBB-8CCC-222222222222", status = FileFetchStatus.DENIED)
+        }
+
+        val invalidPayloads = listOf(
+            """{"resultId":"$resultId","status":"awaiting_approval","extra":true}""",
+            """{"resultId":"11111111-AAAA-4BBB-8CCC-222222222222","status":"awaiting_approval"}""",
+            """{"resultId":"$resultId","status":null}""",
+            """{"resultId":"$resultId"}""",
+            """{"resultId":"$resultId","status":"approved"}"""
+        )
+        for (raw in invalidPayloads) {
+            assertThrows<ProtocolException>("expected reject for $raw") {
+                Json.decodeFromString(FileFetchStatusPayload.serializer(), raw)
+            }
+        }
+
+        val extraField =
+            """{"v":1,"id":"00000000-0000-4000-8000-000000000023","ts":1797465600023,"type":"file_fetch_status","payload":{"resultId":"$resultId","status":"awaiting_approval","extra":true}}"""
         assertThrows<ProtocolException> { ControlEnvelope.decode(extraField) }
         assertThrows<ProtocolException> { vectorJson.decodeFromString(ControlEnvelope.serializer(), extraField) }
     }

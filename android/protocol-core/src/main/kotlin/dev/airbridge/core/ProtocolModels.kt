@@ -315,6 +315,22 @@ enum class RingAction(val wire: String) {
     }
 }
 
+@Serializable
+enum class FileFetchStatus(val wire: String) {
+    @SerialName("awaiting_approval")
+    AWAITING_APPROVAL("awaiting_approval"),
+
+    @SerialName("denied")
+    DENIED("denied"),
+
+    @SerialName("unavailable")
+    UNAVAILABLE("unavailable");
+
+    companion object {
+        fun fromWire(wire: String): FileFetchStatus? = entries.firstOrNull { it.wire == wire }
+    }
+}
+
 // MARK: - Packet type
 
 @Serializable
@@ -383,7 +399,10 @@ enum class PacketType(val wire: String) {
     FILE_SEARCH_RESULTS("file_search_results"),
 
     @SerialName("file_fetch_request")
-    FILE_FETCH_REQUEST("file_fetch_request");
+    FILE_FETCH_REQUEST("file_fetch_request"),
+
+    @SerialName("file_fetch_status")
+    FILE_FETCH_STATUS("file_fetch_status");
 
     companion object {
         fun fromWire(wire: String): PacketType? = entries.firstOrNull { it.wire == wire }
@@ -979,6 +998,52 @@ internal object FileFetchRequestPayloadSerializer : KSerializer<FileFetchRequest
     }
 }
 
+@Serializable(with = FileFetchStatusPayloadSerializer::class)
+data class FileFetchStatusPayload(val resultId: String, val status: FileFetchStatus) : PacketPayload {
+    init {
+        ProtocolValidation.requireCanonicalUuid(resultId, "resultId")
+    }
+
+    override val type: PacketType get() = PacketType.FILE_FETCH_STATUS
+}
+
+internal object FileFetchStatusPayloadSerializer : KSerializer<FileFetchStatusPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.FileFetchStatusPayload")
+
+    override fun serialize(encoder: Encoder, value: FileFetchStatusPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("FileFetchStatusPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("resultId", value.resultId)
+                put("status", value.status.wire)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): FileFetchStatusPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("FileFetchStatusPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("file_fetch_status payload must be a JSON object")
+
+        val allowed = setOf("resultId", "status")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+        val missing = allowed.firstOrNull { it !in obj.keys }
+        if (missing != null) throw ProtocolException("missing field $missing")
+
+        val resultId = (obj["resultId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field resultId")
+        val wireStatus = (obj["status"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field status")
+        val status = FileFetchStatus.fromWire(wireStatus)
+            ?: throw ProtocolException("invalid field status")
+        return FileFetchStatusPayload(resultId = resultId, status = status)
+    }
+}
+
 // MARK: - Payload: open URL / ring device
 
 @Serializable(with = OpenUrlPayloadSerializer::class)
@@ -1197,6 +1262,7 @@ internal fun serializerFor(type: PacketType): KSerializer<out PacketPayload> = w
     PacketType.FILE_SEARCH_REQUEST -> FileSearchRequestPayload.serializer()
     PacketType.FILE_SEARCH_RESULTS -> FileSearchResultsPayload.serializer()
     PacketType.FILE_FETCH_REQUEST -> FileFetchRequestPayload.serializer()
+    PacketType.FILE_FETCH_STATUS -> FileFetchStatusPayload.serializer()
 }
 
 internal object ControlEnvelopeSerializer : KSerializer<ControlEnvelope> {

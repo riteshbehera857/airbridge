@@ -286,9 +286,15 @@ public final class TLSConnection: @unchecked Sendable {
         }
     }
 
+    /// Receives the next envelope. Envelopes with an unknown `type` are skipped
+    /// (PROTOCOL §4); a known type with an invalid payload still throws.
     public func receiveEnvelope(timeout: TimeInterval? = nil) async throws -> ControlEnvelope {
-        let frame = try await receiveControlFrame(timeout: timeout)
-        return try ControlEnvelope.decode(from: frame)
+        while true {
+            let frame = try await receiveControlFrame(timeout: timeout)
+            if let envelope = try ControlEnvelope.decodeIfKnown(from: frame) {
+                return envelope
+            }
+        }
     }
 
     public func close() {

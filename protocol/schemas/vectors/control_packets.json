@@ -362,6 +362,21 @@
         }
       },
       "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000022\",\"payload\":{\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\"},\"ts\":1797465600022,\"type\":\"file_fetch_request\",\"v\":1}"
+    },
+    {
+      "name": "file_fetch_status",
+      "type": "file_fetch_status",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000023",
+        "ts": 1797465600023,
+        "type": "file_fetch_status",
+        "payload": {
+          "resultId": "11111111-aaaa-4bbb-8ccc-222222222222",
+          "status": "awaiting_approval"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000023\",\"payload\":{\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\",\"status\":\"awaiting_approval\"},\"ts\":1797465600023,\"type\":\"file_fetch_status\",\"v\":1}"
     }
   ]
 }

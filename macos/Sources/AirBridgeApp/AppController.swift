@@ -41,6 +41,7 @@ final class AppController: ObservableObject {
         static let relayURL = "relayURL"
         static let transportMode = "transportMode"
         static let remoteFileSearchEnabled = "remoteFileSearchEnabled"
+        static let remoteFetchRequiresApproval = "remoteFetchRequiresApproval"
         static let searchableDirectories = "searchableDirectories"
     }
 
@@ -52,6 +53,7 @@ final class AppController: ObservableObject {
     private static let relayWindowChunks = 3
     private static let relayMaxInFlightWindows = 4
     private static let relayPongTimeout: Duration = .seconds(45)
+    private static let fetchApprovalTimeout: TimeInterval = 60
 
     private final class RelayPongWaiter {
         var resolved = false
@@ -88,6 +90,13 @@ final class AppController: ObservableObject {
     private enum OutgoingResponse {
         case accepted(FileAcceptPayload)
         case rejected(FileRejectPayload)
+    }
+
+    private struct PendingFetchApproval {
+        let resultId: UUID
+        let url: URL
+        let fileName: String
+        let detail: String
     }
 
     // MARK: Published state
@@ -197,6 +206,10 @@ final class AppController: ObservableObject {
         didSet { defaults.set(remoteFileSearchEnabled, forKey: PreferenceKey.remoteFileSearchEnabled) }
     }
 
+    @Published var remoteFetchRequiresApproval: Bool {
+        didSet { defaults.set(remoteFetchRequiresApproval, forKey: PreferenceKey.remoteFetchRequiresApproval) }
+    }
+
     @Published var searchableDirectories: [URL] {
         didSet {
             defaults.set(searchableDirectories.map(\.path), forKey: PreferenceKey.searchableDirectories)
@@ -216,6 +229,9 @@ final class AppController: ObservableObject {
     private let clipboardMonitor: ClipboardMonitor
     private let notificationBridge: MacNotificationBridge
     private let callHUD: IncomingCallHUD
+    private let fetchApprovalHUD = FetchApprovalHUD()
+    private var pendingFetchApprovals: [PendingFetchApproval] = []
+    private var fetchApprovalTimeouts: [UUID: Task<Void, Never>] = [:]
     private let defaults: UserDefaults
     private let searchResultCache = SearchResultCache()
 
@@ -329,6 +345,8 @@ final class AppController: ObservableObject {
             defaults.object(forKey: PreferenceKey.relayEnabled) as? Bool ?? false
         self.remoteFileSearchEnabled =
             defaults.object(forKey: PreferenceKey.remoteFileSearchEnabled) as? Bool ?? true
+        self.remoteFetchRequiresApproval =
+            defaults.object(forKey: PreferenceKey.remoteFetchRequiresApproval) as? Bool ?? false
         if let storedSearchableDirectories = defaults.stringArray(
             forKey: PreferenceKey.searchableDirectories
         ) {
@@ -759,13 +777,16 @@ final class AppController: ObservableObject {
         if let peer {
             status = .connected
             peerName = peer.name
-        } else if started {
-            stopRingingPeerState()
-            status = .searching
-            peerName = nil
         } else {
-            stopRingingPeerState()
-            status = .stopped
+            clearFetchApprovals()
+            if started {
+                stopRingingPeerState()
+                status = .searching
+                peerName = nil
+            } else {
+                stopRingingPeerState()
+                status = .stopped
+            }
         }
     }
 
@@ -889,8 +910,10 @@ final class AppController: ObservableObject {
             await handleFileSearchRequest(request)
         case .fileSearchResults:
             break
+        case .fileFetchStatus:
+            break
         case .fileFetchRequest(let request):
-            handleFileFetchRequest(request)
+            await handleFileFetchRequest(request)
         case .pairRequest:
             try await reply(
                 ControlEnvelope(payload: .pairReject(PairRejectPayload(reason: .busy)))
@@ -960,14 +983,120 @@ final class AppController: ObservableObject {
         }
     }
 
-    private func handleFileFetchRequest(_ request: FileFetchRequestPayload) {
-        guard remoteFileSearchEnabled else { return }
-        guard let url = searchResultCache.resolve(resultId: request.resultId) else { return }
-        guard let safeURL = LocalFileSearcher.isSafeCandidate(
-            url,
-            within: searchableDirectories
-        ) else { return }
-        sendFiles([safeURL])
+    private func handleFileFetchRequest(_ request: FileFetchRequestPayload) async {
+        guard remoteFileSearchEnabled,
+              let url = searchResultCache.resolve(resultId: request.resultId),
+              let safeURL = LocalFileSearcher.isSafeCandidate(
+                  url,
+                  within: searchableDirectories
+              )
+        else {
+            try? await send(.fileFetchStatus(FileFetchStatusPayload(
+                resultId: request.resultId,
+                status: .unavailable
+            )))
+            return
+        }
+        guard remoteFetchRequiresApproval else {
+            sendFiles([safeURL])
+            return
+        }
+        guard !pendingFetchApprovals.contains(where: { $0.resultId == request.resultId }) else {
+            try? await send(.fileFetchStatus(FileFetchStatusPayload(
+                resultId: request.resultId,
+                status: .awaitingApproval
+            )))
+            return
+        }
+
+        let folderName = safeURL.deletingLastPathComponent().lastPathComponent
+        let detail: String
+        if let fileSize = (try? safeURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
+            let sizeText = ByteCountFormatter.string(
+                fromByteCount: Int64(fileSize),
+                countStyle: .file
+            )
+            detail = folderName.isEmpty ? sizeText : "\(folderName) · \(sizeText)"
+        } else {
+            detail = folderName
+        }
+        let entry = PendingFetchApproval(
+            resultId: request.resultId,
+            url: safeURL,
+            fileName: safeURL.lastPathComponent,
+            detail: detail
+        )
+        pendingFetchApprovals.append(entry)
+        try? await send(.fileFetchStatus(FileFetchStatusPayload(
+            resultId: entry.resultId,
+            status: .awaitingApproval
+        )))
+        guard pendingFetchApprovals.contains(where: { $0.resultId == entry.resultId }) else { return }
+        let resultId = entry.resultId
+        let timeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.fetchApprovalTimeout))
+            guard !Task.isCancelled, let self else { return }
+            // Drop the handle first so resolve doesn't cancel this task before sending `denied`.
+            self.fetchApprovalTimeouts[resultId] = nil
+            await self.resolveFetchApproval(resultId, allowed: false)
+        }
+        fetchApprovalTimeouts[resultId] = timeoutTask
+        showNextFetchApproval()
+    }
+
+    private func showNextFetchApproval() {
+        guard let head = pendingFetchApprovals.first else {
+            fetchApprovalHUD.hide()
+            return
+        }
+        fetchApprovalHUD.show(
+            phoneName: peerName ?? "Your phone",
+            fileName: head.fileName,
+            detail: head.detail,
+            onAllow: { [weak self] in
+                Task { await self?.resolveFetchApproval(head.resultId, allowed: true) }
+            },
+            onDeny: { [weak self] in
+                Task { await self?.resolveFetchApproval(head.resultId, allowed: false) }
+            }
+        )
+    }
+
+    private func resolveFetchApproval(_ resultId: UUID, allowed: Bool) async {
+        guard let index = pendingFetchApprovals.firstIndex(where: { $0.resultId == resultId }) else {
+            return
+        }
+        let entry = pendingFetchApprovals.remove(at: index)
+        fetchApprovalTimeouts.removeValue(forKey: resultId)?.cancel()
+        if allowed {
+            if remoteFileSearchEnabled,
+               let safeURL = LocalFileSearcher.isSafeCandidate(
+                   entry.url,
+                   within: searchableDirectories
+               ) {
+                sendFiles([safeURL])
+            } else {
+                try? await send(.fileFetchStatus(FileFetchStatusPayload(
+                    resultId: resultId,
+                    status: .unavailable
+                )))
+            }
+        } else {
+            try? await send(.fileFetchStatus(FileFetchStatusPayload(
+                resultId: resultId,
+                status: .denied
+            )))
+        }
+        showNextFetchApproval()
+    }
+
+    private func clearFetchApprovals() {
+        for task in fetchApprovalTimeouts.values {
+            task.cancel()
+        }
+        fetchApprovalTimeouts.removeAll()
+        pendingFetchApprovals.removeAll()
+        fetchApprovalHUD.hide()
     }
 
     private func send(_ payload: PacketPayload) async throws {
