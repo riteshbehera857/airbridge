@@ -1,6 +1,13 @@
 # AirBridge
 
+[![CI](https://github.com/riteshbehera857/airbridge/actions/workflows/ci.yml/badge.svg)](https://github.com/riteshbehera857/airbridge/actions/workflows/ci.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
+
 **Zero-cloud file transfer and Continuity-style features between Android and macOS.**
+
+> **Status:** early development. AirBridge has not had a security audit, and there are no
+> prebuilt releases yet, so you build it from source. Expect rough edges, and please
+> [report what you find](https://github.com/riteshbehera857/airbridge/issues).
 
 AirBridge connects your Android phone and your Mac directly over the local network. There is no
 account and no telemetry: devices discover each other with mDNS/Bonjour and talk over a pinned TLS
@@ -31,9 +38,11 @@ airbridge/
 │   └── schemas/              # Normative JSON Schema and golden vectors
 ├── docs/
 │   └── superpowers/          # Design specs and implementation plans
-├── .github/workflows/        # CI
+├── .github/                  # CI, issue and pull request templates
 ├── PROTOCOL.md               # Wire Protocol v1 specification
 ├── CONTRIBUTING.md
+├── SECURITY.md               # How to report vulnerabilities
+├── CODE_OF_CONDUCT.md
 └── README.md
 ```
 
@@ -47,6 +56,21 @@ The `protocol/` schemas and vectors are the language-neutral contract both platf
 Direct LAN discovery and transfer require both devices on the same local network, but AirBridge
 still works off-LAN over Bluetooth LE or a blind relay. AirBridge is designed to work without any
 cloud service and is intended to be F-Droid compatible.
+
+## Getting started
+
+1. Build and install both apps from source (see [Build and test](#build-and-test)). For the Mac,
+   [packaging AirBridge.app](#package-airbridgeapp-finder-services--launch-at-login) gives you
+   notifications, Launch at Login and Finder Services.
+2. Put the phone and the Mac on the same Wi-Fi network for pairing.
+3. On the Mac, click the AirBridge icon in the menu bar, then **Pair**. A QR code appears.
+4. On the phone, open AirBridge and tap **Pair**, then **Scan Mac QR code**, and scan it.
+5. Confirm on the Mac with **Pair**.
+
+The two devices now pin each other's certificates and reconnect on their own. To stay connected
+away from home, run a relay (see [Off-LAN Connectivity](#off-lan-connectivity)): on the Mac, turn
+on **Blind E2EE Relay Server** in Settings and enter its URL, then enter the same URL as the
+**Relay server URL** in the phone's Settings.
 
 ## Off-LAN Connectivity
 
@@ -133,7 +157,7 @@ swift test
 
 ```sh
 cd android
-./gradlew :protocol-core:test :app:assembleDebug
+./gradlew :protocol-core:test :app:assembleDebug :app:lintDebug
 ```
 
 Both test suites consume the golden vectors in `protocol/schemas/vectors/`. A protocol change is
@@ -148,7 +172,7 @@ cd relay && go test -race ./... && go build ./...
 For the Cloudflare Workers relay:
 
 ```sh
-cd relay-cloudflare && npm install && npm run typecheck && npm test && npx wrangler deploy --dry-run
+cd relay-cloudflare && npm ci && npm run typecheck && npm test && npx wrangler deploy --dry-run
 ```
 
 ### Quick start
@@ -182,13 +206,25 @@ transport, channel framing, all control packet payloads, pairing, file transfer,
 model. Machine-readable schemas and test vectors live in
 [`protocol/schemas/`](protocol/schemas/).
 
+## Security
+
+Please don't report security problems in public issues. [SECURITY.md](SECURITY.md) explains how
+to report them privately and what is in scope.
+
 ## Contributing
 
 Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 In short: use FOSS-only dependencies, keep the wire protocol and golden vectors in sync, and make
-sure both the Swift and Gradle test suites pass.
+sure the CI checks pass. Everyone taking part is expected to follow the
+[code of conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
 AirBridge is licensed under the [Apache License, Version 2.0](LICENSE).
 Copyright 2026 AirBridge Contributors.
+
+The Android app bundles the [Manrope](https://github.com/sharanda/manrope) typeface, licensed
+under the [SIL Open Font License 1.1](android/app/src/main/assets/licenses/Manrope-OFL.txt).
+
+AirBridge is an independent project and is not affiliated with or endorsed by Apple or Google.
+AirDrop, Continuity and macOS are trademarks of Apple Inc.; Android is a trademark of Google LLC.

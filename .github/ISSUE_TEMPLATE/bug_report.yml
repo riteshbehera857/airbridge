@@ -1,0 +1,73 @@
+name: Bug report
+description: Something in AirBridge doesn't work as expected.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. For a security problem, don't use this form: follow [SECURITY.md](https://github.com/riteshbehera857/airbridge/blob/main/SECURITY.md) instead.
+
+        Please leave real device names, IP addresses, pairing QR codes, tokens and clipboard contents out of the report.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      multiple: true
+      options:
+        - Android app
+        - macOS app
+        - Go relay
+        - Cloudflare Workers relay
+        - Protocol or docs
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Connection
+      description: Which route was in use? The Android Home screen shows it.
+      options:
+        - Auto
+        - LAN
+        - Relay
+        - Bluetooth LE
+        - Not connected / not sure
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Pair the phone with the Mac
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: AirBridge commit
+      description: The commit you built from (`git rev-parse --short HEAD`).
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and Mac model
+      placeholder: macOS 26.2, MacBook Air M3
+  - type: input
+    id: android
+    attributes:
+      label: Android version and phone model
+      placeholder: Android 16, Pixel 9
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant `adb logcat` lines or Mac Console output, with personal details removed.
+      render: text

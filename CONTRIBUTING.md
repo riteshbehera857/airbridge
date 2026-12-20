@@ -5,7 +5,8 @@ what a good pull request looks like.
 
 ## Ground rules
 
-- Be respectful. Disagree about code, not about people.
+- Be respectful. Disagree about code, not about people. Everyone taking part follows the
+  [code of conduct](CODE_OF_CONDUCT.md).
 - AirBridge is Apache-2.0. By submitting a contribution you agree to license it under the same
   terms.
 - **FOSS-only dependencies.** Every dependency must be free and open-source software.
@@ -32,13 +33,14 @@ If you change anything on the wire, update all of the following **in the same pu
 4. Tests on both platforms
 
 Golden vector files are append-only in spirit: do not rewrite an existing vector to make new code
-pass. If a vector is wrong, open an issue explaining why before changing it.
+pass. If a vector is wrong, open an issue explaining why before changing it. Both test suites
+assert how many vectors there are, so adding one means updating that count on both platforms.
 
 ## Development setup
 
 ### macOS
 
-Requires macOS 14+ and Xcode 15+ (Swift 5.9+).
+Requires macOS 14+ and Swift 6.0+, from Xcode 16+ or the Command Line Tools alone.
 
 ```sh
 cd macos
@@ -46,13 +48,34 @@ swift build
 swift test
 ```
 
+**The Mac app must build with the Command Line Tools alone.** They don't include SwiftUI's macro
+plugin, so the attribute syntax for property wrappers (`@State`, `@StateObject`, `@ObservedObject`,
+`@EnvironmentObject`, `@Environment`, `@Bindable`) fails to compile there, even though it builds
+in Xcode. Write the wrapper out instead, as the existing views do:
+
+```swift
+private var _controller = EnvironmentObject<AppController>()
+private var controller: AppController { _controller.wrappedValue }
+
+private var _qrImage = State<CGImage?>(initialValue: nil)
+private var qrImage: CGImage? { _qrImage.wrappedValue }
+```
+
+CI fails if the attribute syntax appears anywhere under `macos/Sources`. To check a Command Line
+Tools build on a Mac that also has Xcode:
+
+```sh
+cd macos
+DEVELOPER_DIR=/Library/Developer/CommandLineTools swift build
+```
+
 ### Android
 
-Requires JDK 17 and Android SDK 34.
+Requires JDK 17 and Android SDK 35.
 
 ```sh
 cd android
-./gradlew :protocol-core:test :app:assembleDebug
+./gradlew :protocol-core:test :app:assembleDebug :app:lintDebug
 ```
 
 Run the full Android test suite before opening a pull request:
@@ -60,6 +83,20 @@ Run the full Android test suite before opening a pull request:
 ```sh
 cd android
 ./gradlew test
+```
+
+### Relays
+
+The Go relay needs Go 1.21+, and the Cloudflare Workers relay needs Node.js 22.
+
+```sh
+cd relay
+go vet ./... && go test -race ./... && go build ./...
+```
+
+```sh
+cd relay-cloudflare
+npm ci && npm run typecheck && npm test && npx wrangler deploy --dry-run
 ```
 
 ### Protocol JSON
@@ -76,7 +113,8 @@ find protocol -name '*.json' -print0 | xargs -0 -n1 python3 -m json.tool > /dev/
 - Write a clear description: what changed, why, and how you tested it.
 - Add or update tests for behavior changes.
 - Match the style of the surrounding code and keep public API changes documented.
-- CI must be green (`macos-swift` and `android-gradle` jobs).
+- CI must be green. It builds and tests the macOS app, the Android app, both relays, and checks
+  the protocol JSON.
 - Small commits with imperative messages are preferred, e.g.
   `protocol: reject zero-length control frames`.
 - Do not commit generated build output, APKs, keystores, `local.properties` or secrets.
@@ -88,5 +126,5 @@ relevant logs. Please redact device names, IP addresses, tokens and clipboard co
 
 ## Security issues
 
-Do not open a public issue for a security problem. Report it privately to the maintainers, and
-allow time for a fix before disclosure.
+Do not open a public issue for a security problem. Follow [SECURITY.md](SECURITY.md) to report it
+privately, and allow time for a fix before disclosure.

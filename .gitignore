@@ -55,6 +55,9 @@ secrets.properties
 *.bak
 tmp/
 
+# Go relay binary (from `go build` in relay/)
+relay/relay
+
 # Cloudflare Workers relay
 relay-cloudflare/node_modules/
 relay-cloudflare/.wrangler/
