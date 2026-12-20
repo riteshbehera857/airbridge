@@ -601,6 +601,12 @@ private struct TransferRow: View {
 
     let item: TransferItem
 
+    // Explicit init: Swift 6.3 and older make the memberwise init private because of the
+    // private wrapper above, so the popover could not create this row.
+    init(item: TransferItem) {
+        self.item = item
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
@@ -708,6 +714,12 @@ private struct NotificationRow: View {
 
     let notification: MirroredNotification
 
+    // Explicit init: Swift 6.3 and older make the memberwise init private because of the
+    // private wrapper above, so the popover could not create this row.
+    init(notification: MirroredNotification) {
+        self.notification = notification
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 8) {
@@ -786,6 +798,12 @@ private struct ClipboardHistoryRow: View {
     private var controller: AppController { _controller.wrappedValue }
 
     let entry: ClipboardHistoryEntry
+
+    // Explicit init: Swift 6.3 and older make the memberwise init private because of the
+    // private wrapper above, so the popover could not create this row.
+    init(entry: ClipboardHistoryEntry) {
+        self.entry = entry
+    }
 
     var body: some View {
         HStack(spacing: 8) {
