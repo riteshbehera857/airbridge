@@ -58,3 +58,7 @@ tmp/
 # Cloudflare Workers relay
 relay-cloudflare/node_modules/
 relay-cloudflare/.wrangler/
+
+# Claude Code local state (session worktrees, personal settings)
+.claude/worktrees/
+.claude/settings.local.json
