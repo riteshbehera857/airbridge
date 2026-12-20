@@ -1000,4 +1000,36 @@ struct LanEndpointHintTests {
             ).isEmpty
         )
     }
+
+    @Test("Without Bonjour, the bulk address comes from the live connection, then the hint")
+    func fallbackEndpoint() throws {
+        let hint = try LanEndpointHint(hosts: ["10.0.0.5", "192.168.1.9"], port: 50000)
+        let local = ["192.168.1.20"]
+
+        // The live control connection's address wins, on the hint's port.
+        let fromSession = LanAddressMatcher.fallbackEndpoint(
+            sessionHost: "192.168.1.5", hint: hint, localHosts: local
+        )
+        #expect(fromSession?.host == "192.168.1.5")
+        #expect(fromSession?.port == 50000)
+
+        // No hint: the live connection on the default port.
+        let defaultPort = LanAddressMatcher.fallbackEndpoint(
+            sessionHost: "192.168.1.5", hint: nil, localHosts: local
+        )
+        #expect(defaultPort?.host == "192.168.1.5")
+        #expect(defaultPort?.port == AirBridgeDefaults.defaultPort)
+
+        // No live connection: the hint host on the local /24.
+        let fromHint = LanAddressMatcher.fallbackEndpoint(
+            sessionHost: nil, hint: hint, localHosts: local
+        )
+        #expect(fromHint?.host == "192.168.1.9")
+        #expect(fromHint?.port == 50000)
+
+        // Nothing to go on, or no local network: no address.
+        #expect(LanAddressMatcher.fallbackEndpoint(sessionHost: nil, hint: nil, localHosts: local) == nil)
+        #expect(LanAddressMatcher.fallbackEndpoint(sessionHost: "", hint: nil, localHosts: local) == nil)
+        #expect(LanAddressMatcher.fallbackEndpoint(sessionHost: nil, hint: hint, localHosts: []) == nil)
+    }
 }

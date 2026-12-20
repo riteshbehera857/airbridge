@@ -586,15 +586,46 @@ final class AppController: ObservableObject {
             return cached
         }
         guard let service = discoveredDevices.first(where: { $0.txt?.deviceId == deviceId }) else {
+            // Bonjour can't see the phone right now, but a live connection or LAN hint may still
+            // say where it is.
+            if let fallback = fallbackEndpoint(for: deviceId) { return fallback }
             throw AppError.peerUnavailable
         }
-        let endpoint = try await ServiceResolver.resolve(
-            name: service.name,
-            type: service.type,
-            domain: service.domain
-        )
-        resolvedEndpoints[deviceId] = endpoint
-        return endpoint
+        do {
+            let endpoint = try await ServiceResolver.resolve(
+                name: service.name,
+                type: service.type,
+                domain: service.domain
+            )
+            resolvedEndpoints[deviceId] = endpoint
+            return endpoint
+        } catch {
+            if let fallback = fallbackEndpoint(for: deviceId) { return fallback }
+            throw error
+        }
+    }
+
+    /// The phone's address without Bonjour: its live LAN control connection, else its latest
+    /// LAN hint. Not cached, so a later Bonjour result still takes over.
+    private func fallbackEndpoint(for deviceId: UUID) -> ServiceResolver.Endpoint? {
+        let session = activeControlSession.flatMap { $0.peer.deviceId == deviceId ? $0 : nil }
+        guard let found = LanAddressMatcher.fallbackEndpoint(
+            sessionHost: session.flatMap { Self.remoteHost(of: $0.connection.connection) },
+            hint: lanHints[deviceId],
+            localHosts: LocalNetworkAddress.allPrivateIPv4s()
+        ) else { return nil }
+        return ServiceResolver.Endpoint(host: found.host, port: found.port)
+    }
+
+    /// The numeric address at the other end of a connection.
+    private static func remoteHost(of connection: NWConnection) -> String? {
+        guard case let .hostPort(host, _) = connection.endpoint else { return nil }
+        switch host {
+        case .ipv4(let address): return "\(address)"
+        case .ipv6(let address): return "\(address)"
+        case .name(let name, _): return name
+        @unknown default: return nil
+        }
     }
 
     // MARK: Incoming connections

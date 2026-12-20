@@ -163,6 +163,29 @@ public enum LanAddressMatcher {
         return sameSubnet + remote.filter { !sameSet.contains($0) }
     }
 
+    /// Where to open a bulk connection to a peer that Bonjour can't see right now.
+    ///
+    /// Android often stops answering mDNS for a while (after waking, or when its
+    /// service restarts) even though its LAN control connection is still up. The
+    /// live connection's address is proven reachable, so it comes first, on the
+    /// port from the peer's latest LAN hint or the default port. Without a live
+    /// connection, the best hint host for the local network is used. Returns nil
+    /// when there is nothing to go on.
+    public static func fallbackEndpoint(
+        sessionHost: String?,
+        hint: LanEndpointHint?,
+        localHosts: [String]
+    ) -> (host: String, port: UInt16)? {
+        let port = hint?.port ?? AirBridgeDefaults.defaultPort
+        if let sessionHost, !sessionHost.isEmpty {
+            return (sessionHost, port)
+        }
+        guard let hint,
+              let host = prioritizeCandidates(remoteHosts: hint.hosts, localHosts: localHosts).first
+        else { return nil }
+        return (host, hint.port)
+    }
+
     /// Strict dotted-quad parser. Rejects IPv6, shorthand forms and leading zeros.
     static func parseIPv4(_ value: String) -> [Int]? {
         let parts = value.split(separator: ".", omittingEmptySubsequences: false)
