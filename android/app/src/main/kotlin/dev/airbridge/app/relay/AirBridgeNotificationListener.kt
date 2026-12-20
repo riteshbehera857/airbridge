@@ -10,6 +10,7 @@ import android.service.notification.StatusBarNotification
 import dev.airbridge.app.AirBridgeApplication
 import dev.airbridge.app.AppContainer
 import dev.airbridge.app.ServiceCommand
+import dev.airbridge.app.service.AirBridgeService
 import dev.airbridge.app.util.truncateUtf8
 import dev.airbridge.core.ClipboardSetPayload
 import dev.airbridge.core.NotificationPostPayload
@@ -41,6 +42,9 @@ class AirBridgeNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         instance = this
+        // Android rebinds the listener on its own after a crash, force-stop or app update,
+        // without starting the relay service; nothing else would start it until the app opens.
+        AirBridgeService.startFromBackground(this, "notification listener connected")
     }
 
     override fun onListenerDisconnected() {
@@ -88,6 +92,8 @@ class AirBridgeNotificationListener : NotificationListenerService() {
                 }
             }
         }
+
+        AirBridgeService.startFromBackground(this, "notification posted")
 
         val payload = runCatching {
             NotificationPostPayload(

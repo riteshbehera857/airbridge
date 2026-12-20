@@ -26,6 +26,7 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -84,6 +85,7 @@ import dev.airbridge.core.Hex
 import dev.airbridge.core.LanAddressMatcher
 import dev.airbridge.core.LanEndpointHint
 import dev.airbridge.core.NotificationDismissPayload
+import dev.airbridge.core.NotificationPostPayload
 import dev.airbridge.core.NotificationReplyPayload
 import dev.airbridge.core.OfferedFile
 import dev.airbridge.core.OpenUrlPayload
@@ -221,6 +223,17 @@ class AirBridgeService : Service() {
     private val lastLanUpgradeAttempt = ConcurrentHashMap<String, Long>()
     private val lanUpgradeInFlight = ConcurrentHashMap.newKeySet<String>()
 
+    /** Notifications and clipboard text waiting for a link to the Mac (see [holdUntilLinked]). */
+    private data class HeldPayload(val payload: PacketPayload, val heldAt: Long)
+    private val outboxLock = Any()
+    private val outbox = ArrayDeque<HeldPayload>()
+    private val lastReconnectNudge = AtomicLong(0L)
+    private val reconnectWakeLock: PowerManager.WakeLock by lazy {
+        getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AirBridge:reconnect")
+            .apply { setReferenceCounted(false) }
+    }
+
     private data class ControlSession(
         val connection: TlsConnection,
         val peer: TrustedPeer,
@@ -314,6 +327,7 @@ class AirBridgeService : Service() {
             mdns = null
         }
         callMonitor?.stop()
+        runCatching { if (reconnectWakeLock.isHeld) reconnectWakeLock.release() }
         phoneRinger.stop()
         container.state.setRinging(false)
         batteryReceiver?.let { receiver ->
@@ -356,35 +370,23 @@ class AirBridgeService : Service() {
             .build()
     }
 
+    /**
+     * Runs as `connectedDevice` only. Android 15+ limits `dataSync` services to 6 hours a day
+     * and then crashes the app (ForegroundServiceDidNotStopInTimeException); the budget only
+     * resets when the app is opened, so OTPs stopped reaching the Mac overnight.
+     */
     private fun startForegroundSafely(): Boolean {
-        val notification = buildNotification()
-        val types = if (Build.VERSION.SDK_INT >= 29) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        val type = if (Build.VERSION.SDK_INT >= 29) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
         } else {
             0
         }
         return try {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, types)
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
             true
         } catch (error: Exception) {
-            Log.w(TAG, "connectedDevice|dataSync foreground type unavailable", error)
-            try {
-                ServiceCompat.startForeground(
-                    this,
-                    NOTIFICATION_ID,
-                    notification,
-                    if (Build.VERSION.SDK_INT >= 29) {
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                    } else {
-                        0
-                    }
-                )
-                true
-            } catch (second: Exception) {
-                Log.w(TAG, "could not enter the foreground", second)
-                false
-            }
+            Log.w(TAG, "could not enter the foreground", error)
+            false
         }
     }
 
@@ -780,6 +782,7 @@ class AirBridgeService : Service() {
             ActiveTransport.LAN
         )
         updateOffLanTransports()
+        flushOutboxSoon()
         return true
     }
 
@@ -792,6 +795,8 @@ class AirBridgeService : Service() {
         if (activeSession() == null) {
             refreshConnectionState()
             updateOffLanTransports()
+            // A relay or Bluetooth link may already be up to take what the LAN dropped.
+            flushOutboxSoon()
         }
     }
 
@@ -963,6 +968,7 @@ class AirBridgeService : Service() {
                     container.trustStore.updateLastSeen(peer.deviceId, System.currentTimeMillis())
                 }
                 refreshConnectionState()
+                flushOutboxSoon()
                 scope.launch { sendLanEndpointHint(ActiveTransport.BLUETOOTH) }
             },
             onDisconnected = {
@@ -1014,6 +1020,7 @@ class AirBridgeService : Service() {
                     )
                 }
                 refreshConnectionState()
+                flushOutboxSoon()
                 scope.launch { sendLanEndpointHint(ActiveTransport.RELAY) }
             },
             onDisconnected = {
@@ -1471,24 +1478,34 @@ class AirBridgeService : Service() {
         sendEnvelope(envelope)
     }
 
-    /** Routes one envelope according to [TransportMode]; AUTO is LAN > Relay > Bluetooth. */
+    /** Sends now, or holds notifications and clipboard text until a link to the Mac is up. */
     private suspend fun sendEnvelope(envelope: ControlEnvelope) {
+        if (deliverEnvelope(envelope)) return
+        holdUntilLinked(envelope.payload)
+    }
+
+    /**
+     * Routes one envelope according to [TransportMode]; AUTO is LAN > Relay > Bluetooth.
+     * Returns false when no link took it.
+     */
+    private suspend fun deliverEnvelope(envelope: ControlEnvelope): Boolean {
         when (container.preferences.transportMode.value) {
             TransportMode.AUTO -> {
                 val lan = activeSession()
                 if (lan != null) {
-                    try {
+                    return try {
                         lan.connection.send(envelope)
+                        true
                     } catch (_: Exception) {
                         lan.connection.close()
+                        false
                     }
-                    return
                 }
                 val relay = relayTransport
                 if (relay != null && relay.isConnected) {
                     try {
                         relay.send(envelope)
-                        return
+                        return true
                     } catch (_: Exception) {
                         // Fall through to Bluetooth.
                     }
@@ -1497,39 +1514,110 @@ class AirBridgeService : Service() {
                 if (ble != null && ble.isConnected) {
                     try {
                         ble.send(envelope)
+                        return true
                     } catch (_: Exception) {
                         // Nothing else to try.
                     }
                 }
+                return false
             }
 
             TransportMode.LAN -> {
-                val lan = activeSession() ?: return
-                try {
+                val lan = activeSession() ?: return false
+                return try {
                     lan.connection.send(envelope)
+                    true
                 } catch (_: Exception) {
                     lan.connection.close()
+                    false
                 }
             }
 
             TransportMode.RELAY -> {
-                val relay = relayTransport?.takeIf { it.isConnected } ?: return
-                try {
+                val relay = relayTransport?.takeIf { it.isConnected } ?: return false
+                return try {
                     relay.send(envelope)
+                    true
                 } catch (_: Exception) {
-                    // Relay unavailable.
+                    false
                 }
             }
 
             TransportMode.BLUETOOTH -> {
-                val ble = bleTransport?.takeIf { it.isConnected } ?: return
-                try {
+                val ble = bleTransport?.takeIf { it.isConnected } ?: return false
+                return try {
                     ble.send(envelope)
+                    true
                 } catch (_: Exception) {
-                    // Bluetooth unavailable.
+                    false
                 }
             }
         }
+    }
+
+    // MARK: Outbox
+
+    /**
+     * Keeps a notification or clipboard payload that found no link (the relay was just
+     * restarted, or the LAN session dropped while the screen was off) and nudges a reconnect.
+     * Other payloads are stale by the time a link returns, so they are still dropped.
+     */
+    private fun holdUntilLinked(payload: PacketPayload) {
+        if (outboxTtlMillis(payload) == null) return
+        val now = System.currentTimeMillis()
+        val held = synchronized(outboxLock) {
+            pruneOutboxLocked(now)
+            // Only the newest clipboard text matters.
+            if (payload is ClipboardSetPayload) outbox.removeAll { it.payload is ClipboardSetPayload }
+            outbox.addLast(HeldPayload(payload, now))
+            while (outbox.size > OUTBOX_LIMIT) outbox.removeFirst()
+            outbox.size
+        }
+        Log.i(TAG, "no link to the Mac; holding ${payload.javaClass.simpleName} ($held held)")
+        val lastNudge = lastReconnectNudge.get()
+        if (now - lastNudge >= RECONNECT_NUDGE_INTERVAL_MILLIS &&
+            lastReconnectNudge.compareAndSet(lastNudge, now)
+        ) {
+            runCatching { reconnectWakeLock.acquire(RECONNECT_WAKELOCK_MILLIS) }
+            if (allowsLan() && activeSession() == null) {
+                scope.launch { attemptLanUpgrade(ignoreCooldown = true) }
+            }
+        }
+    }
+
+    private fun flushOutboxSoon() {
+        scope.launch { flushOutbox() }
+    }
+
+    private suspend fun flushOutbox() {
+        val held = synchronized(outboxLock) {
+            pruneOutboxLocked(System.currentTimeMillis())
+            outbox.toList().also { outbox.clear() }
+        }
+        if (held.isEmpty()) return
+        Log.i(TAG, "link to the Mac is up; sending ${held.size} held message(s)")
+        for ((index, item) in held.withIndex()) {
+            if (!deliverEnvelope(ControlEnvelope.create(item.payload))) {
+                synchronized(outboxLock) {
+                    held.drop(index).asReversed().forEach { outbox.addFirst(it) }
+                }
+                return
+            }
+        }
+        runCatching { if (reconnectWakeLock.isHeld) reconnectWakeLock.release() }
+    }
+
+    private fun pruneOutboxLocked(now: Long) {
+        outbox.removeAll { held ->
+            val ttl = outboxTtlMillis(held.payload) ?: 0L
+            now - held.heldAt > ttl
+        }
+    }
+
+    private fun outboxTtlMillis(payload: PacketPayload): Long? = when (payload) {
+        is ClipboardSetPayload -> OUTBOX_CLIPBOARD_TTL_MILLIS
+        is NotificationPostPayload, is NotificationDismissPayload -> OUTBOX_NOTIFICATION_TTL_MILLIS
+        else -> null
     }
 
     private fun hasAnyLink(): Boolean = when (container.preferences.transportMode.value) {
@@ -3174,10 +3262,34 @@ class AirBridgeService : Service() {
         private const val FETCH_WATCHDOG_MILLIS = 20_000L
         private const val FETCH_WATCHDOG_POLL_MILLIS = 500L
         private const val FETCH_APPROVAL_WAIT_MILLIS = 90_000L
+        private const val OUTBOX_LIMIT = 64
+        private const val OUTBOX_CLIPBOARD_TTL_MILLIS = 2 * 60_000L
+        private const val OUTBOX_NOTIFICATION_TTL_MILLIS = 10 * 60_000L
+        private const val RECONNECT_NUDGE_INTERVAL_MILLIS = 30_000L
+        private const val RECONNECT_WAKELOCK_MILLIS = 30_000L
 
         fun start(context: Context) {
             val intent = Intent(context, AirBridgeService::class.java)
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        /**
+         * Starts the relay from an entry point that is not the UI: the notification listener
+         * (rebound by Android after a crash, force-stop or update), boot or an app update.
+         * Does nothing until a Mac is paired. Android 12+ refuses a background foreground-service
+         * start unless an exemption applies (battery optimization off, boot, update), so a refusal
+         * is logged instead of thrown.
+         */
+        fun startFromBackground(context: Context, reason: String) {
+            val container = (context.applicationContext as AirBridgeApplication).container
+            if (container.state.serviceRunning.value) return
+            if (container.state.trustedPeers.value.isEmpty()) return
+            try {
+                start(context)
+                Log.i(TAG, "started the relay ($reason)")
+            } catch (error: Exception) {
+                Log.w(TAG, "could not start the relay ($reason)", error)
+            }
         }
     }
 }

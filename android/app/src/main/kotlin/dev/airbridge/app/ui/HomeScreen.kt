@@ -102,6 +102,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.airbridge.app.ActiveTransport
 import dev.airbridge.app.AppContainer
@@ -150,6 +152,13 @@ fun HomeScreen(
     var showMacSearchSheet by remember { mutableStateOf(false) }
     val macFileSearch by container.state.macFileSearch.collectAsStateWithLifecycle()
     val activeHistory = remember(clipboardHistory) { clipboardHistory.filterNot { it.isExpired() } }
+    val vivoSetupDone by container.preferences.vivoBackgroundSetupDone.collectAsStateWithLifecycle()
+    var batteryExempt by remember {
+        mutableStateOf(BackgroundReliability.isIgnoringBatteryOptimizations(context))
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        batteryExempt = BackgroundReliability.isIgnoringBatteryOptimizations(context)
+    }
 
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -211,6 +220,27 @@ fun HomeScreen(
             RingingBannerCard(
                 onStop = { container.submit(ServiceCommand.StopRinging) }
             )
+        }
+
+        if (trustedPeers.isNotEmpty()) {
+            if (!batteryExempt) {
+                BackgroundPromptCard(
+                    title = "Let AirBridge run in the background",
+                    body = "Android is limiting AirBridge, so OTPs can wait until you open the app.",
+                    primaryLabel = "Allow",
+                    onPrimary = { BackgroundReliability.requestBatteryExemption(context) }
+                )
+            } else if (BackgroundReliability.isVivo && !vivoSetupDone) {
+                BackgroundPromptCard(
+                    title = "One more step on vivo",
+                    body = "In Settings, turn on vivo Autostart and allow background power " +
+                        "for AirBridge, so OTPs keep reaching your Mac.",
+                    primaryLabel = "Open Settings",
+                    onPrimary = onOpenSettings,
+                    secondaryLabel = "Done",
+                    onSecondary = { container.preferences.setVivoBackgroundSetupDone(true) }
+                )
+            }
         }
 
         ConnectionCard(
@@ -392,6 +422,42 @@ fun HomeScreen(
                 container.submit(ServiceCommand.FetchMacFile(resultId))
             }
         )
+    }
+}
+
+@Composable
+private fun BackgroundPromptCard(
+    title: String,
+    body: String,
+    primaryLabel: String,
+    onPrimary: () -> Unit,
+    secondaryLabel: String? = null,
+    onSecondary: () -> Unit = {}
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+    ) {
+        Column(
+            modifier = Modifier.padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(body, style = MaterialTheme.typography.bodyMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+            ) {
+                if (secondaryLabel != null) {
+                    TextButton(onClick = onSecondary) { Text(secondaryLabel) }
+                }
+                FilledTonalButton(onClick = onPrimary, shape = InlinePillShape) {
+                    Text(primaryLabel, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
     }
 }
 
