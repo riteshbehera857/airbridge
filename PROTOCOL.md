@@ -265,7 +265,7 @@ unless stated otherwise.
 | 9 | `notification_dismiss` | either | Dismiss a mirrored notification. |
 | 10 | `notification_reply` | macOS → Android | Quick reply to a notification. |
 | 11 | `call_state` | Android → macOS | Incoming/active call state. |
-| 12 | `call_action` | macOS → Android | Silence or reject a call. |
+| 12 | `call_action` | macOS → Android | Silence, reject, answer or hang up a call. |
 | 13 | `file_offer` | sender → receiver | Announce files. |
 | 14 | `file_accept` | receiver → sender | Accept files and issue tokens. |
 | 15 | `file_reject` | receiver → sender | Reject a transfer. |
@@ -352,7 +352,9 @@ Sent when a value changes and at least every 60 seconds while a control channel 
 {"text": "hello", "sha256": "<64 hex>"}
 ```
 
-`text` is UTF-8 clipboard text; `sha256` is the SHA-256 of its UTF-8 bytes. v1 is text only.
+`text` is UTF-8 clipboard text; `sha256` is the SHA-256 of its UTF-8 bytes. `clipboard_set` carries
+text only; clipboard images travel as a `file_offer` with `"purpose": "clipboard_image"`
+(Section 8.1).
 Receivers MUST verify the hash. Echo suppression is defined in Section 8.1.
 
 ### 6.8 `notification_post`
@@ -413,7 +415,17 @@ A `notification_post` with an existing `key` updates the mirrored notification.
 {"action": "silence"}
 ```
 
-`action`: `silence` or `reject`.
+| `action` | Effect on the phone | Valid while |
+| --- | --- | --- |
+| `silence` | Stops the ringtone. The call keeps ringing. | `ringing` |
+| `reject` | Declines a ringing call, or ends an active one. | `ringing`, `active` |
+| `answer` | Answers the ringing call. Audio stays on the phone (Section 8.4). | `ringing` |
+| `hang_up` | Ends the call. | `ringing`, `active` |
+
+The receiver ignores an action that does not fit the current call state; the next `call_state`
+tells the sender what happened. `answer` and `hang_up` were added on 2026-12-20. A receiver built
+before then treats them as an invalid payload and closes the connection (Section 4), so update
+both apps together.
 
 ### 6.13 `file_offer`
 
@@ -700,8 +712,17 @@ user's per-app filters.
 
 ### 8.4 Calls
 
-`call_state` drives the incoming-call HUD on macOS. `call_action` is sent when the user taps
-silence or reject. v1 does not carry call audio (Section 13).
+`call_state` drives the call HUD on macOS: Answer, Silence and Reject while the phone rings, and
+Hang up while a call is active, including calls answered or dialled on the phone. `call_action` is
+sent when the user taps one of those buttons. Android applies `answer` with
+`TelecomManager.acceptRingingCall()` and `hang_up`/`reject` with `TelecomManager.endCall()`, both
+of which need the `ANSWER_PHONE_CALLS` permission.
+
+v1 does not carry call audio. Answering from the Mac connects the call on the phone, and the user
+talks through the phone or whatever headset is connected to it. Mac audio is not possible for a
+regular app on either side: Android only lets privileged system apps capture or inject call audio,
+and macOS 27.4 rejects Bluetooth hands-free (SCO) audio links from third-party apps in both
+directions, even though the hands-free control link itself connects (Section 13).
 
 ### 8.5 Battery
 
@@ -787,10 +808,10 @@ user explicitly initiates.
 
 ## 13. Out of scope for v1
 
-- Bluetooth HFP call audio.
-- Off-LAN relay servers or any cloud rendezvous.
+- Call audio on the Mac, over the network or Bluetooth HFP. Neither platform allows it for
+  regular apps (Section 8.4).
 - Rich notification actions beyond quick reply.
-- Clipboard formats other than UTF-8 text.
+- Clipboard formats other than UTF-8 text and PNG images (Section 8.1).
 - Multi-device group sessions (one trusted peer per connection).
 
 ## 14. Golden vectors
@@ -798,7 +819,7 @@ user explicitly initiates.
 Normative test data lives in:
 
 - `protocol/schemas/envelope.schema.json` – JSON Schema (draft 2020-12) for the envelope and all
-  19 payloads.
+  23 payloads.
 - `protocol/schemas/vectors/pairing_qr.json` – valid and invalid pairing URIs.
 - `protocol/schemas/vectors/control_packets.json` – one canonical envelope per packet type.
 - `protocol/schemas/vectors/otp_cases.json` – OTP extraction cases.

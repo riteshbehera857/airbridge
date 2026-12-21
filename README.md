@@ -23,7 +23,9 @@ that only ever sees encrypted traffic, or to Bluetooth LE (see
 - **Notification mirroring** with quick reply and synced dismiss.
 - **Smart clipboard**: text sync, OTP detection with auto-copy, and optional background Android
   clipboard access via Shizuku or ADB.
-- **Incoming call HUD** on the Mac with silence and reject actions.
+- **Call controls on the Mac**: answer, silence or reject a ringing call, and hang up an active
+  one. You talk through the phone or its headset; the Mac can't carry call audio, because neither
+  Android nor macOS lets a regular app do that (see [PROTOCOL.md](PROTOCOL.md#84-calls)).
 - **Battery indicator** for the connected peer.
 
 ## Monorepo layout

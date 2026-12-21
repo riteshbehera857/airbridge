@@ -16,7 +16,7 @@ import dev.airbridge.core.CallAction
 import dev.airbridge.core.CallState
 
 /**
- * Forwards Android call state to the Mac and applies silence/reject actions.
+ * Forwards Android call state to the Mac and applies silence/reject/answer/hang-up actions.
  * Uses TelephonyCallback on API 31+ and PhoneStateListener on API 26-30.
  */
 class CallMonitor(
@@ -85,6 +85,14 @@ class CallMonitor(
             when (action) {
                 CallAction.SILENCE -> telecom.silenceRinger()
                 CallAction.REJECT -> if (Build.VERSION.SDK_INT >= 28) telecom.endCall()
+                CallAction.ANSWER -> if (lastState == CallState.RINGING) {
+                    @Suppress("DEPRECATION")
+                    telecom.acceptRingingCall()
+                }
+                CallAction.HANG_UP -> if (Build.VERSION.SDK_INT >= 28) {
+                    @Suppress("DEPRECATION")
+                    telecom.endCall()
+                }
             }
         } catch (_: SecurityException) {
             // ANSWER_PHONE_CALLS (or the default-dialer role) is missing.

@@ -387,7 +387,7 @@
       "additionalProperties": false,
       "properties": {
         "action": {
-          "enum": ["silence", "reject"]
+          "enum": ["silence", "reject", "answer", "hang_up"]
         }
       }
     },

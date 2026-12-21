@@ -626,19 +626,56 @@ struct RelayCoordinatorTests {
     @Test("Call state drives silence/reject actions")
     func calls() {
         var state = CallRelayState()
+        #expect(!state.isOnCall)
         state.apply(CallStatePayload(state: .ringing, number: "+15550199", contact: "Sam"))
         #expect(state.isRinging)
+        #expect(!state.isOnCall)
         #expect(state.displayName == "Sam")
         #expect(state.action(.silence) == CallActionPayload(action: .silence))
+        #expect(state.action(.answer) == CallActionPayload(action: .answer))
+        #expect(state.action(.hangUp) == CallActionPayload(action: .hangUp))
+        #expect(state.action(.reject) == CallActionPayload(action: .reject))
 
         state.apply(CallStatePayload(state: .active))
+        #expect(state.isOnCall)
+        #expect(state.action(.answer) == nil)
+        #expect(state.action(.silence) == nil)
+        #expect(state.action(.hangUp) == CallActionPayload(action: .hangUp))
         #expect(state.action(.reject) == CallActionPayload(action: .reject))
 
         state.apply(CallStatePayload(state: .ended))
+        #expect(!state.isOnCall)
         #expect(!state.isActive)
         #expect(state.action(.silence) == nil)
+        #expect(state.action(.answer) == nil)
+        #expect(state.action(.hangUp) == nil)
+        #expect(state.action(.reject) == nil)
         state.clear()
         #expect(state.state == nil)
+    }
+
+    @Test("Call action payloads encode answer and hang_up canonically")
+    func callActionEncoding() throws {
+        #expect(try CanonicalJSON.string(CallActionPayload(action: .hangUp)) == "{\"action\":\"hang_up\"}")
+        #expect(try CanonicalJSON.string(CallActionPayload(action: .answer)) == "{\"action\":\"answer\"}")
+        #expect(
+            try JSONDecoder().decode(
+                CallActionPayload.self,
+                from: Data("{\"action\":\"hang_up\"}".utf8)
+            ) == CallActionPayload(action: .hangUp)
+        )
+        #expect(
+            try JSONDecoder().decode(
+                CallActionPayload.self,
+                from: Data("{\"action\":\"answer\"}".utf8)
+            ) == CallActionPayload(action: .answer)
+        )
+        #expect(throws: DecodingError.self) {
+            _ = try JSONDecoder().decode(
+                CallActionPayload.self,
+                from: Data("{\"action\":\"mute\"}".utf8)
+            )
+        }
     }
 
     @Test("Device status tracks battery and feature flags")

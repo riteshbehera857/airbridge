@@ -260,7 +260,13 @@ enum class CallAction(val wire: String) {
     SILENCE("silence"),
 
     @SerialName("reject")
-    REJECT("reject");
+    REJECT("reject"),
+
+    @SerialName("answer")
+    ANSWER("answer"),
+
+    @SerialName("hang_up")
+    HANG_UP("hang_up");
 
     companion object {
         fun fromWire(wire: String): CallAction? = entries.firstOrNull { it.wire == wire }
