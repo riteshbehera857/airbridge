@@ -50,6 +50,7 @@ import dev.airbridge.app.TransferState
 import dev.airbridge.app.TransportMode
 import dev.airbridge.app.relay.AirBridgeNotificationListener
 import dev.airbridge.app.relay.CallMonitor
+import dev.airbridge.app.relay.MissedCallReporter
 import dev.airbridge.app.relay.PhoneRinger
 import dev.airbridge.app.transport.BleCentralTransport
 import dev.airbridge.app.transport.ContinuityTransport
@@ -62,6 +63,7 @@ import dev.airbridge.core.AirBridgeDefaults
 import dev.airbridge.core.BatteryStatus
 import dev.airbridge.core.CallActionPayload
 import dev.airbridge.core.CallDialPayload
+import dev.airbridge.core.CallDialStatus
 import dev.airbridge.core.CallDialStatusPayload
 import dev.airbridge.core.CallStatePayload
 import dev.airbridge.core.ChannelDiscriminator
@@ -163,6 +165,7 @@ class AirBridgeService : Service() {
     private val mdnsLock = Any()
     private var mdns: MdnsDiscovery? = null
     private var callMonitor: CallMonitor? = null
+    private lateinit var missedCallReporter: MissedCallReporter
     private lateinit var phoneRinger: PhoneRinger
     private val linkNotificationId = AtomicInteger(LINK_NOTIFICATION_ID_BASE)
     private val transferNotificationId = AtomicInteger(TRANSFER_NOTIFICATION_ID_BASE)
@@ -285,6 +288,9 @@ class AirBridgeService : Service() {
     override fun onCreate() {
         super.onCreate()
         pruneOutgoingCache()
+        missedCallReporter = MissedCallReporter(this, scope) {
+            container.state.missedCallsRequested.value
+        }
         phoneRinger = PhoneRinger(this)
         ensureNotificationChannel()
     }
@@ -422,13 +428,13 @@ class AirBridgeService : Service() {
         registerWifiNetworkCallback()
         registerBatteryReceiver()
 
-        callMonitor = CallMonitor(this) { callState, number ->
+        callMonitor = CallMonitor(this, { callState, number ->
             scope.launch {
                 val payload = runCatching { CallStatePayload(callState, number, null) }
                     .getOrNull() ?: return@launch
                 sendPayload(payload)
             }
-        }.also { it.start() }
+        }, { missedCallReporter.onMissedCallCandidate { sendPayload(it) } }).also { it.start() }
     }
 
     /** Re-evaluates the BLE/relay transports whenever a setting, mode, or peer list changes. */
@@ -1444,8 +1450,16 @@ class AirBridgeService : Service() {
             is FileSearchRequestPayload, is FileFetchRequestPayload -> Unit
             is FileFetchStatusPayload -> handleFetchStatus(payload)
 
-            is CallDialPayload, is CallDialStatusPayload, is MissedCallsRequestPayload,
-            is MissedCallPayload -> Unit
+            is CallDialPayload -> {
+                val status = callMonitor?.placeCall(payload.number, container.preferences.callsFromMac.value)
+                    ?: CallDialStatus.NO_PERMISSION
+                respond(CallDialStatusPayload(payload.requestId, status), controlSession, continuity)
+            }
+            is MissedCallsRequestPayload -> {
+                container.state.setMissedCallsRequested(true)
+                missedCallReporter.answerRequest(payload.since) { respond(it, controlSession, continuity) }
+            }
+            is CallDialStatusPayload, is MissedCallPayload -> Unit
 
             else -> Unit
         }

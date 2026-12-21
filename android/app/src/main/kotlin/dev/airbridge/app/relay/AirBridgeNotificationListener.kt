@@ -58,6 +58,7 @@ class AirBridgeNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
+        if (sbn.notification.category == "missed_call" && container.state.missedCallsRequested.value) return
         if (container.preferences.isPackageMuted(sbn.packageName)) return
 
         val key = protocolKey(sbn)
@@ -115,6 +116,7 @@ class AirBridgeNotificationListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
+        if (sbn.notification.category == "missed_call" && container.state.missedCallsRequested.value) return
         if (container.preferences.isPackageMuted(sbn.packageName)) return
         val key = protocolKey(sbn)
         synchronized(lock) { cache.remove(key) }

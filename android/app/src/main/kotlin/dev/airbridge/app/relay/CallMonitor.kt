@@ -4,59 +4,54 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
-import android.provider.CallLog
+import android.os.Bundle
 import android.telecom.TelecomManager
 import android.telephony.PhoneStateListener
-import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import dev.airbridge.app.util.truncateUtf8
 import dev.airbridge.core.CallAction
+import dev.airbridge.core.CallDialStatus
+import dev.airbridge.core.CallDialing
 import dev.airbridge.core.CallState
 
 /**
  * Forwards Android call state to the Mac and applies silence/reject/answer/hang-up actions.
- * Uses TelephonyCallback on API 31+ and PhoneStateListener on API 26-30.
+ * Uses the deprecated PhoneStateListener on every API level.
  */
 class CallMonitor(
     context: Context,
-    private val onCallState: (CallState, String?) -> Unit
+    private val onCallState: (CallState, String?) -> Unit,
+    private val onMissedCallCandidate: () -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val telephonyManager =
         appContext.getSystemService(TelephonyManager::class.java)
 
-    private var callback: Any? = null
-
     @Suppress("DEPRECATION")
     private var legacyListener: PhoneStateListener? = null
 
     private var lastState: CallState? = null
+    private var ringingNumber: String? = null
+    private var reachedActive = false
+
+    val callInProgress: Boolean
+        get() = lastState == CallState.RINGING || lastState == CallState.ACTIVE
 
     fun start() {
         val manager = telephonyManager ?: return
         try {
-            if (Build.VERSION.SDK_INT >= 31) {
-                val telephonyCallback = object : TelephonyCallback(),
-                    TelephonyCallback.CallStateListener {
-                    override fun onCallStateChanged(state: Int) {
-                        publish(state, latestCallNumber())
-                    }
+            @Suppress("DEPRECATION")
+            val listener = object : PhoneStateListener() {
+                override fun onCallStateChanged(state: Int, phoneNumber: String?) {
+                    publish(state, phoneNumber)
                 }
-                callback = telephonyCallback
-                manager.registerTelephonyCallback(appContext.mainExecutor, telephonyCallback)
-            } else {
-                @Suppress("DEPRECATION")
-                val listener = object : PhoneStateListener() {
-                    override fun onCallStateChanged(state: Int, phoneNumber: String?) {
-                        publish(state, phoneNumber ?: latestCallNumber())
-                    }
-                }
-                legacyListener = listener
-                @Suppress("DEPRECATION")
-                manager.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
             }
+            legacyListener = listener
+            @Suppress("DEPRECATION")
+            manager.listen(listener, PhoneStateListener.LISTEN_CALL_STATE)
         } catch (_: SecurityException) {
             // READ_PHONE_STATE was not granted; call mirroring degrades to nothing.
         }
@@ -65,16 +60,11 @@ class CallMonitor(
     fun stop() {
         val manager = telephonyManager ?: return
         try {
-            if (Build.VERSION.SDK_INT >= 31) {
-                (callback as? TelephonyCallback)?.let { manager.unregisterTelephonyCallback(it) }
-            } else {
-                @Suppress("DEPRECATION")
-                legacyListener?.let { manager.listen(it, PhoneStateListener.LISTEN_NONE) }
-            }
+            @Suppress("DEPRECATION")
+            legacyListener?.let { manager.listen(it, PhoneStateListener.LISTEN_NONE) }
         } catch (_: Exception) {
             // Already unregistered.
         }
-        callback = null
         legacyListener = null
     }
 
@@ -101,6 +91,21 @@ class CallMonitor(
         }
     }
 
+    @SuppressLint("MissingPermission")
+    fun placeCall(number: String, callsFromMacEnabled: Boolean): CallDialStatus {
+        val hasPermission = ContextCompat.checkSelfPermission(appContext, Manifest.permission.CALL_PHONE) ==
+            PackageManager.PERMISSION_GRANTED
+        val decision = CallDialing.decide(number, callsFromMacEnabled, hasPermission, callInProgress)
+        if (decision != CallDialStatus.DIALING) return decision
+        val telecom = appContext.getSystemService(TelecomManager::class.java) ?: return CallDialStatus.NO_PERMISSION
+        return try {
+            telecom.placeCall(Uri.fromParts("tel", number, null), Bundle())
+            CallDialStatus.DIALING
+        } catch (_: SecurityException) {
+            CallDialStatus.NO_PERMISSION
+        }
+    }
+
     private fun publish(telephonyState: Int, number: String?) {
         @Suppress("DEPRECATION")
         val mapped = when (telephonyState) {
@@ -108,29 +113,37 @@ class CallMonitor(
             TelephonyManager.CALL_STATE_OFFHOOK -> CallState.ACTIVE
             else -> CallState.ENDED
         }
-        if (mapped == lastState) return
-        lastState = mapped
-        onCallState(mapped, number?.takeIf { it.isNotBlank() }?.let { truncateUtf8(it, 32) })
-    }
-
-    private fun latestCallNumber(): String? {
-        if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.READ_CALL_LOG) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            return null
-        }
-        return try {
-            appContext.contentResolver.query(
-                CallLog.Calls.CONTENT_URI,
-                arrayOf(CallLog.Calls.NUMBER),
-                null,
-                null,
-                CallLog.Calls.DATE + " DESC"
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
+        val previous = lastState
+        val hadRingingNumber = !ringingNumber.isNullOrBlank()
+        val effectiveNumber = when (mapped) {
+            CallState.RINGING -> {
+                if (!number.isNullOrBlank()) ringingNumber = number
+                reachedActive = false
+                ringingNumber
             }
-        } catch (_: Exception) {
-            null
+            CallState.ACTIVE -> {
+                reachedActive = true
+                if (!number.isNullOrBlank()) {
+                    ringingNumber = number
+                    number
+                } else {
+                    ringingNumber
+                }
+            }
+            CallState.ENDED -> null
+        }
+        // Android may report RINGING twice: first without the number, then with it.
+        // Re-publish once when the number arrives so the Mac's banner can show it.
+        val numberArrived = mapped == CallState.RINGING && previous == CallState.RINGING &&
+            !hadRingingNumber && !ringingNumber.isNullOrBlank()
+        if (mapped == lastState && !numberArrived) return
+        lastState = mapped
+        onCallState(mapped, effectiveNumber?.takeIf { it.isNotBlank() }?.let { truncateUtf8(it, 32) })
+        if (mapped == CallState.ENDED) {
+            val missedCandidate = previous == CallState.RINGING && !reachedActive
+            ringingNumber = null
+            reachedActive = false
+            if (missedCandidate) onMissedCallCandidate()
         }
     }
 }

@@ -144,6 +144,9 @@ class AirBridgeState {
     private val _ringing = MutableStateFlow(false)
     val ringing: StateFlow<Boolean> = _ringing.asStateFlow()
 
+    private val _missedCallsRequested = MutableStateFlow(false)
+    val missedCallsRequested: StateFlow<Boolean> = _missedCallsRequested.asStateFlow()
+
     private val _macFileSearch = MutableStateFlow(MacFileSearchState())
     val macFileSearch: StateFlow<MacFileSearchState> = _macFileSearch.asStateFlow()
 
@@ -169,6 +172,11 @@ class AirBridgeState {
             ConnectionState.Stopped
         }
         _peerStatus.value = PeerStatus()
+        _missedCallsRequested.value = false
+    }
+
+    fun setMissedCallsRequested(value: Boolean) {
+        _missedCallsRequested.value = value
     }
 
     fun setServiceRunning(running: Boolean) {

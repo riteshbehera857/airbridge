@@ -99,6 +99,7 @@ fun SettingsScreen(
     val trustedPeers by container.state.trustedPeers.collectAsStateWithLifecycle()
     val autoCopyOtp by preferences.autoCopyOtp.collectAsStateWithLifecycle()
     val clipboardSync by preferences.clipboardSync.collectAsStateWithLifecycle()
+    val callsFromMac by preferences.callsFromMac.collectAsStateWithLifecycle()
     val autoAcceptFiles by preferences.autoAcceptTrustedFiles.collectAsStateWithLifecycle()
     val bleFallbackEnabled by preferences.bleFallbackEnabled.collectAsStateWithLifecycle()
     val relayEnabled by preferences.relayEnabled.collectAsStateWithLifecycle()
@@ -116,6 +117,12 @@ fun SettingsScreen(
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { refresh++ }
+    val callPhonePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        refresh++
+        if (granted) preferences.setCallsFromMac(true)
+    }
     val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
@@ -200,7 +207,7 @@ fun SettingsScreen(
                 GroupDivider()
                 PermissionRow(
                     title = "Phone & call permissions",
-                    description = "Show incoming calls and silence or reject them.",
+                    description = "Show calls on your Mac and answer, silence, reject or hang up from there.",
                     granted = phonePermissions,
                     onAction = {
                         if (phonePermissions) {
@@ -211,6 +218,26 @@ fun SettingsScreen(
                             )
                         } else {
                             phonePermissionLauncher.launch(PHONE_PERMISSIONS)
+                        }
+                    }
+                )
+                GroupDivider()
+                ToggleSettingRow(
+                    title = "Calls from Mac",
+                    description = "Your Mac can start calls on this phone. Codes with * or # are never dialed.",
+                    checked = callsFromMac,
+                    onCheckedChange = { enabled ->
+                        if (!enabled) {
+                            preferences.setCallsFromMac(false)
+                        } else if (
+                            ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.CALL_PHONE
+                            ) == PackageManager.PERMISSION_GRANTED
+                        ) {
+                            preferences.setCallsFromMac(true)
+                        } else {
+                            callPhonePermissionLauncher.launch(Manifest.permission.CALL_PHONE)
                         }
                     }
                 )
