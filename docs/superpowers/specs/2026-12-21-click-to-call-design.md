@@ -197,7 +197,8 @@ The Mac sends this once every time a control session comes up, on any transport.
 `RelayClientTransport.swift` (line 234) and `BlePeripheralTransport.swift` (line 337) call
 `ControlEnvelope.decode`, which throws on an unknown type; on BLE the throw resets the session.
 Both switch to `ControlEnvelope.decodeIfKnown` and drop unknown envelopes, as `TLSTransport`
-already does. A test covers each path. The unmerged Media Remote branch makes the same change
+already does. Neither transport's receive path is reachable from a unit test, so this change is
+checked by review; `decodeIfKnown` itself is already tested. The unmerged Media Remote branch makes the same change
 (its task T7); expect a trivial merge conflict.
 
 ## 5. macOS app
@@ -346,7 +347,6 @@ PR #2 already requires updating both apps together, because of `answer` and `han
   - `CallDialCoordinator`: each status, an ignored foreign `requestId`, the timeout, replacing a
     pending attempt, and clearing `dialedNumber` on `ended`
   - `MissedCallTracker`: dedupe, raising `newestShownAt`, the 50-ID cap
-  - relay and BLE skipping an unknown type without resetting the session
 - **Kotlin unit tests:**
   - `isDialable` (vector cases)
   - the dial check order, as a pure function
