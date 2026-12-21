@@ -872,7 +872,7 @@ class CallDialingTest {
 - [ ] **Step 7: SettingsView.swift.** Add `Section("Phone Calls")` after "Behavior":
   - Text: "Click a phone number anywhere on your Mac to call it from your phone. Missed calls from your phone show up as notifications."
   - `LabeledContent("Phone links open in", value: controller.telHandlerName ?? "Unknown")`
-  - When running from an app bundle and `telHandlerName` is not "AirBridge": `Button("Use AirBridge for phone links") { controller.makeAirBridgeDefaultForPhoneLinks() }`.
+  - When running from an app bundle and `airBridgeHandlesPhoneLinks` is false (the `tel:` handler's URL is not `Bundle.main.bundleURL`): `Button("Use AirBridge for phone links") { controller.makeAirBridgeDefaultForPhoneLinks() }`.
   - When not running from an app bundle: the caption "Available when running the packaged AirBridge.app bundle." (the same text the General section uses).
 
 - [ ] **Step 8: Verify.**

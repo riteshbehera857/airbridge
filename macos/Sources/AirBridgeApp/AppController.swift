@@ -234,11 +234,20 @@ final class AppController: ObservableObject {
     private var callHUDDismissed = false
     private var callActiveSince: Date?
     private var callAnswerTimeout: Task<Void, Never>?
+    private var callDial = CallDialCoordinator()
+    private var callDialTimeout: Task<Void, Never>?
+    private var dialedNumberExpiry: Task<Void, Never>?
+    private var callHUDFailureDismiss: Task<Void, Never>?
+    private var callHUDOutgoing: CallHUDMode?
+    @Published var dialInput = ""
+    @Published private(set) var telHandlerName: String?
+    @Published private(set) var airBridgeHandlesPhoneLinks = false
     private let fetchApprovalHUD = FetchApprovalHUD()
     private var pendingFetchApprovals: [PendingFetchApproval] = []
     private var fetchApprovalTimeouts: [UUID: Task<Void, Never>] = [:]
     private let defaults: UserDefaults
     private let searchResultCache = SearchResultCache()
+    private var missedCallTracker: MissedCallTracker
 
     // MARK: Mutable session state
 
@@ -380,6 +389,12 @@ final class AppController: ObservableObject {
         self.clipboardMonitor = ClipboardMonitor()
         self.notificationBridge = MacNotificationBridge()
         self.callHUD = IncomingCallHUD()
+        if let data = defaults.data(forKey: "missedCallTracker"),
+           let decoded = try? JSONDecoder().decode(MissedCallTracker.self, from: data) {
+            self.missedCallTracker = decoded
+        } else {
+            self.missedCallTracker = MissedCallTracker()
+        }
 
         configureCallbacks()
     }
@@ -390,6 +405,7 @@ final class AppController: ObservableObject {
         guard !started else { return }
         started = true
         refreshLaunchAtLoginStatus()
+        refreshTelHandler()
         notificationBridge.start()
         if clipboardSyncEnabled {
             clipboardMonitor.start()
@@ -699,6 +715,11 @@ final class AppController: ObservableObject {
             activeControlSession = candidate
         }
         connectionDidChange()
+        Task {
+            try? await candidate.connection.send(
+                ControlEnvelope(payload: .missedCallsRequest(self.missedCallTracker.request()))
+            )
+        }
         return candidate
     }
 
@@ -814,6 +835,14 @@ final class AppController: ObservableObject {
             callActiveSince = nil
             callAnswerTimeout?.cancel()
             callAnswerTimeout = nil
+            callDialTimeout?.cancel()
+            callDialTimeout = nil
+            dialedNumberExpiry?.cancel()
+            dialedNumberExpiry = nil
+            callHUDFailureDismiss?.cancel()
+            callHUDFailureDismiss = nil
+            callHUDOutgoing = nil
+            callDial = CallDialCoordinator()
             stopRingingPeerState()
         }
         if let peer {
@@ -954,7 +983,53 @@ final class AppController: ObservableObject {
             break
         case .fileFetchStatus:
             break
-        case .callDial, .callDialStatus, .missedCallsRequest, .missedCall:
+        case .callDialStatus(let status):
+            // A status for an earlier request returns nil and must not cancel the current timeout.
+            let outcome = callDial.handle(status)
+            if outcome != nil {
+                callDialTimeout?.cancel()
+                callDialTimeout = nil
+            }
+            switch outcome {
+            case .dialing:
+                dialedNumberExpiry?.cancel()
+                dialedNumberExpiry = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(60))
+                    guard !Task.isCancelled, let self else { return }
+                    guard self.callState.state != .active else { return }
+                    self.callDial.clearDialedNumber()
+                    if case .calling = self.callHUDOutgoing {
+                        self.callHUDOutgoing = nil
+                        self.renderCallHUD()
+                    }
+                }
+            case .refused(let reason):
+                let message: String
+                switch reason {
+                case .disabled:
+                    message = "Turn on Calls from Mac in AirBridge on your phone."
+                case .noPermission:
+                    message = "Allow AirBridge to make calls on your phone."
+                case .invalidNumber:
+                    message = "That isn't a number AirBridge can dial."
+                case .busy:
+                    message = "Your phone is already on a call."
+                case .dialing:
+                    message = "That isn't a number AirBridge can dial."
+                }
+                showCallFailure(message)
+            case .noResponse, .none:
+                break
+            }
+        case .missedCall(let missed):
+            if missedCallTracker.accept(missed) {
+                saveMissedCallTracker()
+                notificationBridge.postMissedCall(
+                    missed,
+                    callBackNumber: missed.number.flatMap { PhoneNumberNormalizer.normalize($0) }
+                )
+            }
+        case .callDial, .missedCallsRequest:
             break
         case .fileFetchRequest(let request):
             await handleFileFetchRequest(request)
@@ -1386,6 +1461,22 @@ final class AppController: ObservableObject {
         }
         try? trustStore.updateLastSeen(deviceId: peer.deviceId, at: Self.nowMillis())
         refreshActiveTransport()
+        let missedRequest = ControlEnvelope(payload: .missedCallsRequest(missedCallTracker.request()))
+        Task { [weak self] in
+            guard let self else { return }
+            switch transport {
+            case .bluetooth:
+                if let ble = self.bleTransport, ble.isConnected {
+                    try? await ble.send(missedRequest)
+                }
+            case .relay:
+                if let relay = self.relayTransport, await relay.isConnected {
+                    try? await relay.send(missedRequest)
+                }
+            case .lan:
+                break
+            }
+        }
         Task { await self.sendLanEndpointHint(via: transport) }
     }
 
@@ -1691,6 +1782,10 @@ final class AppController: ObservableObject {
         notificationBridge.onRevealFile = { [weak self] url in
             _ = self
             NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+
+        notificationBridge.onCallBack = { [weak self] number in
+            self?.dial(rawInput: number)
         }
     }
 
@@ -2022,13 +2117,22 @@ final class AppController: ObservableObject {
     // MARK: Calls
 
     private func handleCallState(_ payload: CallStatePayload) {
+        callDial.callStateChanged(payload.state)
         callState.apply(payload)
         switch callState.state {
         case .ringing:
+            callHUDOutgoing = nil
+            callHUDFailureDismiss?.cancel()
+            callHUDFailureDismiss = nil
             renderCallHUD()
         case .active:
             callAnswerTimeout?.cancel()
             callAnswerTimeout = nil
+            callHUDOutgoing = nil
+            callHUDFailureDismiss?.cancel()
+            callHUDFailureDismiss = nil
+            dialedNumberExpiry?.cancel()
+            dialedNumberExpiry = nil
             if callActiveSince == nil {
                 callActiveSince = Date()
             }
@@ -2054,6 +2158,13 @@ final class AppController: ObservableObject {
             self?.callHUDDismissed = true
             self?.callHUD.hide()
         }
+        let onDismissOutgoing: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            self.callHUDOutgoing = nil
+            self.callHUDFailureDismiss?.cancel()
+            self.callHUDFailureDismiss = nil
+            self.callHUD.hide()
+        }
         switch callState.state {
         case .ringing:
             callHUD.show(
@@ -2073,14 +2184,37 @@ final class AppController: ObservableObject {
             }
             guard let since = callActiveSince else { return }
             callHUD.show(
-                callerName: callState.displayName ?? "Unknown caller",
+                callerName: callDial.dialedNumber ?? callState.displayName ?? "Unknown caller",
                 number: callState.number,
                 mode: .active(since: since),
                 onAction: onAction,
                 onDismiss: onDismiss
             )
         case .ended, .none:
-            callHUD.hide()
+            if let outgoing = callHUDOutgoing {
+                switch outgoing {
+                case .calling(let number):
+                    callHUD.show(
+                        callerName: number,
+                        number: nil,
+                        mode: .calling(number: number),
+                        onAction: onAction,
+                        onDismiss: onDismissOutgoing
+                    )
+                case .failed(let message):
+                    callHUD.show(
+                        callerName: message,
+                        number: nil,
+                        mode: .failed(message: message),
+                        onAction: onAction,
+                        onDismiss: onDismissOutgoing
+                    )
+                case .ringing, .active:
+                    callHUD.hide()
+                }
+            } else {
+                callHUD.hide()
+            }
         }
     }
 
@@ -2108,6 +2242,86 @@ final class AppController: ObservableObject {
             callHUD.hide()
         }
         Task { try? await self.send(.callAction(payload)) }
+    }
+
+    // MARK: Dialing
+
+    func dial(rawInput: String) {
+        guard let number = PhoneNumberNormalizer.normalize(rawInput) else {
+            showCallFailure("That isn't a number AirBridge can dial.")
+            return
+        }
+        guard status.isConnected else {
+            showCallFailure("Your phone isn't connected.")
+            return
+        }
+        guard callState.state != .ringing, callState.state != .active else {
+            showCallFailure("Your phone is already on a call.")
+            return
+        }
+        let payload = callDial.begin(number: number)
+        callHUDOutgoing = .calling(number: number)
+        renderCallHUD()
+        callDialTimeout?.cancel()
+        callDialTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled, let self else { return }
+            if self.callDial.timeoutElapsed(requestId: payload.requestId) == .noResponse {
+                self.showCallFailure("Your phone didn't respond. Update AirBridge on your phone and try again.")
+            }
+        }
+        Task { try? await self.send(.callDial(payload)) }
+    }
+
+    private func showCallFailure(_ message: String) {
+        callHUDOutgoing = .failed(message: message)
+        renderCallHUD()
+        callHUDFailureDismiss?.cancel()
+        callHUDFailureDismiss = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled, let self else { return }
+            if case .failed = self.callHUDOutgoing {
+                self.callHUDOutgoing = nil
+                self.renderCallHUD()
+            }
+        }
+    }
+
+    private func saveMissedCallTracker() {
+        guard let data = try? JSONEncoder().encode(missedCallTracker) else { return }
+        defaults.set(data, forKey: "missedCallTracker")
+    }
+
+    func refreshTelHandler() {
+        guard let url = URL(string: "tel:1") else {
+            telHandlerName = nil
+            airBridgeHandlesPhoneLinks = false
+            return
+        }
+        guard let appURL = NSWorkspace.shared.urlForApplication(toOpen: url) else {
+            telHandlerName = nil
+            airBridgeHandlesPhoneLinks = false
+            return
+        }
+        airBridgeHandlesPhoneLinks =
+            appURL.resolvingSymlinksInPath().standardizedFileURL ==
+            Bundle.main.bundleURL.resolvingSymlinksInPath().standardizedFileURL
+        let name = FileManager.default.displayName(atPath: appURL.path)
+        if name.isEmpty {
+            telHandlerName = appURL.deletingPathExtension().lastPathComponent
+        } else {
+            telHandlerName = name
+        }
+    }
+
+    func makeAirBridgeDefaultForPhoneLinks() {
+        let bundleURL = Bundle.main.bundleURL
+        guard bundleURL.pathExtension == "app" else { return }
+        NSWorkspace.shared.setDefaultApplication(at: bundleURL, toOpenURLsWithScheme: "tel") { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshTelHandler()
+            }
+        }
     }
 
     // MARK: Quick actions
