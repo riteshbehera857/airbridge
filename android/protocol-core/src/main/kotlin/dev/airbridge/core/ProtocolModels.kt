@@ -337,6 +337,28 @@ enum class FileFetchStatus(val wire: String) {
     }
 }
 
+@Serializable
+enum class CallDialStatus(val wire: String) {
+    @SerialName("dialing")
+    DIALING("dialing"),
+
+    @SerialName("disabled")
+    DISABLED("disabled"),
+
+    @SerialName("no_permission")
+    NO_PERMISSION("no_permission"),
+
+    @SerialName("invalid_number")
+    INVALID_NUMBER("invalid_number"),
+
+    @SerialName("busy")
+    BUSY("busy");
+
+    companion object {
+        fun fromWire(wire: String): CallDialStatus? = entries.firstOrNull { it.wire == wire }
+    }
+}
+
 // MARK: - Packet type
 
 @Serializable
@@ -408,7 +430,19 @@ enum class PacketType(val wire: String) {
     FILE_FETCH_REQUEST("file_fetch_request"),
 
     @SerialName("file_fetch_status")
-    FILE_FETCH_STATUS("file_fetch_status");
+    FILE_FETCH_STATUS("file_fetch_status"),
+
+    @SerialName("call_dial")
+    CALL_DIAL("call_dial"),
+
+    @SerialName("call_dial_status")
+    CALL_DIAL_STATUS("call_dial_status"),
+
+    @SerialName("missed_calls_request")
+    MISSED_CALLS_REQUEST("missed_calls_request"),
+
+    @SerialName("missed_call")
+    MISSED_CALL("missed_call");
 
     companion object {
         fun fromWire(wire: String): PacketType? = entries.firstOrNull { it.wire == wire }
@@ -1184,6 +1218,209 @@ internal object RingDevicePayloadSerializer : KSerializer<RingDevicePayload> {
     }
 }
 
+// MARK: - Payload: click-to-call
+
+@Serializable(with = CallDialPayloadSerializer::class)
+data class CallDialPayload(val requestId: String, val number: String) : PacketPayload {
+    init {
+        ProtocolValidation.requireCanonicalUuid(requestId, "requestId")
+        ProtocolValidation.requireByteLength(number, 1..32, "number")
+        if (number.any { it.code in 0x00..0x1f || it.code == 0x7f }) {
+            throw ProtocolException("invalid number")
+        }
+    }
+
+    override val type: PacketType get() = PacketType.CALL_DIAL
+}
+
+internal object CallDialPayloadSerializer : KSerializer<CallDialPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.CallDialPayload")
+
+    override fun serialize(encoder: Encoder, value: CallDialPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("CallDialPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("requestId", value.requestId)
+                put("number", value.number)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): CallDialPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("CallDialPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("call_dial payload must be a JSON object")
+
+        val allowed = setOf("requestId", "number")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+        val missing = allowed.firstOrNull { it !in obj.keys }
+        if (missing != null) throw ProtocolException("missing field $missing")
+
+        val requestId = (obj["requestId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field requestId")
+        val number = (obj["number"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field number")
+        return CallDialPayload(requestId = requestId, number = number)
+    }
+}
+
+@Serializable(with = CallDialStatusPayloadSerializer::class)
+data class CallDialStatusPayload(val requestId: String, val status: CallDialStatus) : PacketPayload {
+    init {
+        ProtocolValidation.requireCanonicalUuid(requestId, "requestId")
+    }
+
+    override val type: PacketType get() = PacketType.CALL_DIAL_STATUS
+}
+
+internal object CallDialStatusPayloadSerializer : KSerializer<CallDialStatusPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.CallDialStatusPayload")
+
+    override fun serialize(encoder: Encoder, value: CallDialStatusPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("CallDialStatusPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("requestId", value.requestId)
+                put("status", value.status.wire)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): CallDialStatusPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("CallDialStatusPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("call_dial_status payload must be a JSON object")
+
+        val allowed = setOf("requestId", "status")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+        val missing = allowed.firstOrNull { it !in obj.keys }
+        if (missing != null) throw ProtocolException("missing field $missing")
+
+        val requestId = (obj["requestId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field requestId")
+        val wireStatus = (obj["status"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field status")
+        val status = CallDialStatus.fromWire(wireStatus)
+            ?: throw ProtocolException("invalid field status")
+        return CallDialStatusPayload(requestId = requestId, status = status)
+    }
+}
+
+@Serializable(with = MissedCallsRequestPayloadSerializer::class)
+data class MissedCallsRequestPayload(val since: Long) : PacketPayload {
+    init {
+        ProtocolValidation.requireSafeInteger(since, "since")
+    }
+
+    override val type: PacketType get() = PacketType.MISSED_CALLS_REQUEST
+}
+
+internal object MissedCallsRequestPayloadSerializer : KSerializer<MissedCallsRequestPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.MissedCallsRequestPayload")
+
+    override fun serialize(encoder: Encoder, value: MissedCallsRequestPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("MissedCallsRequestPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("since", value.since)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): MissedCallsRequestPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("MissedCallsRequestPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("missed_calls_request payload must be a JSON object")
+
+        val allowed = setOf("since")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+        val missing = allowed.firstOrNull { it !in obj.keys }
+        if (missing != null) throw ProtocolException("missing field $missing")
+
+        val since = (obj["since"] as? JsonPrimitive)?.asLongOrNull()
+            ?: throw ProtocolException("invalid field since")
+        return MissedCallsRequestPayload(since = since)
+    }
+}
+
+@Serializable(with = MissedCallPayloadSerializer::class)
+data class MissedCallPayload(
+    val id: String,
+    val at: Long,
+    val number: String? = null,
+    val contact: String? = null
+) : PacketPayload {
+    init {
+        ProtocolValidation.requireByteLength(id, 1..64, "id")
+        ProtocolValidation.requireSafeInteger(at, "at")
+        if (number != null) ProtocolValidation.requireByteLength(number, 1..32, "number")
+        if (contact != null) ProtocolValidation.requireByteLength(contact, 1..128, "contact")
+    }
+
+    override val type: PacketType get() = PacketType.MISSED_CALL
+}
+
+internal object MissedCallPayloadSerializer : KSerializer<MissedCallPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.MissedCallPayload")
+
+    override fun serialize(encoder: Encoder, value: MissedCallPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("MissedCallPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("id", value.id)
+                put("at", value.at)
+                if (value.number != null) put("number", value.number)
+                if (value.contact != null) put("contact", value.contact)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): MissedCallPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("MissedCallPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("missed_call payload must be a JSON object")
+
+        val allowed = setOf("id", "at", "number", "contact")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+        val missing = setOf("id", "at").firstOrNull { it !in obj.keys }
+        if (missing != null) throw ProtocolException("missing field $missing")
+
+        val id = (obj["id"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field id")
+        val at = (obj["at"] as? JsonPrimitive)?.asLongOrNull()
+            ?: throw ProtocolException("invalid field at")
+        val number = if ("number" in obj) {
+            (obj["number"] as? JsonPrimitive)?.asStringOrNull()
+                ?: throw ProtocolException("invalid field number")
+        } else {
+            null
+        }
+        val contact = if ("contact" in obj) {
+            (obj["contact"] as? JsonPrimitive)?.asStringOrNull()
+                ?: throw ProtocolException("invalid field contact")
+        } else {
+            null
+        }
+        return MissedCallPayload(id = id, at = at, number = number, contact = contact)
+    }
+}
+
 // MARK: - Envelope
 
 @Serializable(with = ControlEnvelopeSerializer::class)
@@ -1269,6 +1506,10 @@ internal fun serializerFor(type: PacketType): KSerializer<out PacketPayload> = w
     PacketType.FILE_SEARCH_RESULTS -> FileSearchResultsPayload.serializer()
     PacketType.FILE_FETCH_REQUEST -> FileFetchRequestPayload.serializer()
     PacketType.FILE_FETCH_STATUS -> FileFetchStatusPayload.serializer()
+    PacketType.CALL_DIAL -> CallDialPayload.serializer()
+    PacketType.CALL_DIAL_STATUS -> CallDialStatusPayload.serializer()
+    PacketType.MISSED_CALLS_REQUEST -> MissedCallsRequestPayload.serializer()
+    PacketType.MISSED_CALL -> MissedCallPayload.serializer()
 }
 
 internal object ControlEnvelopeSerializer : KSerializer<ControlEnvelope> {

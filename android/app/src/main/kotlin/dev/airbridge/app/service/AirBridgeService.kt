@@ -61,6 +61,8 @@ import dev.airbridge.core.AcceptedFile
 import dev.airbridge.core.AirBridgeDefaults
 import dev.airbridge.core.BatteryStatus
 import dev.airbridge.core.CallActionPayload
+import dev.airbridge.core.CallDialPayload
+import dev.airbridge.core.CallDialStatusPayload
 import dev.airbridge.core.CallStatePayload
 import dev.airbridge.core.ChannelDiscriminator
 import dev.airbridge.core.ClipboardSetPayload
@@ -84,6 +86,8 @@ import dev.airbridge.core.FilenameSanitizer
 import dev.airbridge.core.Hex
 import dev.airbridge.core.LanAddressMatcher
 import dev.airbridge.core.LanEndpointHint
+import dev.airbridge.core.MissedCallPayload
+import dev.airbridge.core.MissedCallsRequestPayload
 import dev.airbridge.core.NotificationDismissPayload
 import dev.airbridge.core.NotificationPostPayload
 import dev.airbridge.core.NotificationReplyPayload
@@ -1439,6 +1443,9 @@ class AirBridgeService : Service() {
 
             is FileSearchRequestPayload, is FileFetchRequestPayload -> Unit
             is FileFetchStatusPayload -> handleFetchStatus(payload)
+
+            is CallDialPayload, is CallDialStatusPayload, is MissedCallsRequestPayload,
+            is MissedCallPayload -> Unit
 
             else -> Unit
         }

@@ -377,6 +377,67 @@
         }
       },
       "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000023\",\"payload\":{\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\",\"status\":\"awaiting_approval\"},\"ts\":1797465600023,\"type\":\"file_fetch_status\",\"v\":1}"
+    },
+    {
+      "name": "call_dial",
+      "type": "call_dial",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000026",
+        "ts": 1797465600026,
+        "type": "call_dial",
+        "payload": {
+          "requestId": "11111111-2222-4333-8444-555555555555",
+          "number": "+15550199"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000026\",\"payload\":{\"number\":\"+15550199\",\"requestId\":\"11111111-2222-4333-8444-555555555555\"},\"ts\":1797465600026,\"type\":\"call_dial\",\"v\":1}"
+    },
+    {
+      "name": "call_dial_status",
+      "type": "call_dial_status",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000027",
+        "ts": 1797465600027,
+        "type": "call_dial_status",
+        "payload": {
+          "requestId": "11111111-2222-4333-8444-555555555555",
+          "status": "dialing"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000027\",\"payload\":{\"requestId\":\"11111111-2222-4333-8444-555555555555\",\"status\":\"dialing\"},\"ts\":1797465600027,\"type\":\"call_dial_status\",\"v\":1}"
+    },
+    {
+      "name": "missed_calls_request",
+      "type": "missed_calls_request",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000028",
+        "ts": 1797465600028,
+        "type": "missed_calls_request",
+        "payload": {
+          "since": 1797465600000
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000028\",\"payload\":{\"since\":1797465600000},\"ts\":1797465600028,\"type\":\"missed_calls_request\",\"v\":1}"
+    },
+    {
+      "name": "missed_call",
+      "type": "missed_call",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000029",
+        "ts": 1797465600029,
+        "type": "missed_call",
+        "payload": {
+          "id": "1234",
+          "at": 1797465600000,
+          "number": "+15550199",
+          "contact": "Sam Rivera"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000029\",\"payload\":{\"at\":1797465600000,\"contact\":\"Sam Rivera\",\"id\":\"1234\",\"number\":\"+15550199\"},\"ts\":1797465600029,\"type\":\"missed_call\",\"v\":1}"
     }
   ]
 }

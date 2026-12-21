@@ -954,6 +954,8 @@ final class AppController: ObservableObject {
             break
         case .fileFetchStatus:
             break
+        case .callDial, .callDialStatus, .missedCallsRequest, .missedCall:
+            break
         case .fileFetchRequest(let request):
             await handleFileFetchRequest(request)
         case .pairRequest:

@@ -54,6 +54,20 @@ class GoldenVectorTest {
     @Serializable
     data class OtpVectorFile(val protocolVersion: Int, val cases: List<OtpCase>)
 
+    @Serializable
+    private data class PhoneDialableCase(val name: String, val number: String, val dialable: Boolean)
+
+    @Serializable
+    private data class PhoneNormalizeCase(val name: String, val input: String, val expected: String? = null)
+
+    @Serializable
+    private data class PhoneNumberVectorFile(
+        val protocolVersion: Int,
+        val description: String,
+        val dialable: List<PhoneDialableCase>,
+        val normalize: List<PhoneNormalizeCase>
+    )
+
     @Test
     fun pairingQrVectors() {
         val file = load(PairingVectorFile.serializer(), "pairing_qr.json")
@@ -87,7 +101,7 @@ class GoldenVectorTest {
     fun controlPacketVectors() {
         val file = load(ControlVectorFile.serializer(), "control_packets.json")
         assertEquals(1, file.protocolVersion)
-        assertEquals(23, file.vectors.size)
+        assertEquals(27, file.vectors.size)
         assertEquals(
             PacketType.entries.toSet(),
             file.vectors.map { it.envelope.type }.toSet(),
@@ -617,6 +631,50 @@ class GoldenVectorTest {
         assertFalse(store.consume(t1, f1, tok1.token))
         assertFalse(store.consume(t1, f2, tok2.token))
         assertTrue(store.consume(t2, f1, tokOther.token))
+    }
+
+    @Test
+    fun phoneNumberDialableVectors() {
+        val file = load(PhoneNumberVectorFile.serializer(), "phone_numbers.json")
+        assertEquals(1, file.protocolVersion)
+        assertTrue(file.dialable.isNotEmpty())
+        for (case in file.dialable) {
+            assertEquals(case.dialable, PhoneNumberRules.isDialable(case.number), case.name)
+        }
+    }
+
+    @Test
+    fun missedCallOmitsAbsentOptionalFields() {
+        val payload = MissedCallPayload(id = "7", at = 1797465600000)
+        val envelope = ControlEnvelope.create(payload, id = "00000000-0000-4000-8000-000000000029", ts = 1797465600029)
+        val json = CanonicalJson.encode(envelope.toJsonElement()["payload"]!!)
+        assertEquals("""{"at":1797465600000,"id":"7"}""", json)
+        assertEquals(envelope, ControlEnvelope.decode(envelope.canonicalJsonString()))
+    }
+
+    @Test
+    fun newCallPayloadsRejectInvalidFields() {
+        fun env(type: String, payload: String) =
+            """{"v":1,"id":"00000000-0000-4000-8000-000000000026","ts":1797465600026,"type":"$type","payload":$payload}"""
+        val uuid = "11111111-2222-4333-8444-555555555555"
+        val bad = listOf(
+            env("call_dial", """{"requestId":"$uuid","number":""}"""),
+            env("call_dial", """{"requestId":"$uuid","number":"+123456789012345678901234567890123"}"""),
+            env("call_dial", """{"requestId":"$uuid","number":"555\u00010199"}"""),
+            env("call_dial", """{"requestId":"not-a-uuid","number":"+15550199"}"""),
+            env("call_dial", """{"requestId":"$uuid","number":"+15550199","extra":1}"""),
+            env("call_dial_status", """{"requestId":"$uuid","status":"ringing"}"""),
+            env("missed_calls_request", """{"since":-1}"""),
+            env("missed_calls_request", """{}"""),
+            env("missed_call", """{"id":"","at":1}"""),
+            env("missed_call", """{"id":"1","at":1,"contact":""}"""),
+            env("missed_call", """{"id":"1","at":1,"number":null}""")
+        )
+        for (text in bad) {
+            assertThrows<Exception>(text) { ControlEnvelope.decode(text) }
+        }
+        // A number that fails isDialable is still a valid payload (the phone replies invalid_number).
+        ControlEnvelope.decode(env("call_dial", """{"requestId":"$uuid","number":"*67 555"}"""))
     }
 
     private fun <T> load(serializer: kotlinx.serialization.KSerializer<T>, name: String): T =
