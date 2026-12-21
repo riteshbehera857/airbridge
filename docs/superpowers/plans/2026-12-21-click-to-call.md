@@ -175,7 +175,7 @@ Create `protocol/schemas/vectors/phone_numbers.json`:
     {"name": "star_code", "input": "*67 555 0199", "expected": null},
     {"name": "words", "input": "call me", "expected": null},
     {"name": "empty", "input": "", "expected": null},
-    {"name": "too_long", "input": "+1 234 567 890 123 456 789 012 345 678 90", "expected": null}
+    {"name": "too_long", "input": "+1 234 567 890 123 456 789 012 345 678 901 23", "expected": null}
   ]
 }
 ```
