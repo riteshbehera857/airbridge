@@ -808,8 +808,11 @@ every call log row with `TYPE = MISSED_TYPE` and `DATE > max(since, now − 24 h
 logged. Only `MISSED_TYPE` counts — rejected, blocked, voicemail and answered-elsewhere calls do
 not. The Mac remembers the IDs it has shown, so a repeat is never shown twice, and the phone
 keeps no missed-call state between sessions. While missed-call updates are requested, the phone
-hides its own missed-call notification (category `missed_call`) so the call is not shown twice;
-dialers that do not set that category, such as those on Android 8–10, may still show both.
+hides the dialer's own missed-call notification (category `missed_call`, posted by the default
+dialer, the system dialer or Telecom) so the call is not shown twice. Other apps' `missed_call`
+notifications, such as those of VoIP apps whose calls are not in the call log, are still
+mirrored. Dialers that do not set that category, such as those on Android 8–10, may still show
+both.
 
 v1 does not carry call audio. Answering from the Mac connects the call on the phone, and the user
 talks through the phone or whatever headset is connected to it. Mac audio is not possible for a

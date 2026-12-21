@@ -4,9 +4,11 @@ import android.app.Notification
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.telecom.TelecomManager
 import dev.airbridge.app.AirBridgeApplication
 import dev.airbridge.app.AppContainer
 import dev.airbridge.app.ServiceCommand
@@ -56,9 +58,33 @@ class AirBridgeNotificationListener : NotificationListenerService() {
         super.onDestroy()
     }
 
+    /**
+     * True for the phone dialer's own missed-call notification while the Mac is receiving
+     * missed calls as missed_call packets, so the call is not shown twice. Only the default
+     * dialer, the system dialer and Telecom itself count: other apps' missed_call
+     * notifications (VoIP apps) are not in the call log and keep being mirrored.
+     */
+    private fun isDialerMissedCall(sbn: StatusBarNotification): Boolean {
+        // Notification.CATEGORY_MISSED_CALL is API 30; the literal keeps API 26-29 lint-clean.
+        if (sbn.notification.category != "missed_call") return false
+        if (!container.state.missedCallsRequested.value) return false
+        return sbn.packageName in dialerPackages()
+    }
+
+    private fun dialerPackages(): Set<String> {
+        val telecom = getSystemService(TelecomManager::class.java) ?: return setOf(TELECOM_PACKAGE)
+        return buildSet {
+            add(TELECOM_PACKAGE)
+            telecom.defaultDialerPackage?.let { add(it) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                telecom.systemDialerPackage?.let { add(it) }
+            }
+        }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
-        if (sbn.notification.category == "missed_call" && container.state.missedCallsRequested.value) return
+        if (isDialerMissedCall(sbn)) return
         if (container.preferences.isPackageMuted(sbn.packageName)) return
 
         val key = protocolKey(sbn)
@@ -116,7 +142,7 @@ class AirBridgeNotificationListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
-        if (sbn.notification.category == "missed_call" && container.state.missedCallsRequested.value) return
+        if (isDialerMissedCall(sbn)) return
         if (container.preferences.isPackageMuted(sbn.packageName)) return
         val key = protocolKey(sbn)
         synchronized(lock) { cache.remove(key) }
@@ -181,6 +207,7 @@ class AirBridgeNotificationListener : NotificationListenerService() {
 
     companion object {
         private const val MAX_CACHE = 200
+        private const val TELECOM_PACKAGE = "com.android.server.telecom"
 
         @Volatile
         private var instance: AirBridgeNotificationListener? = null

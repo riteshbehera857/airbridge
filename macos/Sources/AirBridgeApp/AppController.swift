@@ -992,6 +992,11 @@ final class AppController: ObservableObject {
             }
             switch outcome {
             case .dialing:
+                // call_state active can arrive before this status; re-render so the
+                // on-call banner picks up the dialed number.
+                if callState.state == .active {
+                    renderCallHUD()
+                }
                 dialedNumberExpiry?.cancel()
                 dialedNumberExpiry = Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .seconds(60))

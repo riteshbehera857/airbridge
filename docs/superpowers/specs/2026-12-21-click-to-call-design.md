@@ -311,7 +311,9 @@ The ringing and active modes from PR #2 are unchanged.
 
 - `AirBridgeNotificationListener` skips posting and dismissing a notification whose
   `category` is `"missed_call"` (`Notification.CATEGORY_MISSED_CALL`, API 30) while
-  `missedCallsRequested` is set.
+  `missedCallsRequested` is set, and only when the posting package is the default dialer, the
+  system dialer (API 29+) or `com.android.server.telecom`. VoIP apps also use this category for
+  calls that are not in the call log, so their notifications keep being mirrored.
 - Compare the string, so no API check is needed. Dialers on Android 8–10 don't set the
   category, so those phones may still show both notifications.
 
