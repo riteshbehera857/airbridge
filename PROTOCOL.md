@@ -705,9 +705,12 @@ is delivered to the source app's reply action (Android `RemoteInput`). Mirroring
 user's per-app filters.
 
 Android does not mirror ongoing notifications or ones showing unfinished progress, except calls
-(`CATEGORY_CALL`). An update that repeats the title and text already shown, with a `postedAt` at most
-60 seconds after the previous one, SHOULD NOT alert again. Any other update SHOULD: chat apps reuse
-one `key` per conversation, and the same text much later is a new event.
+(`CATEGORY_CALL`). If an update makes a mirrored notification one of these, Android sends
+`notification_dismiss` for it.
+
+An update that repeats the title and text already shown, with a `postedAt` at most 60 seconds after
+the previous one, SHOULD NOT alert again. Any other update SHOULD: chat apps reuse one `key` per
+conversation, and the same text much later is a new event.
 
 ### 8.4 Calls
 
