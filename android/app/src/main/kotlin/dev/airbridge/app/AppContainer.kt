@@ -2,16 +2,18 @@ package dev.airbridge.app
 
 import android.content.Context
 import android.os.Build
-import android.util.Base64
 import android.util.Log
 import dev.airbridge.app.util.truncateUtf8
 import dev.airbridge.core.ChannelDiscriminator
 import dev.airbridge.core.ClipboardEchoGuard
 import dev.airbridge.core.ControlEnvelope
 import dev.airbridge.core.DeviceIdentity
+import dev.airbridge.core.DeviceIdentityException
 import dev.airbridge.core.DeviceOs
 import dev.airbridge.core.FileTransferService
 import dev.airbridge.core.FileTrustStore
+import dev.airbridge.core.IdentityPasswordStore
+import dev.airbridge.core.IdentityStore
 import dev.airbridge.core.PairAcceptPayload
 import dev.airbridge.core.PairRejectPayload
 import dev.airbridge.core.PairRequestPayload
@@ -24,10 +26,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.security.SecureRandom
-import java.util.UUID
 
 class PairingFailedException(message: String) : Exception(message)
+
+/** The stored identity could not be loaded. The message tells the user what to do. */
+class IdentityUnavailableException(message: String, cause: Throwable) : Exception(message, cause)
 
 /**
  * Application-wide dependency graph. It survives activity recreation and is shared by the
@@ -40,7 +43,17 @@ class AppContainer(context: Context) {
     val preferences = AppPreferences(appContext)
     val echoGuard = ClipboardEchoGuard()
 
-    val identity: DeviceIdentity by lazy { loadOrCreateIdentity() }
+    /**
+     * Loaded once, off the main thread. A failure is kept until the process restarts, so one
+     * link can't come up while the others stay offline.
+     */
+    private val loadedIdentity: Result<DeviceIdentity> by lazy { loadOrCreateIdentity() }
+
+    /** Throws [IdentityUnavailableException] when the stored identity could not be loaded. */
+    val identity: DeviceIdentity get() = loadedIdentity.getOrThrow()
+
+    /** False when the stored identity could not be loaded; AirBridge then stays offline. */
+    val hasIdentity: Boolean get() = loadedIdentity.isSuccess
 
     val trustStore: FileTrustStore by lazy {
         FileTrustStore(File(appContext.filesDir, "truststore.json").toPath())
@@ -162,25 +175,27 @@ class AppContainer(context: Context) {
 
     // MARK: Identity
 
-    private fun loadOrCreateIdentity(): DeviceIdentity {
-        val file = File(appContext.filesDir, IDENTITY_FILE).toPath()
+    private fun loadOrCreateIdentity(): Result<DeviceIdentity> {
         val prefs = appContext.getSharedPreferences(IDENTITY_PREFS, Context.MODE_PRIVATE)
-        val password = prefs.getString(KEY_IDENTITY_PASSWORD, null) ?: generatePassword().also {
-            prefs.edit().putString(KEY_IDENTITY_PASSWORD, it).apply()
-        }
-        if (File(appContext.filesDir, IDENTITY_FILE).exists()) {
-            runCatching { DeviceIdentity.loadPkcs12(file, password.toCharArray()) }
-                .getOrNull()
-                ?.let { return it }
-        }
-        val created = DeviceIdentity.generate(deviceId = UUID.randomUUID())
-        created.savePkcs12(file, password.toCharArray())
-        return created
-    }
+        val passwords = object : IdentityPasswordStore {
+            override fun read(): String? = prefs.getString(KEY_IDENTITY_PASSWORD, null)
 
-    private fun generatePassword(): String {
-        val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+            override fun write(password: String): Boolean =
+                prefs.edit().putString(KEY_IDENTITY_PASSWORD, password).commit()
+        }
+        val store = IdentityStore(File(appContext.filesDir, IDENTITY_FILE).toPath(), passwords)
+        return try {
+            Result.success(store.loadOrCreate())
+        } catch (error: Exception) {
+            Log.e(TAG, "could not load the device identity", error)
+            val problem = if (error is DeviceIdentityException) {
+                IDENTITY_DAMAGED_ERROR
+            } else {
+                IDENTITY_UNREACHABLE_ERROR
+            }
+            state.setIdentityProblem(problem)
+            Result.failure(IdentityUnavailableException(problem, error))
+        }
     }
 
     private fun deviceDisplayName(): String {
@@ -199,6 +214,12 @@ class AppContainer(context: Context) {
         const val IDENTITY_FILE = "identity.p12"
         const val IDENTITY_PREFS = "airbridge_identity"
         const val KEY_IDENTITY_PASSWORD = "password"
+        const val IDENTITY_UNREACHABLE_ERROR =
+            "AirBridge is offline: it can't read or save its identity file. Check that the phone " +
+                "has free storage, force stop AirBridge in Android Settings, then open it again."
+        const val IDENTITY_DAMAGED_ERROR =
+            "AirBridge is offline: its identity file is damaged. Clear AirBridge's storage in " +
+                "Android Settings, open AirBridge and pair again."
         const val PAIRING_TIMEOUT_MILLIS = 20_000
     }
 }
