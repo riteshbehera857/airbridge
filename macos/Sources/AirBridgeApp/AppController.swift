@@ -1667,7 +1667,9 @@ final class AppController: ObservableObject {
         }
 
         notificationBridge.onDismiss = { [weak self] key in
-            self?.forwardDismiss(key: key)
+            guard let self else { return }
+            self.notifications.dismiss(key: key)
+            self.forwardDismiss(key: key)
         }
 
         notificationBridge.onOpenFile = { [weak self] url in
