@@ -148,8 +148,13 @@ class MainActivity : ComponentActivity() {
                                         container = container,
                                         modifier = Modifier.padding(padding),
                                         onScan = {
-                                            container.state.setPairing(PairingState.Idle)
-                                            scannerOpen = true
+                                            val problem = container.state.identityProblem.value
+                                            if (problem != null) {
+                                                showMessage(problem)
+                                            } else {
+                                                container.state.setPairing(PairingState.Idle)
+                                                scannerOpen = true
+                                            }
                                         },
                                         onOpenSettings = { destination = DESTINATION_SETTINGS },
                                         onShowMessage = showMessage

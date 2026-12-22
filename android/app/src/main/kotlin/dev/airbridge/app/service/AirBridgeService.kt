@@ -463,6 +463,7 @@ class AirBridgeService : Service() {
 
     private suspend fun runServer() {
         try {
+            container.identity // Throws if it can't be loaded; retrying another port won't help.
             val localServer = bindServer()
             server = localServer
             localPort = localServer.port
@@ -887,7 +888,9 @@ class AirBridgeService : Service() {
     @Synchronized
     private fun updateOffLanTransports() {
         val mode = container.preferences.transportMode.value
-        val trusted = container.state.trustedPeers.value
+        // Without the identity these Macs trust, stay offline.
+        val trusted =
+            if (container.hasIdentity) container.state.trustedPeers.value else emptyList()
         val bleEnabled = container.preferences.bleFallbackEnabled.value
         val relayEnabled = container.preferences.relayEnabled.value
         val relayUrl = container.preferences.relayUrl.value.trim()
