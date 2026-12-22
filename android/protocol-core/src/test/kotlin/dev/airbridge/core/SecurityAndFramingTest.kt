@@ -419,6 +419,21 @@ class TrustStoreTest {
     }
 
     @Test
+    fun `trust store files with malformed UTF-8 are corrupted`() {
+        val directory = Files.createTempDirectory("airbridge-trust-utf8-")
+        try {
+            val store = FileTrustStore.inDirectory(directory)
+            store.save(makePeer().copy(name = "Mac~"))
+            val bytes = Files.readAllBytes(store.file)
+            bytes[bytes.indexOf('~'.code.toByte())] = 0xFF.toByte()
+            Files.write(store.file, bytes)
+            assertThrows<TrustStoreException.CorruptedFile> { store.allPeers() }
+        } finally {
+            deleteRecursively(directory)
+        }
+    }
+
+    @Test
     fun `in-memory trust store behaves like the file store`() {
         val store = InMemoryTrustStore()
         val peer = makePeer()

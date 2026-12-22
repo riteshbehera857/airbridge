@@ -243,7 +243,7 @@ internal object EcP256 {
         val x = point.affineX
         val y = point.affineY
         if (x.signum() < 0 || y.signum() < 0 || x >= p || y >= p) return false
-        val left = y.modPow(BigInteger.TWO, p)
+        val left = y.modPow(BigInteger.valueOf(2), p)
         val right = (x.modPow(BigInteger.valueOf(3), p) + parameters.curve.a.multiply(x) + parameters.curve.b)
             .mod(p)
         return left == right

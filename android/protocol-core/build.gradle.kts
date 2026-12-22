@@ -1,3 +1,5 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
 plugins {
     kotlin("jvm")
     kotlin("plugin.serialization")
@@ -5,6 +7,20 @@ plugins {
 
 kotlin {
     jvmToolchain(17)
+}
+
+// The app runs this module on Android 8.0 (API 26), where most Java 9+ APIs are missing, and
+// lint does not check it. Compiling the main sources against the Java 8 API makes such a call
+// a build error. This is not a full API 26 check: Java 8 updates and Android can differ, as
+// with the ALPN calls in TlsTransport.kt, which compile here but need API 29.
+tasks.compileJava {
+    options.release.set(8)
+}
+tasks.compileKotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_1_8)
+        freeCompilerArgs.add("-Xjdk-release=8")
+    }
 }
 
 dependencies {

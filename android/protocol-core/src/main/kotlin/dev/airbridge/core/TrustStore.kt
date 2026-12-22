@@ -97,7 +97,7 @@ class FileTrustStore(val file: Path) : TrustStore {
         return try {
             val contents = Json.decodeFromString(
                 FileContents.serializer(),
-                Files.readString(file)
+                Files.readAllBytes(file).decodeToString(throwOnInvalidSequence = true)
             )
             if (contents.version != FILE_VERSION) throw TrustStoreException.CorruptedFile(file)
             contents.peers
