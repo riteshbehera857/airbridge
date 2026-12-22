@@ -12,6 +12,7 @@ import dev.airbridge.app.AppContainer
 import dev.airbridge.app.ServiceCommand
 import dev.airbridge.app.util.truncateUtf8
 import dev.airbridge.core.ClipboardSetPayload
+import dev.airbridge.core.NotificationMirrorRules
 import dev.airbridge.core.NotificationPostPayload
 import dev.airbridge.core.OtpExtractor
 
@@ -30,6 +31,12 @@ class AirBridgeNotificationListener : NotificationListenerService() {
 
     private val lock = Any()
     private val cache = LinkedHashMap<String, CachedNotification>()
+
+    /** Protocol key to the Android key of the notification last mirrored under it. */
+    private val mirroredKeys = object : LinkedHashMap<String, String>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) =
+            size > MAX_CACHE
+    }
 
     private val container: AppContainer
         get() = (application as AirBridgeApplication).container
@@ -55,6 +62,10 @@ class AirBridgeNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
         if (container.preferences.isPackageMuted(sbn.packageName)) return
+        if (!shouldMirror(sbn)) {
+            withdraw(protocolKey(sbn))
+            return
+        }
 
         val key = protocolKey(sbn)
         val extras = sbn.notification.extras
@@ -99,6 +110,7 @@ class AirBridgeNotificationListener : NotificationListenerService() {
                 replyable = replyAction != null
             )
         }.getOrNull() ?: return
+        synchronized(lock) { mirroredKeys[key] = sbn.key }
         submit(ServiceCommand.Send(payload))
 
         if (container.preferences.autoCopyOtp.value) {
@@ -145,6 +157,30 @@ class AirBridgeNotificationListener : NotificationListenerService() {
     }
 
     // MARK: Helpers
+
+    private fun shouldMirror(sbn: StatusBarNotification): Boolean {
+        val extras = sbn.notification.extras
+        return NotificationMirrorRules.shouldMirror(
+            isOngoing = sbn.isOngoing,
+            isCall = sbn.notification.category == Notification.CATEGORY_CALL,
+            hasActiveProgress = NotificationMirrorRules.hasActiveProgress(
+                progress = extras.getInt(Notification.EXTRA_PROGRESS),
+                max = extras.getInt(Notification.EXTRA_PROGRESS_MAX),
+                indeterminate = extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE)
+            )
+        )
+    }
+
+    /** Takes a notification off the Mac when an update makes it one that isn't mirrored. */
+    private fun withdraw(key: String) {
+        val wasMirrored = synchronized(lock) {
+            cache.remove(key)
+            mirroredKeys.remove(key) != null
+        }
+        if (wasMirrored) {
+            submit(ServiceCommand.Send(dev.airbridge.core.NotificationDismissPayload(key)))
+        }
+    }
 
     private fun submit(command: ServiceCommand) {
         container.submit(command)

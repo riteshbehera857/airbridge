@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Security
 import Testing
@@ -589,6 +590,67 @@ struct BonjourTXTRecordTests {
     }
 }
 
+// MARK: - Transfer tokens
+
+@Suite("Transfer tokens")
+struct TransferTokenStoreTests {
+    private let clock = ManualClock()
+    private let transfer = UUID()
+    private let fileA = UUID()
+    private let fileB = UUID()
+
+    private func makeStore() -> TransferTokenStore {
+        TransferTokenStore(clock: { [clock] in clock.now })
+    }
+
+    @Test("A token nobody uses expires 60 seconds after it is issued")
+    func idleTokenExpires() {
+        let store = makeStore()
+        let token = store.issue(transferId: transfer, fileId: fileA)
+        clock.advance(by: 60)
+        #expect(!store.consume(transferId: transfer, fileId: fileA, token: token.token))
+    }
+
+    @Test("Activity keeps the transfer's other tokens valid, until it stops for 60 seconds")
+    func activityExtendsTokens() {
+        let store = makeStore()
+        let tokenA = store.issue(transferId: transfer, fileId: fileA)
+        let tokenB = store.issue(transferId: transfer, fileId: fileB)
+
+        clock.advance(by: 50)
+        store.markActive(transferId: transfer)
+        clock.advance(by: 50)
+        #expect(store.consume(transferId: transfer, fileId: fileA, token: tokenA.token))
+        #expect(!store.consume(transferId: transfer, fileId: fileA, token: tokenA.token))
+
+        // Using token A was activity too, so token B has 60 seconds from here.
+        clock.advance(by: 60)
+        #expect(!store.consume(transferId: transfer, fileId: fileB, token: tokenB.token))
+    }
+
+    @Test("Activity on one transfer does not extend another's tokens")
+    func activityIsPerTransfer() {
+        let store = makeStore()
+        let other = UUID()
+        _ = store.issue(transferId: transfer, fileId: fileA)
+        let otherToken = store.issue(transferId: other, fileId: fileB)
+
+        clock.advance(by: 50)
+        store.markActive(transferId: transfer)
+        clock.advance(by: 10)
+        #expect(!store.consume(transferId: other, fileId: fileB, token: otherToken.token))
+    }
+
+    @Test("A wrong token is refused without using up the real one")
+    func wrongTokenKeepsStored() {
+        let store = makeStore()
+        let token = store.issue(transferId: transfer, fileId: fileA)
+        let wrong = String(repeating: "0", count: 32)
+        #expect(!store.consume(transferId: transfer, fileId: fileA, token: wrong))
+        #expect(store.consume(transferId: transfer, fileId: fileA, token: token.token))
+    }
+}
+
 // MARK: - Relay state
 
 @Suite("Relay coordinators")
@@ -621,6 +683,46 @@ struct RelayCoordinatorTests {
         #expect(state.dismiss(key: "app|tag|1")?.key == "app|tag|1")
         #expect(state.count == 0)
         #expect(state.reply(to: "app|tag|1", text: "Yes") == nil)
+    }
+
+    @Test("Only the same title and text within a minute is a repeat")
+    func notificationRepeats() {
+        var state = NotificationRelayState()
+        let first = NotificationPostPayload(
+            key: "chat|sam|1",
+            app: "Chat",
+            title: "Sam",
+            text: "Lunch?",
+            postedAt: 1,
+            replyable: true
+        )
+        #expect(!state.isRepeat(first))
+        state.apply(first)
+
+        var again = first
+        again.postedAt += 60_000
+        #expect(state.isRepeat(again))
+        again.postedAt += 1
+        #expect(!state.isRepeat(again))
+
+        // Each repeat restarts the minute, so a steady stream of them stays quiet.
+        var steady = first
+        for _ in 0..<3 {
+            steady.postedAt += 45_000
+            #expect(state.isRepeat(steady))
+            state.apply(steady)
+        }
+
+        var newMessage = steady
+        newMessage.text = "12:30?"
+        #expect(!state.isRepeat(newMessage))
+
+        var newSender = steady
+        newSender.title = "Alex"
+        #expect(!state.isRepeat(newSender))
+
+        state.dismiss(key: first.key)
+        #expect(!state.isRepeat(steady))
     }
 
     @Test("Call state drives silence/reject actions")
@@ -681,6 +783,51 @@ struct RelayCoordinatorTests {
         pasteboard.text = "another local copy"
         pasteboard.changeCount += 1
         #expect(monitor.pollOnce() == "another local copy")
+    }
+
+    @Test("Clipboard monitor skips content marked private")
+    @MainActor
+    func clipboardMonitorSkipsPrivateContent() {
+        let pasteboard = MockPasteboard()
+        let monitor = ClipboardMonitor(pasteboard: pasteboard)
+        var sentText: [String] = []
+        var sentImages: [Data] = []
+        monitor.onChange = { sentText.append($0) }
+        monitor.onImageChange = { sentImages.append($0) }
+
+        pasteboard.isPrivate = true
+        pasteboard.text = "hunter2"
+        pasteboard.changeCount += 1
+        #expect(monitor.pollOnce() == nil)
+
+        pasteboard.text = nil
+        pasteboard.imagePNG = Data([0x89, 0x50, 0x4E, 0x47])
+        pasteboard.changeCount += 1
+        #expect(monitor.pollOnce() == nil)
+        #expect(sentText.isEmpty)
+        #expect(sentImages.isEmpty)
+
+        // The same text copied from an ordinary app is still sent.
+        pasteboard.isPrivate = false
+        pasteboard.text = "hunter2"
+        pasteboard.changeCount += 1
+        #expect(monitor.pollOnce() == "hunter2")
+        #expect(sentText == ["hunter2"])
+    }
+
+    @Test("The system pasteboard recognizes password manager markers", arguments: [
+        ("org.nspasteboard.ConcealedType", true),
+        ("org.nspasteboard.TransientType", true),
+        ("dev.airbridge.test.ordinary", false)
+    ])
+    @MainActor
+    func systemPasteboardPrivateMarkers(marker: String, isPrivate: Bool) {
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
+        pasteboard.setString("hunter2", forType: .string)
+        pasteboard.setString("", forType: NSPasteboard.PasteboardType(marker))
+        #expect(SystemClipboardPasteboard(pasteboard: pasteboard).isPrivate == isPrivate)
     }
 
     @Test("Clipboard monitor handles images, suppresses echoes, and enforces 10 MiB cap")
@@ -745,6 +892,7 @@ struct RelayCoordinatorTests {
 @MainActor
 final class MockPasteboard: ClipboardPasteboard {
     var changeCount: Int = 0
+    var isPrivate = false
     var text: String?
     var imagePNG: Data?
 

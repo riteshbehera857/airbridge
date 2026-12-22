@@ -296,6 +296,87 @@ class LoopbackIntegrationTest {
 
     @Test
     @Timeout(value = 2, unit = TimeUnit.MINUTES)
+    fun `a second file is still accepted when the first took longer than a token lifetime`() {
+        val hostIdentity = DeviceIdentity.generate()
+        val clientIdentity = DeviceIdentity.generate()
+        val sources = Files.createTempDirectory("airbridge-two-files-src-")
+        val destination = Files.createTempDirectory("airbridge-two-files-")
+        try {
+            val contents = linkedMapOf(
+                "slow.bin" to ByteArray(200_000) { 0x5A },
+                "next.bin" to "next".toByteArray()
+            )
+            val files = contents.map { (name, bytes) ->
+                Files.write(sources.resolve(name), bytes)
+                OfferedFile(
+                    fileId = UUID.randomUUID().toString(),
+                    name = name,
+                    size = bytes.size.toLong(),
+                    sha256 = Sha256.hex(bytes)
+                )
+            }
+
+            val clock = ManualClock()
+            val service = FileTransferService(destination, TransferTokenStore { clock.now })
+            val transferId = UUID.randomUUID().toString()
+            service.registerOffer(FileOfferPayload(transferId, files))
+            val issuedAt = clock.now
+            val tokens = files.map { service.tokenStore.issue(transferId, it.fileId) }
+
+            TlsServer(
+                hostIdentity,
+                PeerVerification.Pairing(clientIdentity.fingerprint)
+            ).use { listener ->
+                val serverThread = thread {
+                    repeat(files.size) {
+                        // A refusal reaches the sender as a failed ack, which fails the test there.
+                        runCatching {
+                            listener.accept().use { connection ->
+                                connection.receiveChannel()
+                                // The first file needs at least four 64 KiB chunks: 80 s or more.
+                                service.receiveFile(
+                                    connection,
+                                    onProgress = { clock.advance(20_000) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                for ((file, token) in files.zip(tokens)) {
+                    if (file.name == "next.bin") assertTrue(clock.now - issuedAt > 60_000)
+                    TlsClient.connect(
+                        "127.0.0.1",
+                        listener.port,
+                        clientIdentity,
+                        PeerVerification.Pairing(hostIdentity.fingerprint)
+                    ).use { client ->
+                        client.sendChannel(ChannelDiscriminator.BULK_FILE)
+                        val ack = service.sendFile(
+                            source = sources.resolve(file.name),
+                            transferId = transferId,
+                            fileId = file.fileId,
+                            transferToken = token.token,
+                            sha256 = file.sha256,
+                            connection = client
+                        )
+                        assertTrue(ack.ok)
+                    }
+                    assertArrayEquals(
+                        contents.getValue(file.name),
+                        Files.readAllBytes(destination.resolve(file.name))
+                    )
+                }
+                serverThread.join(5_000)
+            }
+        } finally {
+            deleteTree(sources)
+            deleteTree(destination)
+        }
+    }
+
+    @Test
+    @Timeout(value = 2, unit = TimeUnit.MINUTES)
     fun `bulk transfer with a mismatched hash deletes the partial file`() {
         val hostIdentity = DeviceIdentity.generate()
         val clientIdentity = DeviceIdentity.generate()

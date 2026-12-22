@@ -917,8 +917,9 @@ final class AppController: ObservableObject {
         case .clipboardSet(let payload):
             handleRemoteClipboard(payload)
         case .notificationPost(let payload):
+            let isRepeat = notifications.isRepeat(payload)
             notifications.apply(payload)
-            notificationBridge.post(payload)
+            notificationBridge.post(payload, silently: isRepeat)
         case .notificationDismiss(let payload):
             handleRemoteDismiss(key: payload.key)
         case .notificationReply:
@@ -1693,11 +1694,16 @@ final class AppController: ObservableObject {
         }
     }
 
+    /// Sends whatever is on the clipboard now. Unlike automatic sync this includes private content,
+    /// because the user asked for it, but private content stays out of the history.
     func sendClipboard() {
         let pasteboard = SystemClipboardPasteboard()
+        let isPrivate = pasteboard.isPrivate
         if let text = pasteboard.readString(), !text.isEmpty {
             clipboardMonitor.echoGuard.record(text)
-            recordClipboardText(text, direction: .outgoing)
+            if !isPrivate {
+                recordClipboardText(text, direction: .outgoing)
+            }
             Task { try? await self.send(.clipboardSet(ClipboardSetPayload(text: text))) }
             return
         }
@@ -1707,7 +1713,7 @@ final class AppController: ObservableObject {
                 return
             }
             clipboardMonitor.echoGuard.record(hash: SHA256Hash.hex(imageData))
-            sendClipboardImageData(imageData, cachedURL: nil, recordInHistory: true)
+            sendClipboardImageData(imageData, cachedURL: nil, recordInHistory: !isPrivate)
             return
         }
         lastError = "The clipboard is empty"
@@ -2611,9 +2617,9 @@ final class AppController: ObservableObject {
             throw AppError.transferRejected(payload.reason.rawValue)
         }
 
-        let sizeByFileId = Dictionary(uniqueKeysWithValues: files.map { ($0.fileId, $0.size) })
+        let offeredByFileId = Dictionary(uniqueKeysWithValues: files.map { ($0.fileId, $0) })
         let acceptedTotalBytes = accepted.files.reduce(Int64(0)) {
-            $0 + (sizeByFileId[$1.fileId] ?? 0)
+            $0 + (offeredByFileId[$1.fileId]?.size ?? 0)
         }
         let effectiveTotal = acceptedTotalBytes > 0 ? acceptedTotalBytes : totalBytes
         let startedAt = Date()
@@ -2631,7 +2637,9 @@ final class AppController: ObservableObject {
         var completedBytes: Int64 = 0
         for acceptedFile in accepted.files {
             try Task.checkCancellation()
-            guard let url = urlByFileId[acceptedFile.fileId] else { continue }
+            guard let url = urlByFileId[acceptedFile.fileId],
+                  let offered = offeredByFileId[acceptedFile.fileId]
+            else { continue }
             guard let tlsIdentity else { throw AppError.untrustedPeer }
             let connection = try await TLSClient.connect(
                 host: bulkEndpoint.host,
@@ -2641,7 +2649,6 @@ final class AppController: ObservableObject {
             )
             activeTransferConnections[transferId] = connection
             let baseBytes = completedBytes
-            let fileSize = sizeByFileId[acceptedFile.fileId] ?? 0
             do {
                 try await connection.sendChannel(.bulkFile)
                 let service = fileTransferService
@@ -2660,6 +2667,7 @@ final class AppController: ObservableObject {
                         transferId: transferId,
                         fileId: acceptedFile.fileId,
                         transferToken: acceptedFile.transferToken,
+                        sha256: offered.sha256,
                         over: connection,
                         onProgress: onProgress
                     )
@@ -2676,7 +2684,7 @@ final class AppController: ObservableObject {
             }
             activeTransferConnections[transferId] = nil
             connection.close()
-            completedBytes += fileSize
+            completedBytes += offered.size
             reportTransferProgress(
                 transferId,
                 bytesTransferred: completedBytes,

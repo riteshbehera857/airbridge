@@ -150,18 +150,27 @@ data class TransferToken(
         ProtocolValidation.requireLowercaseHex(token, 32, "token")
     }
 
-    fun isExpired(now: Long): Boolean = now - issuedAt >= lifetimeMillis
+    /** The lifetime runs from the later of [issuedAt] and the last activity on the transfer. */
+    fun isExpired(now: Long, lastActivity: Long = issuedAt): Boolean =
+        now - maxOf(issuedAt, lastActivity) >= lifetimeMillis
 }
 
-/** Single-use transfer tokens bound to one `(transferId, fileId)` pair. */
+/**
+ * Single-use transfer tokens bound to one `(transferId, fileId)` pair.
+ *
+ * `file_accept` issues every file's token at once, but the files arrive one after another, so
+ * activity on a transfer keeps its remaining tokens alive (PROTOCOL §7).
+ */
 class TransferTokenStore(
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
-    private val lock = Any()
-    private val tokens = HashMap<String, TransferToken>()
+    private class PendingTransfer {
+        val tokens = HashMap<String, TransferToken>()
+        var lastActivity = 0L
+    }
 
-    private fun key(transferId: String, fileId: String): String =
-        "${transferId.lowercase()}|${fileId.lowercase()}"
+    private val lock = Any()
+    private val transfers = HashMap<String, PendingTransfer>()
 
     fun issue(
         transferId: String,
@@ -170,31 +179,49 @@ class TransferTokenStore(
         lifetimeMillis: Long = TOKEN_LIFETIME_MILLIS
     ): TransferToken {
         val value = TransferToken(transferId, fileId, token, clock(), lifetimeMillis)
-        synchronized(lock) { tokens[key(transferId, fileId)] = value }
+        synchronized(lock) {
+            transfers.getOrPut(transferId.lowercase()) { PendingTransfer() }
+                .tokens[fileId.lowercase()] = value
+        }
         return value
+    }
+
+    /** Restarts the lifetime of the transfer's remaining tokens. Called for every received chunk. */
+    fun markActive(transferId: String) {
+        synchronized(lock) { transfers[transferId.lowercase()]?.lastActivity = clock() }
     }
 
     /** Validates and consumes. Returns `false` for a wrong, reused, or expired token. */
     fun consume(transferId: String, fileId: String, token: String): Boolean =
         synchronized(lock) {
-            val storageKey = key(transferId, fileId)
-            val stored = tokens[storageKey] ?: return false
+            val transfer = transfers[transferId.lowercase()] ?: return false
+            val stored = transfer.tokens[fileId.lowercase()] ?: return false
             if (!SecureCompare.equals(stored.token, token)) return false
-            tokens.remove(storageKey)
-            !stored.isExpired(clock())
+            removeToken(transferId, fileId)
+
+            val now = clock()
+            if (stored.isExpired(now, transfer.lastActivity)) return false
+            transfer.lastActivity = now
+            true
         }
 
     fun revoke(transferId: String, fileId: String) {
-        synchronized(lock) { tokens.remove(key(transferId, fileId)) }
+        synchronized(lock) { removeToken(transferId, fileId) }
     }
 
     fun revokeTransfer(transferId: String) {
-        val prefix = "${transferId.lowercase()}|"
-        synchronized(lock) { tokens.keys.removeAll { it.startsWith(prefix) } }
+        synchronized(lock) { transfers.remove(transferId.lowercase()) }
     }
 
     fun removeAll() {
-        synchronized(lock) { tokens.clear() }
+        synchronized(lock) { transfers.clear() }
+    }
+
+    /** Call with [lock] held. */
+    private fun removeToken(transferId: String, fileId: String) {
+        val transfer = transfers[transferId.lowercase()] ?: return
+        transfer.tokens.remove(fileId.lowercase())
+        if (transfer.tokens.isEmpty()) transfers.remove(transferId.lowercase())
     }
 
     companion object {
@@ -419,6 +446,7 @@ class FileTransferService(
                         digest.update(chunk)
                         output.write(chunk)
                         written += chunk.size
+                        tokenStore.markActive(header.transferId)
                         onProgress?.invoke(written)
                     }
                 }

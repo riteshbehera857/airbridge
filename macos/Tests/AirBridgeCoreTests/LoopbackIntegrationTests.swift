@@ -227,6 +227,7 @@ struct LoopbackIntegrationTests {
             transferId: transferId,
             fileId: fileId,
             transferToken: token.token,
+            sha256: sourceHash,
             over: client
         )
         #expect(ack.ok)
@@ -242,6 +243,87 @@ struct LoopbackIntegrationTests {
         let leftovers = try FileManager.default.contentsOfDirectory(atPath: destination.path)
             .filter { $0.hasSuffix(".part") }
         #expect(leftovers.isEmpty)
+    }
+
+    @Test("A second file is still accepted when the first took longer than a token lifetime")
+    func bulkSecondFileAfterSlowFirstFile() async throws {
+        let hostIdentity = try DeviceIdentity()
+        let clientIdentity = try DeviceIdentity()
+        let hostTLS = try hostIdentity.tlsIdentity()
+        let clientTLS = try clientIdentity.tlsIdentity()
+
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("airbridge-two-files-\(UUID().uuidString)")
+        let destination = root.appendingPathComponent("received")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let contents = ["slow.bin": Data(repeating: 0xA5, count: 200_000), "next.bin": Data("next".utf8)]
+        let files = ["slow.bin", "next.bin"].map { name in
+            OfferedFile(
+                fileId: UUID(),
+                name: name,
+                size: Int64(contents[name]!.count),
+                sha256: SHA256Hash.hex(contents[name]!)
+            )
+        }
+        for (name, data) in contents {
+            try data.write(to: root.appendingPathComponent(name))
+        }
+
+        let clock = ManualClock()
+        let service = FileTransferService(
+            destinationDirectory: destination,
+            tokenStore: TransferTokenStore(clock: { clock.now })
+        )
+        let transferId = UUID()
+        service.registerOffer(FileOfferPayload(transferId: transferId, files: files))
+        let issuedAt = clock.now
+        let tokens = files.map { service.tokenStore.issue(transferId: transferId, fileId: $0.fileId) }
+
+        let listener = try TLSListener(
+            port: 0,
+            identity: hostTLS,
+            verification: .pairing(expectedFingerprint: clientIdentity.fingerprint),
+            requiredLocalEndpoint: .hostPort(host: "127.0.0.1", port: .any)
+        ) { connection in
+            Task {
+                defer { connection.close() }
+                _ = try? await connection.receiveChannel()
+                // The first file needs at least four 64 KiB chunks, so it takes 80 s or more.
+                _ = try? await service.receiveFile(
+                    from: connection,
+                    onProgress: { _ in clock.advance(by: 20) }
+                )
+            }
+        }
+        let port = try await listener.start()
+        defer { listener.stop() }
+
+        for (file, token) in zip(files, tokens) {
+            if file.name == "next.bin" {
+                #expect(clock.now.timeIntervalSince(issuedAt) > 60)
+            }
+            let client = try await TLSClient.connect(
+                host: "127.0.0.1",
+                port: port,
+                identity: clientTLS,
+                verification: .pairing(expectedFingerprint: hostIdentity.fingerprint)
+            )
+            defer { client.close() }
+            try await client.sendChannel(.bulkFile)
+            let ack = try await service.sendFile(
+                at: root.appendingPathComponent(file.name),
+                transferId: transferId,
+                fileId: file.fileId,
+                transferToken: token.token,
+                sha256: file.sha256,
+                over: client
+            )
+            #expect(ack.ok)
+            let received = try Data(contentsOf: destination.appendingPathComponent(file.name))
+            #expect(received == contents[file.name])
+        }
     }
 
     @Test("Bulk transfer with a mismatched hash deletes the partial file")
@@ -424,6 +506,7 @@ struct LoopbackIntegrationTests {
             transferId: transferId,
             fileId: fileId,
             transferToken: token.token,
+            sha256: sourceHash,
             over: client,
             onProgress: { bytes in
                 progressLock.withLock {

@@ -189,23 +189,28 @@ public struct TransferToken: Equatable, Sendable {
         self.lifetime = lifetime
     }
 
-    public func isExpired(now: Date) -> Bool {
-        now.timeIntervalSince(issuedAt) >= lifetime
+    /// The lifetime runs from the later of `issuedAt` and the last activity on the transfer.
+    public func isExpired(now: Date, lastActivity: Date = .distantPast) -> Bool {
+        now.timeIntervalSince(max(issuedAt, lastActivity)) >= lifetime
     }
 }
 
 /// Single-use transfer tokens bound to one `(transferId, fileId)` pair.
+///
+/// `file_accept` issues every file's token at once, but the files arrive one after another, so
+/// activity on a transfer keeps its remaining tokens alive (PROTOCOL §7).
 public final class TransferTokenStore: @unchecked Sendable {
+    private struct PendingTransfer {
+        var tokens: [UUID: TransferToken] = [:]
+        var lastActivity: Date = .distantPast
+    }
+
     private let lock = NSLock()
-    private var tokens: [String: TransferToken] = [:]
+    private var transfers: [UUID: PendingTransfer] = [:]
     private let clock: @Sendable () -> Date
 
     public init(clock: @escaping @Sendable () -> Date = { Date() }) {
         self.clock = clock
-    }
-
-    private func key(transferId: UUID, fileId: UUID) -> String {
-        "\(transferId.uuidString.lowercased())|\(fileId.uuidString.lowercased())"
     }
 
     @discardableResult
@@ -223,45 +228,58 @@ public final class TransferTokenStore: @unchecked Sendable {
             lifetime: lifetime
         )
         lock.lock()
-        tokens[key(transferId: transferId, fileId: fileId)] = value
+        transfers[transferId, default: PendingTransfer()].tokens[fileId] = value
         lock.unlock()
         return value
+    }
+
+    /// Restarts the lifetime of the transfer's remaining tokens. Called for every received chunk.
+    public func markActive(transferId: UUID) {
+        lock.lock()
+        transfers[transferId]?.lastActivity = clock()
+        lock.unlock()
     }
 
     /// Validates and consumes. Returns `false` for a wrong, reused, or expired token.
     public func consume(transferId: UUID, fileId: UUID, token: String) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        let storageKey = key(transferId: transferId, fileId: fileId)
-        guard let stored = tokens[storageKey] else { return false }
-        guard SecureCompare.equals(stored.token, token) else { return false }
-        guard !stored.isExpired(now: clock()) else {
-            tokens.removeValue(forKey: storageKey)
-            return false
-        }
-        tokens.removeValue(forKey: storageKey)
+        guard let transfer = transfers[transferId],
+              let stored = transfer.tokens[fileId],
+              SecureCompare.equals(stored.token, token)
+        else { return false }
+        removeToken(transferId: transferId, fileId: fileId)
+
+        let now = clock()
+        guard !stored.isExpired(now: now, lastActivity: transfer.lastActivity) else { return false }
+        transfers[transferId]?.lastActivity = now
         return true
     }
 
     public func revoke(transferId: UUID, fileId: UUID) {
         lock.lock()
-        tokens.removeValue(forKey: key(transferId: transferId, fileId: fileId))
+        removeToken(transferId: transferId, fileId: fileId)
         lock.unlock()
     }
 
     public func revokeTransfer(_ transferId: UUID) {
-        let prefix = "\(transferId.uuidString.lowercased())|"
         lock.lock()
-        defer { lock.unlock() }
-        for storageKey in Array(tokens.keys) where storageKey.hasPrefix(prefix) {
-            tokens.removeValue(forKey: storageKey)
-        }
+        transfers.removeValue(forKey: transferId)
+        lock.unlock()
     }
 
     public func removeAll() {
         lock.lock()
-        tokens.removeAll()
+        transfers.removeAll()
         lock.unlock()
+    }
+
+    /// Call with `lock` held.
+    private func removeToken(transferId: UUID, fileId: UUID) {
+        transfers[transferId]?.tokens.removeValue(forKey: fileId)
+        if transfers[transferId]?.tokens.isEmpty == true {
+            transfers.removeValue(forKey: transferId)
+        }
     }
 }
 
@@ -324,12 +342,15 @@ public final class FileTransferService: @unchecked Sendable {
     // MARK: Sender
 
     /// Streams one file over an already-open 0x02 connection and returns the peer ack.
+    ///
+    /// `sha256` is the hash announced in `file_offer`. It is required because hashing here would
+    /// run while the receiver waits for the header, which it does for only 10 seconds.
     public func sendFile(
         at fileURL: URL,
         transferId: UUID,
         fileId: UUID,
         transferToken: String,
-        sha256: String? = nil,
+        sha256: String,
         over connection: TLSConnection,
         headerTimeout: TimeInterval = 10,
         ackTimeout: TimeInterval = 30,
@@ -337,14 +358,13 @@ public final class FileTransferService: @unchecked Sendable {
     ) async throws -> BulkAck {
         let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
         let fileSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
-        let digest = sha256 ?? Self.hashFile(at: fileURL)
 
         let header = BulkFileHeader(
             transferId: transferId,
             fileId: fileId,
             transferToken: transferToken,
             size: fileSize,
-            sha256: digest
+            sha256: sha256
         )
         let headerData = try CanonicalJSON.encode(header)
         guard headerData.count <= FrameCodec.maxBulkHeaderSize else {
@@ -470,6 +490,7 @@ public final class FileTransferService: @unchecked Sendable {
                 hasher.update(data: chunk)
                 try handle.write(contentsOf: chunk)
                 written += Int64(chunk.count)
+                tokenStore.markActive(transferId: header.transferId)
                 onProgress?(written)
             }
             try handle.close()
