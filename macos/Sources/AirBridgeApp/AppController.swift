@@ -229,6 +229,11 @@ final class AppController: ObservableObject {
     private let clipboardMonitor: ClipboardMonitor
     private let notificationBridge: MacNotificationBridge
     private let callHUD: IncomingCallHUD
+    private var callHUDSilenced = false
+    private var callHUDAnswering = false
+    private var callHUDDismissed = false
+    private var callActiveSince: Date?
+    private var callAnswerTimeout: Task<Void, Never>?
     private let fetchApprovalHUD = FetchApprovalHUD()
     private var pendingFetchApprovals: [PendingFetchApproval] = []
     private var fetchApprovalTimeouts: [UUID: Task<Void, Never>] = [:]
@@ -803,6 +808,12 @@ final class AppController: ObservableObject {
             deviceStatus = DeviceStatusState()
             callState.clear()
             callHUD.hide()
+            callHUDSilenced = false
+            callHUDAnswering = false
+            callHUDDismissed = false
+            callActiveSince = nil
+            callAnswerTimeout?.cancel()
+            callAnswerTimeout = nil
             stopRingingPeerState()
         }
         if let peer {
@@ -2014,20 +2025,89 @@ final class AppController: ObservableObject {
         callState.apply(payload)
         switch callState.state {
         case .ringing:
+            renderCallHUD()
+        case .active:
+            callAnswerTimeout?.cancel()
+            callAnswerTimeout = nil
+            if callActiveSince == nil {
+                callActiveSince = Date()
+            }
+            callHUDSilenced = false
+            callHUDAnswering = false
+            renderCallHUD()
+        case .ended, .none:
+            callAnswerTimeout?.cancel()
+            callAnswerTimeout = nil
+            callHUD.hide()
+            callHUDSilenced = false
+            callHUDAnswering = false
+            callHUDDismissed = false
+            callActiveSince = nil
+        }
+    }
+
+    private func renderCallHUD() {
+        let onAction: @MainActor (CallAction) -> Void = { [weak self] action in
+            self?.sendCallAction(action)
+        }
+        let onDismiss: @MainActor () -> Void = { [weak self] in
+            self?.callHUDDismissed = true
+            self?.callHUD.hide()
+        }
+        switch callState.state {
+        case .ringing:
             callHUD.show(
                 callerName: callState.displayName ?? "Unknown caller",
-                number: callState.number
-            ) { [weak self] action in
-                self?.sendCallAction(action)
+                number: callState.number,
+                mode: .ringing(silenced: callHUDSilenced, answering: callHUDAnswering),
+                onAction: onAction,
+                onDismiss: onDismiss
+            )
+        case .active:
+            guard !callHUDDismissed else {
+                callHUD.hide()
+                return
             }
-        case .active, .ended, .none:
+            if callActiveSince == nil {
+                callActiveSince = Date()
+            }
+            guard let since = callActiveSince else { return }
+            callHUD.show(
+                callerName: callState.displayName ?? "Unknown caller",
+                number: callState.number,
+                mode: .active(since: since),
+                onAction: onAction,
+                onDismiss: onDismiss
+            )
+        case .ended, .none:
             callHUD.hide()
         }
     }
 
     func sendCallAction(_ action: CallAction) {
-        callHUD.hide()
-        Task { try? await self.send(.callAction(CallActionPayload(action: action))) }
+        guard let payload = callState.action(action) else {
+            renderCallHUD()
+            return
+        }
+        switch action {
+        case .silence:
+            callHUDSilenced = true
+            renderCallHUD()
+        case .answer:
+            callHUDAnswering = true
+            renderCallHUD()
+            callAnswerTimeout?.cancel()
+            callAnswerTimeout = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                guard !Task.isCancelled, let self else { return }
+                guard callState.state == .ringing, callHUDAnswering else { return }
+                callHUDAnswering = false
+                renderCallHUD()
+            }
+        case .reject, .hangUp:
+            callHUD.hide()
+        }
+        Task { try? await self.send(.callAction(payload)) }
     }
 
     // MARK: Quick actions

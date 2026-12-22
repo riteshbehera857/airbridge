@@ -1,9 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Quick Settings tile icon. The AirBridge mark (see ic_launcher_foreground), drawn as one white silhouette
+     with the eyes cut out and the antennae and eyes thickened to read at 24dp. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M3,16 L21,16 L21,18 L3,18 Z M5,12 C5,8 8,5 12,5 C16,5 19,8 19,12 L17,12 C17,9.2 14.8,7 12,7 C9.2,7 7,9.2 7,12 Z M6,12 L8,12 L8,16 L6,16 Z M16,12 L18,12 L18,16 L16,16 Z" />
+    <group
+        android:scaleX="0.3"
+        android:scaleY="0.3"
+        android:translateX="-3"
+        android:translateY="-4.05">
+        <path
+            android:pathData="M42.54,27.35 L39,21 M57.46,27.35 L61,21"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeWidth="3.2" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M37,38 A13,13 0 0,1 63,38 Z M42.8,32 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0 Z M52.8,32 a2.2,2.2 0 1,0 4.4,0 a2.2,2.2 0 1,0 -4.4,0 Z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M50,46 C44,40 26,40 25,58 C24,72 34,86 42,86 C46,86 47,84 50,84 C53,84 54,86 58,86 C66,86 76,72 75,58 C74,40 56,40 50,46 Z" />
+    </group>
 </vector>

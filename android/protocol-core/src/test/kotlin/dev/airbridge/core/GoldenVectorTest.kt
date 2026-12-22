@@ -1,6 +1,7 @@
 package dev.airbridge.core
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -213,6 +214,33 @@ class GoldenVectorTest {
             """{"v":1,"id":"00000000-0000-4000-8000-000000000018","ts":1797465600018,"type":"ring_device","payload":{"action":"start","extra":1}}"""
         assertThrows<ProtocolException> { ControlEnvelope.decode(extraField) }
         assertThrows<ProtocolException> { vectorJson.decodeFromString(ControlEnvelope.serializer(), extraField) }
+    }
+
+    @Test
+    fun `call action payloads round-trip for every action`() {
+        val expectedPayloads = mapOf(
+            CallAction.SILENCE to """{"action":"silence"}""",
+            CallAction.REJECT to """{"action":"reject"}""",
+            CallAction.ANSWER to """{"action":"answer"}""",
+            CallAction.HANG_UP to """{"action":"hang_up"}"""
+        )
+        assertEquals(CallAction.entries.toSet(), expectedPayloads.keys)
+
+        for (action in CallAction.entries) {
+            val envelope = ControlEnvelope.create(
+                payload = CallActionPayload(action),
+                id = "00000000-0000-4000-8000-000000000112",
+                ts = 1797465600112
+            )
+            val canonical = envelope.canonicalJsonString()
+            val payloadJson = CanonicalJson.encode(envelope.toJsonElement()["payload"]!!)
+            assertEquals(expectedPayloads.getValue(action), payloadJson, "payload for $action")
+            assertEquals(envelope, ControlEnvelope.decode(canonical), "round-trip for $action")
+        }
+
+        val badAction =
+            """{"v":1,"id":"00000000-0000-4000-8000-000000000112","ts":1797465600112,"type":"call_action","payload":{"action":"mute"}}"""
+        assertThrows<SerializationException> { ControlEnvelope.decode(badAction) }
     }
 
     @Test
