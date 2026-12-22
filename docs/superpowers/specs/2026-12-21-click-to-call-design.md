@@ -177,16 +177,18 @@ The Mac sends this once every time a control session comes up, on any transport.
      percent-decode.
   2. For a `tel:` input only, split on `;`. Keep the first part. If a parameter is
      `ext=<digits>`, append `,` and the digits. Ignore every other parameter.
-  3. Remove whitespace (including no-break and thin spaces), `-`, Unicode dashes, `.`, `(`
+  3. If the input starts with `+`, drop any `(0)`: in "+44 (0)20 …" that zero is only dialed
+     without the country code.
+  4. Remove whitespace (including no-break and thin spaces), `-`, Unicode dashes, `.`, `(`
      and `)`.
-  4. Return the result if `isDialable`, otherwise `nil`.
+  5. Return the result if `isDialable`, otherwise `nil`.
 - `CallDialCoordinator`: one pending attempt at a time.
   - `begin(number:)` returns the `CallDialPayload` and replaces any pending attempt.
   - `handle(_ status:)` returns an outcome for the pending `requestId`, or `nil`.
   - `timeoutElapsed(requestId:)` returns `.noResponse` if that attempt is still pending.
-  - After `dialing` it keeps `dialedNumber` until the next `call_state` `ended`, or for 60
+  - After `dialing` it keeps `dialedNumber` until the next `call_state` `ended` or `ringing`, or for 60
     seconds if no `active` arrives.
-- `MissedCallTracker`: persists `newestShownAt` and the last 50 shown IDs through an injected
+- `MissedCallTracker` (one per paired phone): persists `newestShownAt` and the last 50 shown IDs through an injected
   store.
   - `request()` returns the `missed_calls_request` to send.
   - `accept(_ missed:) -> Bool` returns `false` for an ID already shown; otherwise it records the
@@ -314,6 +316,9 @@ The ringing and active modes from PR #2 are unchanged.
   `missedCallsRequested` is set, and only when the posting package is the default dialer, the
   system dialer (API 29+) or `com.android.server.telecom`. VoIP apps also use this category for
   calls that are not in the call log, so their notifications keep being mirrored.
+- Without `READ_CALL_LOG` nothing is skipped, because no `missed_call` replaces it.
+- One held in the outbox while no link was up waits 5 seconds after reconnecting, and is dropped
+  if the Mac sends `missed_calls_request` in that time.
 - Compare the string, so no API check is needed. Dialers on Android 8–10 don't set the
   category, so those phones may still show both notifications.
 

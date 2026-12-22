@@ -26,6 +26,12 @@ struct CallDialingTests {
         #expect(coordinator.dialedNumber == "+15550199")
         coordinator.callStateChanged(.ended)
         #expect(coordinator.dialedNumber == nil)
+
+        // The dialed call never started, then someone else calls.
+        _ = coordinator.begin(number: "+15550199", requestId: id)
+        _ = coordinator.handle(CallDialStatusPayload(requestId: id, status: .dialing))
+        coordinator.callStateChanged(.ringing)
+        #expect(coordinator.dialedNumber == nil)
     }
 
     @Test("Refusals, foreign ids and timeouts")

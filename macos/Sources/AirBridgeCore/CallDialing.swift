@@ -23,6 +23,11 @@ public enum PhoneNumberNormalizer {
             }
         }
 
+        // "+44 (0)20 ...": the (0) is only dialed without the country code.
+        if working.hasPrefix("+") {
+            working = working.replacingOccurrences(of: "(0)", with: "")
+        }
+
         var result = ""
         for scalar in working.unicodeScalars {
             if CharacterSet.whitespacesAndNewlines.contains(scalar) {
@@ -89,7 +94,8 @@ public struct CallDialCoordinator: Equatable, Sendable {
     }
 
     public mutating func callStateChanged(_ state: CallState) {
-        if state == .ended {
+        // A ringing call is someone else's, so the dialed number no longer describes it.
+        if state == .ended || state == .ringing {
             dialedNumber = nil
         }
     }

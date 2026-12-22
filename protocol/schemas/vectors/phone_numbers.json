@@ -31,6 +31,8 @@
     {"name": "tel_double_slash", "input": "tel://+15550199", "expected": "+15550199"},
     {"name": "tel_mmi_code", "input": "tel:**21*5550199%23", "expected": null},
     {"name": "formatted_local", "input": "(555) 010-0199", "expected": "5550100199"},
+    {"name": "trunk_zero_after_country_code", "input": "+44 (0)20 7946 0958", "expected": "+442079460958"},
+    {"name": "trunk_zero_without_plus", "input": "(0)20 7946 0958", "expected": "02079460958"},
     {"name": "dots", "input": "555.010.0199", "expected": "5550100199"},
     {"name": "no_break_spaces", "input": "+1\u00a0555\u00a00199", "expected": "+15550199"},
     {"name": "unicode_hyphen", "input": "555\u20100199", "expected": "5550199"},

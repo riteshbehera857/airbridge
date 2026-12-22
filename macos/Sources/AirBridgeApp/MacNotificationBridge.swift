@@ -160,7 +160,7 @@ final class MacNotificationBridge: NSObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().add(request) { _ in }
     }
 
-    func postMissedCall(_ payload: MissedCallPayload, callBackNumber: String?) {
+    func postMissedCall(_ payload: MissedCallPayload, from peerId: UUID, callBackNumber: String?) {
         guard isAvailable, started else { return }
 
         let content = UNMutableNotificationContent()
@@ -178,7 +178,7 @@ final class MacNotificationBridge: NSObject, UNUserNotificationCenterDelegate {
         }
 
         let request = UNNotificationRequest(
-            identifier: "missed-call-\(payload.id)",
+            identifier: "missed-call-\(peerId.uuidString.lowercased())-\(payload.id)",
             content: content,
             trigger: nil
         )

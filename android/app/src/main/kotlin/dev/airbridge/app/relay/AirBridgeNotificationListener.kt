@@ -1,9 +1,11 @@
 package dev.airbridge.app.relay
 
+import android.Manifest
 import android.app.Notification
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
@@ -17,6 +19,7 @@ import dev.airbridge.app.util.truncateUtf8
 import dev.airbridge.core.ClipboardSetPayload
 import dev.airbridge.core.NotificationPostPayload
 import dev.airbridge.core.OtpExtractor
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Mirrors Android notifications to the Mac (PROTOCOL §8.3), caches quick-reply actions,
@@ -59,15 +62,20 @@ class AirBridgeNotificationListener : NotificationListenerService() {
     }
 
     /**
-     * True for the phone dialer's own missed-call notification while the Mac is receiving
-     * missed calls as missed_call packets, so the call is not shown twice. Only the default
+     * True for the phone dialer's own missed-call notification. While the Mac is receiving
+     * missed calls as missed_call packets it is not mirrored, or the call would show twice. Only the default
      * dialer, the system dialer and Telecom itself count: other apps' missed_call
      * notifications (VoIP apps) are not in the call log and keep being mirrored.
      */
     private fun isDialerMissedCall(sbn: StatusBarNotification): Boolean {
         // Notification.CATEGORY_MISSED_CALL is API 30; the literal keeps API 26-29 lint-clean.
         if (sbn.notification.category != "missed_call") return false
-        if (!container.state.missedCallsRequested.value) return false
+        // Without the call log nothing replaces this notification, so keep mirroring it.
+        if (checkSelfPermission(Manifest.permission.READ_CALL_LOG) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
         return sbn.packageName in dialerPackages()
     }
 
@@ -84,10 +92,12 @@ class AirBridgeNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
-        if (isDialerMissedCall(sbn)) return
+        val dialerMissedCall = isDialerMissedCall(sbn)
+        if (dialerMissedCall && container.state.missedCallsRequested.value) return
         if (container.preferences.isPackageMuted(sbn.packageName)) return
 
         val key = protocolKey(sbn)
+        if (dialerMissedCall) dialerMissedCallKeys.add(key)
         val extras = sbn.notification.extras
         val title = truncateUtf8(
             extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
@@ -142,9 +152,11 @@ class AirBridgeNotificationListener : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
-        if (isDialerMissedCall(sbn)) return
-        if (container.preferences.isPackageMuted(sbn.packageName)) return
         val key = protocolKey(sbn)
+        // One that was mirrored before the Mac asked for missed calls still needs its dismissal.
+        val wasMirrored = dialerMissedCallKeys.remove(key)
+        if (!wasMirrored && isDialerMissedCall(sbn) && container.state.missedCallsRequested.value) return
+        if (container.preferences.isPackageMuted(sbn.packageName)) return
         synchronized(lock) { cache.remove(key) }
         submit(ServiceCommand.Send(dev.airbridge.core.NotificationDismissPayload(key)))
     }
@@ -211,6 +223,11 @@ class AirBridgeNotificationListener : NotificationListenerService() {
 
         @Volatile
         private var instance: AirBridgeNotificationListener? = null
+
+        /** Keys of dialer missed-call notifications submitted while the Mac had not asked. */
+        private val dialerMissedCallKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+        fun isDialerMissedCallKey(key: String): Boolean = key in dialerMissedCallKeys
 
         fun dismissByProtocolKey(key: String) {
             instance?.dismiss(key)

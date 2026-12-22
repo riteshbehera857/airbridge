@@ -247,7 +247,8 @@ final class AppController: ObservableObject {
     private var fetchApprovalTimeouts: [UUID: Task<Void, Never>] = [:]
     private let defaults: UserDefaults
     private let searchResultCache = SearchResultCache()
-    private var missedCallTracker: MissedCallTracker
+    /// One per phone: call log IDs and times mean nothing across phones.
+    private var missedCallTrackers: [UUID: MissedCallTracker] = [:]
 
     // MARK: Mutable session state
 
@@ -389,12 +390,6 @@ final class AppController: ObservableObject {
         self.clipboardMonitor = ClipboardMonitor()
         self.notificationBridge = MacNotificationBridge()
         self.callHUD = IncomingCallHUD()
-        if let data = defaults.data(forKey: "missedCallTracker"),
-           let decoded = try? JSONDecoder().decode(MissedCallTracker.self, from: data) {
-            self.missedCallTracker = decoded
-        } else {
-            self.missedCallTracker = MissedCallTracker()
-        }
 
         configureCallbacks()
     }
@@ -717,7 +712,7 @@ final class AppController: ObservableObject {
         connectionDidChange()
         Task {
             try? await candidate.connection.send(
-                ControlEnvelope(payload: .missedCallsRequest(self.missedCallTracker.request()))
+                ControlEnvelope(payload: .missedCallsRequest(self.missedCallTracker(for: candidate.peer.deviceId).request()))
             )
         }
         return candidate
@@ -835,14 +830,23 @@ final class AppController: ObservableObject {
             callActiveSince = nil
             callAnswerTimeout?.cancel()
             callAnswerTimeout = nil
-            callDialTimeout?.cancel()
-            callDialTimeout = nil
-            dialedNumberExpiry?.cancel()
-            dialedNumberExpiry = nil
-            callHUDFailureDismiss?.cancel()
-            callHUDFailureDismiss = nil
-            callHUDOutgoing = nil
-            callDial = CallDialCoordinator()
+            if transport == nil {
+                let dialWasPending = callDial.pending != nil
+                callDialTimeout?.cancel()
+                callDialTimeout = nil
+                dialedNumberExpiry?.cancel()
+                dialedNumberExpiry = nil
+                callHUDFailureDismiss?.cancel()
+                callHUDFailureDismiss = nil
+                callHUDOutgoing = nil
+                callDial = CallDialCoordinator()
+                if dialWasPending {
+                    showCallFailure("Your phone isn't connected.")
+                }
+            } else {
+                // Another link took over: a dial in progress is still valid on it.
+                renderCallHUD()
+            }
             stopRingingPeerState()
         }
         if let peer {
@@ -929,7 +933,7 @@ final class AppController: ObservableObject {
     // MARK: Dispatch
 
     private func dispatch(_ envelope: ControlEnvelope, on session: ControlSession) async throws {
-        try await dispatch(envelope) { reply in
+        try await dispatch(envelope, from: session.peer.deviceId) { reply in
             try await session.connection.send(reply)
         }
     }
@@ -938,6 +942,7 @@ final class AppController: ObservableObject {
     /// link the envelope arrived on (LAN socket, BLE notifications or relay).
     private func dispatch(
         _ envelope: ControlEnvelope,
+        from peerId: UUID,
         reply: (ControlEnvelope) async throws -> Void
     ) async throws {
         guard seenEnvelopeIds.insert(envelope.id).inserted else { return }
@@ -1027,10 +1032,12 @@ final class AppController: ObservableObject {
                 break
             }
         case .missedCall(let missed):
-            if missedCallTracker.accept(missed) {
-                saveMissedCallTracker()
+            var tracker = missedCallTracker(for: peerId)
+            if tracker.accept(missed) {
+                saveMissedCallTracker(tracker, for: peerId)
                 notificationBridge.postMissedCall(
                     missed,
+                    from: peerId,
                     callBackNumber: missed.number.flatMap { PhoneNumberNormalizer.normalize($0) }
                 )
             }
@@ -1362,8 +1369,8 @@ final class AppController: ObservableObject {
             onDisconnected: { [weak self] in
                 Task { @MainActor in self?.handleOffLanDisconnected(via: .bluetooth) }
             },
-            onEnvelope: { [weak self] envelope, _ in
-                Task { @MainActor in await self?.dispatchOffLan(envelope) }
+            onEnvelope: { [weak self] envelope, peer in
+                Task { @MainActor in await self?.dispatchOffLan(envelope, from: peer.deviceId) }
             },
             onBinaryPayload: { [weak self] data, peer in
                 Task { @MainActor in
@@ -1412,12 +1419,12 @@ final class AppController: ObservableObject {
             onDisconnected: { [weak self] in
                 Task { @MainActor in self?.handleOffLanDisconnected(via: .relay) }
             },
-            onEnvelope: { [weak self] envelope, _ in
+            onEnvelope: { [weak self] envelope, peer in
                 Task { @MainActor in
                     if case .fileOffer(let offer) = envelope.payload {
                         self?.relayOfferedTransfers.insert(offer.transferId)
                     }
-                    await self?.dispatchOffLan(envelope)
+                    await self?.dispatchOffLan(envelope, from: peer.deviceId)
                 }
             },
             onBinaryPayload: { [weak self] data, peer in
@@ -1466,7 +1473,7 @@ final class AppController: ObservableObject {
         }
         try? trustStore.updateLastSeen(deviceId: peer.deviceId, at: Self.nowMillis())
         refreshActiveTransport()
-        let missedRequest = ControlEnvelope(payload: .missedCallsRequest(missedCallTracker.request()))
+        let missedRequest = ControlEnvelope(payload: .missedCallsRequest(missedCallTracker(for: peer.deviceId).request()))
         Task { [weak self] in
             guard let self else { return }
             switch transport {
@@ -1743,9 +1750,9 @@ final class AppController: ObservableObject {
     }
 
     /// Handles a Continuity envelope that arrived over BLE or the relay.
-    private func dispatchOffLan(_ envelope: ControlEnvelope) async {
+    private func dispatchOffLan(_ envelope: ControlEnvelope, from peerId: UUID) async {
         do {
-            try await dispatch(envelope) { [weak self] reply in
+            try await dispatch(envelope, from: peerId) { [weak self] reply in
                 guard let self else { throw AppError.notConnected }
                 try await self.sendOffLan(reply)
             }
@@ -2147,11 +2154,14 @@ final class AppController: ObservableObject {
         case .ended, .none:
             callAnswerTimeout?.cancel()
             callAnswerTimeout = nil
-            callHUD.hide()
             callHUDSilenced = false
             callHUDAnswering = false
             callHUDDismissed = false
             callActiveSince = nil
+            if case .calling = callHUDOutgoing {
+                callHUDOutgoing = nil
+            }
+            renderCallHUD()
         }
     }
 
@@ -2168,7 +2178,18 @@ final class AppController: ObservableObject {
             self.callHUDOutgoing = nil
             self.callHUDFailureDismiss?.cancel()
             self.callHUDFailureDismiss = nil
-            self.callHUD.hide()
+            self.renderCallHUD()
+        }
+        // A dial refused during a call shows its message over the on-call banner for a moment.
+        if callState.state == .active, case .failed(let message) = callHUDOutgoing {
+            callHUD.show(
+                callerName: message,
+                number: nil,
+                mode: .failed(message: message),
+                onAction: onAction,
+                onDismiss: onDismissOutgoing
+            )
+            return
         }
         switch callState.state {
         case .ringing:
@@ -2264,6 +2285,11 @@ final class AppController: ObservableObject {
             showCallFailure("Your phone is already on a call.")
             return
         }
+        // A repeated click or Return must not place a second call.
+        if case .calling = callHUDOutgoing {
+            renderCallHUD()
+            return
+        }
         let payload = callDial.begin(number: number)
         callHUDOutgoing = .calling(number: number)
         renderCallHUD()
@@ -2292,9 +2318,23 @@ final class AppController: ObservableObject {
         }
     }
 
-    private func saveMissedCallTracker() {
-        guard let data = try? JSONEncoder().encode(missedCallTracker) else { return }
-        defaults.set(data, forKey: "missedCallTracker")
+    private static func missedCallTrackerKey(_ peerId: UUID) -> String {
+        "missedCallTracker.\(peerId.uuidString.lowercased())"
+    }
+
+    private func missedCallTracker(for peerId: UUID) -> MissedCallTracker {
+        if let tracker = missedCallTrackers[peerId] { return tracker }
+        let tracker = defaults.data(forKey: Self.missedCallTrackerKey(peerId))
+            .flatMap { try? JSONDecoder().decode(MissedCallTracker.self, from: $0) }
+            ?? MissedCallTracker()
+        missedCallTrackers[peerId] = tracker
+        return tracker
+    }
+
+    private func saveMissedCallTracker(_ tracker: MissedCallTracker, for peerId: UUID) {
+        missedCallTrackers[peerId] = tracker
+        guard let data = try? JSONEncoder().encode(tracker) else { return }
+        defaults.set(data, forKey: Self.missedCallTrackerKey(peerId))
     }
 
     func refreshTelHandler() {
@@ -2683,6 +2723,8 @@ final class AppController: ObservableObject {
         resolvedEndpoints[peer.deviceId] = nil
         lanHints[peer.deviceId] = nil
         lastLanUpgradeAttempt[peer.deviceId] = nil
+        missedCallTrackers[peer.deviceId] = nil
+        defaults.removeObject(forKey: Self.missedCallTrackerKey(peer.deviceId))
         if activeControlSession?.peer.deviceId == peer.deviceId {
             activeControlSession?.connection.close()
         }
