@@ -36,11 +36,11 @@ class NotificationProtocolKeyTest {
 
         assertEquals(
             "0|com.example.mail|42|tag-42|10123",
-            NotificationProtocolKey.statusBarKeyToDismiss("com.example.mail|tag-42|42", showing)
+            NotificationProtocolKey.statusBarKeyToDismiss("com.example.mail|tag-42|42", showing, null)
         )
         assertEquals(
             "0|com.example.weather|1|null|10123",
-            NotificationProtocolKey.statusBarKeyToDismiss("com.example.weather||1", showing)
+            NotificationProtocolKey.statusBarKeyToDismiss("com.example.weather||1", showing, null)
         )
     }
 
@@ -50,7 +50,7 @@ class NotificationProtocolKeyTest {
 
         assertEquals(
             "0|com.example.chat|3|room|7|10123",
-            NotificationProtocolKey.statusBarKeyToDismiss("com.example.chat|room|7|3", showing)
+            NotificationProtocolKey.statusBarKeyToDismiss("com.example.chat|room|7|3", showing, null)
         )
     }
 
@@ -63,7 +63,7 @@ class NotificationProtocolKeyTest {
         assertEquals(256, key.length)
         assertEquals(
             showing.single().statusBarKey,
-            NotificationProtocolKey.statusBarKeyToDismiss(key, showing)
+            NotificationProtocolKey.statusBarKeyToDismiss(key, showing, null)
         )
     }
 
@@ -71,20 +71,51 @@ class NotificationProtocolKeyTest {
     fun `notification that is no longer showing resolves to nothing`() {
         val showing = listOf(active("com.example.mail", "tag-42", 42))
 
-        assertNull(NotificationProtocolKey.statusBarKeyToDismiss("com.example.mail|tag-42|43", showing))
-        assertNull(NotificationProtocolKey.statusBarKeyToDismiss("com.example.mail|tag-42|42", emptyList()))
+        assertNull(NotificationProtocolKey.statusBarKeyToDismiss("com.example.mail|tag-42|43", showing, null))
+        assertNull(NotificationProtocolKey.statusBarKeyToDismiss("com.example.mail|tag-42|42", emptyList(), null))
     }
 
     @Test
-    fun `key shared by two profiles resolves to the last one posted`() {
+    fun `key shared by two profiles resolves to the one mirrored last`() {
+        val personal = active("com.example.mail", null, 1, user = 0)
+        val work = active("com.example.mail", null, 1, user = 10)
+        val key = personal.protocolKey
+
+        assertEquals(key, work.protocolKey)
+        // Posted in the same millisecond, so only lastMirrored can tell them apart.
+        for (showing in listOf(listOf(personal, work), listOf(work, personal))) {
+            for (last in showing) {
+                assertEquals(
+                    last.statusBarKey,
+                    NotificationProtocolKey.statusBarKeyToDismiss(key, showing, last.statusBarKey)
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `other profile is left alone once the mirrored notification is gone`() {
+        val personal = active("com.example.mail", null, 1, user = 0)
+        val work = active("com.example.mail", null, 1, user = 10)
+
+        assertNull(
+            NotificationProtocolKey.statusBarKeyToDismiss(
+                work.protocolKey,
+                listOf(personal),
+                work.statusBarKey
+            )
+        )
+    }
+
+    @Test
+    fun `key shared by two profiles falls back to the last one posted`() {
         val personal = active("com.example.mail", null, 1, user = 0, postTime = 1_000)
         val work = active("com.example.mail", null, 1, user = 10, postTime = 2_000)
 
-        assertEquals(personal.protocolKey, work.protocolKey)
         for (showing in listOf(listOf(personal, work), listOf(work, personal))) {
             assertEquals(
                 work.statusBarKey,
-                NotificationProtocolKey.statusBarKeyToDismiss(work.protocolKey, showing)
+                NotificationProtocolKey.statusBarKeyToDismiss(work.protocolKey, showing, null)
             )
         }
     }

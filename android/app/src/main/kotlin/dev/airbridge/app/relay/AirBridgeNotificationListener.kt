@@ -23,7 +23,6 @@ import dev.airbridge.core.OtpExtractor
 class AirBridgeNotificationListener : NotificationListenerService() {
 
     private data class CachedNotification(
-        val statusBarKey: String,
         val action: Notification.Action,
         val remoteInput: android.app.RemoteInput,
         val cachedAt: Long
@@ -31,6 +30,12 @@ class AirBridgeNotificationListener : NotificationListenerService() {
 
     private val lock = Any()
     private val cache = LinkedHashMap<String, CachedNotification>()
+
+    /** Protocol key to the Android key of the notification last mirrored under it. */
+    private val mirroredKeys = object : LinkedHashMap<String, String>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) =
+            size > MAX_CACHE
+    }
 
     private val container: AppContainer
         get() = (application as AirBridgeApplication).container
@@ -78,7 +83,6 @@ class AirBridgeNotificationListener : NotificationListenerService() {
         if (replyAction != null && remoteInput != null) {
             synchronized(lock) {
                 cache[key] = CachedNotification(
-                    statusBarKey = sbn.key,
                     action = replyAction,
                     remoteInput = remoteInput,
                     cachedAt = System.currentTimeMillis()
@@ -100,6 +104,7 @@ class AirBridgeNotificationListener : NotificationListenerService() {
                 replyable = replyAction != null
             )
         }.getOrNull() ?: return
+        synchronized(lock) { mirroredKeys[key] = sbn.key }
         submit(ServiceCommand.Send(payload))
 
         if (container.preferences.autoCopyOtp.value) {
@@ -119,16 +124,18 @@ class AirBridgeNotificationListener : NotificationListenerService() {
     // MARK: Remote actions
 
     private fun dismiss(key: String) {
-        val cached = synchronized(lock) { cache.remove(key) }
+        val lastMirrored = synchronized(lock) {
+            cache.remove(key)
+            mirroredKeys[key]
+        }
         try {
-            // Only replyable notifications are cached, so look the key up among everything
-            // showing now. That also covers notifications posted before the listener restarted.
+            // cancelNotification needs Android's own key, so find the notification among those
+            // showing now. That also covers ones posted before the listener restarted.
             val active = activeNotifications.orEmpty().map {
                 NotificationProtocolKey.Active(protocolKey(it), it.key, it.postTime)
             }
-            val statusBarKey = NotificationProtocolKey.statusBarKeyToDismiss(key, active)
-                ?: cached?.statusBarKey
-                ?: return
+            val statusBarKey =
+                NotificationProtocolKey.statusBarKeyToDismiss(key, active, lastMirrored) ?: return
             cancelNotification(statusBarKey)
         } catch (_: Exception) {
             // The notification is already gone.
