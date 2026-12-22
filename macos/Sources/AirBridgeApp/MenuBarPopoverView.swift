@@ -51,6 +51,9 @@ struct MenuBarPopoverView: View {
             VStack(spacing: 12) {
                 heroHeaderCard
                 quickActionsRow
+                if controller.status.isConnected {
+                    dialRow
+                }
                 dropZone
                 if let error = controller.lastError {
                     errorBanner(error)
@@ -308,6 +311,34 @@ struct MenuBarPopoverView: View {
             )
         }
         .opacity(connected ? 1 : 0.5)
+    }
+
+    private var dialRow: some View {
+        HStack(spacing: 8) {
+            TextField(
+                "Phone number",
+                text: Binding(
+                    get: { controller.dialInput },
+                    set: { controller.dialInput = $0 }
+                )
+            )
+            .textFieldStyle(.roundedBorder)
+            .onSubmit {
+                controller.dial(rawInput: controller.dialInput)
+            }
+
+            Button {
+                controller.dial(rawInput: controller.dialInput)
+            } label: {
+                Label("Call", systemImage: "phone.fill")
+            }
+            .disabled(
+                controller.dialInput
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .isEmpty
+            )
+            .help("Call this number from your phone")
+        }
     }
 
     // MARK: Compact AirDrop Drop Zone

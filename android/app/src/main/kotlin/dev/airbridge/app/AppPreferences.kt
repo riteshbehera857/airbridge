@@ -15,6 +15,9 @@ class AppPreferences(context: Context) {
     private val _clipboardSync = MutableStateFlow(prefs.getBoolean(KEY_CLIPBOARD_SYNC, true))
     val clipboardSync: StateFlow<Boolean> = _clipboardSync.asStateFlow()
 
+    private val _callsFromMac = MutableStateFlow(prefs.getBoolean(KEY_CALLS_FROM_MAC, false))
+    val callsFromMac: StateFlow<Boolean> = _callsFromMac.asStateFlow()
+
     private val _autoAcceptTrustedFiles =
         MutableStateFlow(prefs.getBoolean(KEY_AUTO_ACCEPT_FILES, true))
     val autoAcceptTrustedFiles: StateFlow<Boolean> = _autoAcceptTrustedFiles.asStateFlow()
@@ -58,6 +61,11 @@ class AppPreferences(context: Context) {
     fun setClipboardSync(value: Boolean) {
         _clipboardSync.value = value
         prefs.edit().putBoolean(KEY_CLIPBOARD_SYNC, value).apply()
+    }
+
+    fun setCallsFromMac(value: Boolean) {
+        _callsFromMac.value = value
+        prefs.edit().putBoolean(KEY_CALLS_FROM_MAC, value).apply()
     }
 
     fun setAutoAcceptTrustedFiles(value: Boolean) {
@@ -104,6 +112,7 @@ class AppPreferences(context: Context) {
         const val FILE_NAME = "airbridge_preferences"
         const val KEY_AUTO_COPY_OTP = "autoCopyOtp"
         const val KEY_CLIPBOARD_SYNC = "clipboardSync"
+        const val KEY_CALLS_FROM_MAC = "callsFromMac"
         const val KEY_AUTO_ACCEPT_FILES = "autoAcceptTrustedFiles"
         const val KEY_BLE_FALLBACK = "bleFallbackEnabled"
         const val KEY_RELAY_ENABLED = "relayEnabled"

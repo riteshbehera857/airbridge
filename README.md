@@ -25,7 +25,9 @@ that only ever sees encrypted traffic, or to Bluetooth LE (see
   clipboard access via Shizuku or ADB.
 - **Call controls on the Mac**: answer, silence or reject a ringing call, and hang up an active
   one. You talk through the phone or its headset; the Mac can't carry call audio, because neither
-  Android nor macOS lets a regular app do that (see [PROTOCOL.md](PROTOCOL.md#84-calls)).
+  Android nor macOS lets a regular app do that (see [PROTOCOL.md](PROTOCOL.md#84-calls)). Start
+  calls from the Mac by clicking a phone number, from the Services menu or the menu bar, and get
+  missed-call notifications with Call back.
 - **Battery indicator** for the connected peer.
 
 ## Monorepo layout

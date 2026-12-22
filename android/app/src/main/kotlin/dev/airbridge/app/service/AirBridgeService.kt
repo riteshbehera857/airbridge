@@ -50,6 +50,8 @@ import dev.airbridge.app.TransferState
 import dev.airbridge.app.TransportMode
 import dev.airbridge.app.relay.AirBridgeNotificationListener
 import dev.airbridge.app.relay.CallMonitor
+import dev.airbridge.app.relay.CallerNameLookup
+import dev.airbridge.app.relay.MissedCallReporter
 import dev.airbridge.app.relay.PhoneRinger
 import dev.airbridge.app.transport.BleCentralTransport
 import dev.airbridge.app.transport.ContinuityTransport
@@ -61,6 +63,9 @@ import dev.airbridge.core.AcceptedFile
 import dev.airbridge.core.AirBridgeDefaults
 import dev.airbridge.core.BatteryStatus
 import dev.airbridge.core.CallActionPayload
+import dev.airbridge.core.CallDialPayload
+import dev.airbridge.core.CallDialStatus
+import dev.airbridge.core.CallDialStatusPayload
 import dev.airbridge.core.CallStatePayload
 import dev.airbridge.core.ChannelDiscriminator
 import dev.airbridge.core.ClipboardSetPayload
@@ -84,6 +89,8 @@ import dev.airbridge.core.FilenameSanitizer
 import dev.airbridge.core.Hex
 import dev.airbridge.core.LanAddressMatcher
 import dev.airbridge.core.LanEndpointHint
+import dev.airbridge.core.MissedCallPayload
+import dev.airbridge.core.MissedCallsRequestPayload
 import dev.airbridge.core.NotificationDismissPayload
 import dev.airbridge.core.NotificationPostPayload
 import dev.airbridge.core.NotificationReplyPayload
@@ -159,6 +166,7 @@ class AirBridgeService : Service() {
     private val mdnsLock = Any()
     private var mdns: MdnsDiscovery? = null
     private var callMonitor: CallMonitor? = null
+    private lateinit var missedCallReporter: MissedCallReporter
     private lateinit var phoneRinger: PhoneRinger
     private val linkNotificationId = AtomicInteger(LINK_NOTIFICATION_ID_BASE)
     private val transferNotificationId = AtomicInteger(TRANSFER_NOTIFICATION_ID_BASE)
@@ -212,6 +220,9 @@ class AirBridgeService : Service() {
     private val incomingCompletedBytes = ConcurrentHashMap<String, Long>()
     private val incomingTrackers = ConcurrentHashMap<String, TransferProgressTracker>()
     private val relayBinaryInbox = Channel<ByteArray>(capacity = 16)
+
+    /** Call states in the order Android reported them; sent one at a time. */
+    private val callStateOutbox = Channel<CallStatePayload>(Channel.UNLIMITED)
     private val relayFileReceiver = RelayFileReceiver()
     private val pendingRelayPongs = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
     private val relayWindowNonceCounter = AtomicLong(0L)
@@ -281,6 +292,9 @@ class AirBridgeService : Service() {
     override fun onCreate() {
         super.onCreate()
         pruneOutgoingCache()
+        missedCallReporter = MissedCallReporter(this, scope) {
+            container.state.missedCallsRequested.value
+        }
         phoneRinger = PhoneRinger(this)
         ensureNotificationChannel()
     }
@@ -359,15 +373,36 @@ class AirBridgeService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val connection = container.state.connection.value
+        val text = if (connection is ConnectionState.Connected) {
+            getString(
+                dev.airbridge.app.R.string.service_notification_text_connected,
+                connection.peerName,
+                connection.transport.label
+            )
+        } else {
+            getString(dev.airbridge.app.R.string.service_notification_text)
+        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(dev.airbridge.app.R.drawable.ic_notification)
             .setContentTitle(getString(dev.airbridge.app.R.string.service_notification_title))
-            .setContentText(getString(dev.airbridge.app.R.string.service_notification_text))
+            .setContentText(text)
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()
+    }
+
+    /** Keeps the ongoing notification's text in step with the link to the Mac. */
+    private suspend fun connectionNotificationLoop() {
+        val manager = getSystemService(NotificationManager::class.java)
+        container.state.connection.collect { connection ->
+            // Stopped means the service is going away along with its notification.
+            if (connection != ConnectionState.Stopped) {
+                manager.notify(NOTIFICATION_ID, buildNotification())
+            }
+        }
     }
 
     /**
@@ -413,18 +448,23 @@ class AirBridgeService : Service() {
         lanUpgradeJob = scope.launch { lanUpgradeLoop() }
         clipboardJob = scope.launch { clipboardLoop() }
         scope.launch { continuityLoop() }
+        scope.launch { connectionNotificationLoop() }
         scope.launch { relayBinaryLoop() }
         scope.launch { observeTransportPreferences() }
         registerWifiNetworkCallback()
         registerBatteryReceiver()
 
-        callMonitor = CallMonitor(this) { callState, number ->
-            scope.launch {
-                val payload = runCatching { CallStatePayload(callState, number, null) }
-                    .getOrNull() ?: return@launch
-                sendPayload(payload)
+        scope.launch {
+            val callerNames = CallerNameLookup(this@AirBridgeService)
+            for (payload in callStateOutbox) {
+                sendPayload(payload.copy(contact = callerNames.nameFor(payload.number)))
             }
-        }.also { it.start() }
+        }
+        callMonitor = CallMonitor(this, { callState, number ->
+            runCatching { CallStatePayload(callState, number) }
+                .getOrNull()
+                ?.let { callStateOutbox.trySend(it) }
+        }, { missedCallReporter.onMissedCallCandidate { sendPayload(it) } }).also { it.start() }
     }
 
     /** Re-evaluates the BLE/relay transports whenever a setting, mode, or peer list changes. */
@@ -1440,6 +1480,17 @@ class AirBridgeService : Service() {
             is FileSearchRequestPayload, is FileFetchRequestPayload -> Unit
             is FileFetchStatusPayload -> handleFetchStatus(payload)
 
+            is CallDialPayload -> {
+                val status = callMonitor?.placeCall(payload.number, container.preferences.callsFromMac.value)
+                    ?: CallDialStatus.NO_PERMISSION
+                respond(CallDialStatusPayload(payload.requestId, status), controlSession, continuity)
+            }
+            is MissedCallsRequestPayload -> {
+                container.state.setMissedCallsRequested(true)
+                missedCallReporter.answerRequest(payload.since) { respond(it, controlSession, continuity) }
+            }
+            is CallDialStatusPayload, is MissedCallPayload -> Unit
+
             else -> Unit
         }
     }
@@ -1590,12 +1641,14 @@ class AirBridgeService : Service() {
     }
 
     private suspend fun flushOutbox() {
-        val held = synchronized(outboxLock) {
+        val all = synchronized(outboxLock) {
             pruneOutboxLocked(System.currentTimeMillis())
             outbox.toList().also { outbox.clear() }
         }
-        if (held.isEmpty()) return
-        Log.i(TAG, "link to the Mac is up; sending ${held.size} held message(s)")
+        if (all.isEmpty()) return
+        Log.i(TAG, "link to the Mac is up; sending ${all.size} held message(s)")
+        val (missedCalls, held) = all.partition { isHeldDialerMissedCall(it.payload) }
+        if (missedCalls.isNotEmpty()) deferHeldMissedCalls(missedCalls)
         for ((index, item) in held.withIndex()) {
             if (!deliverEnvelope(ControlEnvelope.create(item.payload))) {
                 synchronized(outboxLock) {
@@ -1605,6 +1658,25 @@ class AirBridgeService : Service() {
             }
         }
         runCatching { if (reconnectWakeLock.isHeld) reconnectWakeLock.release() }
+    }
+
+    private fun isHeldDialerMissedCall(payload: PacketPayload): Boolean =
+        payload is NotificationPostPayload &&
+            AirBridgeNotificationListener.isDialerMissedCallKey(payload.key)
+
+    /**
+     * A Mac that asks for missed calls right after connecting gets the same calls from the
+     * call log, so a held dialer notification is only sent when no such request arrives.
+     */
+    private fun deferHeldMissedCalls(items: List<HeldPayload>) {
+        scope.launch {
+            delay(MISSED_CALLS_REQUEST_WAIT_MILLIS)
+            if (container.state.missedCallsRequested.value) return@launch
+            for (item in items) {
+                // Its key is forgotten once the notification was dismissed on the phone.
+                if (isHeldDialerMissedCall(item.payload)) sendPayload(item.payload)
+            }
+        }
     }
 
     private fun pruneOutboxLocked(now: Long) {
@@ -3263,6 +3335,7 @@ class AirBridgeService : Service() {
         private const val FETCH_WATCHDOG_POLL_MILLIS = 500L
         private const val FETCH_APPROVAL_WAIT_MILLIS = 90_000L
         private const val OUTBOX_LIMIT = 64
+        private const val MISSED_CALLS_REQUEST_WAIT_MILLIS = 5_000L
         private const val OUTBOX_CLIPBOARD_TTL_MILLIS = 2 * 60_000L
         private const val OUTBOX_NOTIFICATION_TTL_MILLIS = 10 * 60_000L
         private const val RECONNECT_NUDGE_INTERVAL_MILLIS = 30_000L

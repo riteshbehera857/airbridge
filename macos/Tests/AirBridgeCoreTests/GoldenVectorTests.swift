@@ -2,6 +2,15 @@ import Foundation
 import Testing
 @testable import AirBridgeCore
 
+struct PhoneDialableCase: Decodable { let name: String; let number: String; let dialable: Bool }
+struct PhoneNormalizeCase: Decodable { let name: String; let input: String; let expected: String? }
+struct PhoneNumberVectorFile: Decodable {
+    let protocolVersion: Int
+    let description: String
+    let dialable: [PhoneDialableCase]
+    let normalize: [PhoneNormalizeCase]
+}
+
 @Suite("Golden vectors")
 struct GoldenVectorTests {
     @Test("Pairing QR vectors")
@@ -41,7 +50,7 @@ struct GoldenVectorTests {
     func controlPacketVectors() throws {
         let file = try TestSupport.loadJSON(ControlVectorFile.self, named: "control_packets.json")
         #expect(file.protocolVersion == 1)
-        #expect(file.vectors.count == 23)
+        #expect(file.vectors.count == 27)
         #expect(PacketType.allCases.count == file.vectors.count)
 
         for vector in file.vectors {
@@ -383,5 +392,46 @@ struct GoldenVectorTests {
                 try JSONDecoder().decode(FileFetchStatusPayload.self, from: Data(raw.utf8))
             }
         }
+    }
+
+    @Test("Phone number dialable vectors")
+    func phoneNumberDialableVectors() throws {
+        let file = try TestSupport.loadJSON(PhoneNumberVectorFile.self, named: "phone_numbers.json")
+        #expect(file.protocolVersion == 1)
+        #expect(!file.dialable.isEmpty)
+        for testCase in file.dialable {
+            #expect(PhoneNumberRules.isDialable(testCase.number) == testCase.dialable, "\(testCase.name)")
+        }
+    }
+
+    @Test("MissedCallPayload omits absent optional fields")
+    func missedCallOmitsAbsentOptionalFields() throws {
+        let payload = MissedCallPayload(id: "7", at: 1_797_465_600_000)
+        #expect(try CanonicalJSON.string(payload) == "{\"at\":1797465600000,\"id\":\"7\"}")
+    }
+
+    @Test("New call payloads reject invalid fields")
+    func newCallPayloadsRejectInvalidFields() throws {
+        let uuid = "11111111-2222-4333-8444-555555555555"
+        func env(_ type: String, _ payload: String) -> Data {
+            Data("{\"v\":1,\"id\":\"00000000-0000-4000-8000-000000000026\",\"ts\":1797465600026,\"type\":\"\(type)\",\"payload\":\(payload)}".utf8)
+        }
+        let bad: [Data] = [
+            env("call_dial", "{\"requestId\":\"\(uuid)\",\"number\":\"\"}"),
+            env("call_dial", "{\"requestId\":\"\(uuid)\",\"number\":\"+123456789012345678901234567890123\"}"),
+            env("call_dial", "{\"requestId\":\"\(uuid)\",\"number\":\"555\\u00010199\"}"),
+            env("call_dial", "{\"requestId\":\"not-a-uuid\",\"number\":\"+15550199\"}"),
+            env("call_dial", "{\"requestId\":\"\(uuid)\",\"number\":\"+15550199\",\"extra\":1}"),
+            env("call_dial_status", "{\"requestId\":\"\(uuid)\",\"status\":\"ringing\"}"),
+            env("missed_calls_request", "{\"since\":-1}"),
+            env("missed_calls_request", "{}"),
+            env("missed_call", "{\"id\":\"\",\"at\":1}"),
+            env("missed_call", "{\"id\":\"1\",\"at\":1,\"contact\":\"\"}"),
+            env("missed_call", "{\"id\":\"1\",\"at\":1,\"number\":null}"),
+        ]
+        for data in bad {
+            #expect(throws: (any Error).self) { _ = try ControlEnvelope.decode(from: data) }
+        }
+        _ = try ControlEnvelope.decode(from: env("call_dial", "{\"requestId\":\"\(uuid)\",\"number\":\"*67 555\"}"))
     }
 }

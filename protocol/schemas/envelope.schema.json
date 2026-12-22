@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://airbridge.dev/protocol/v1/envelope.schema.json",
   "title": "AirBridge Control Envelope v1",
-  "description": "Schema for the AirBridge Wire Protocol v1 control envelope and all 23 payload types. See PROTOCOL.md.",
+  "description": "Schema for the AirBridge Wire Protocol v1 control envelope and all 27 payload types. See PROTOCOL.md.",
   "type": "object",
   "required": ["v", "id", "ts", "type", "payload"],
   "additionalProperties": false,
@@ -43,7 +43,11 @@
         "file_search_request",
         "file_search_results",
         "file_fetch_request",
-        "file_fetch_status"
+        "file_fetch_status",
+        "call_dial",
+        "call_dial_status",
+        "missed_calls_request",
+        "missed_call"
       ]
     },
     "payload": {
@@ -189,6 +193,30 @@
           "properties": {
             "type": { "const": "file_fetch_status" },
             "payload": { "$ref": "#/$defs/file_fetch_status" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "call_dial" },
+            "payload": { "$ref": "#/$defs/call_dial" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "call_dial_status" },
+            "payload": { "$ref": "#/$defs/call_dial_status" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "missed_calls_request" },
+            "payload": { "$ref": "#/$defs/missed_calls_request" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "missed_call" },
+            "payload": { "$ref": "#/$defs/missed_call" }
           }
         }
       ]
@@ -622,6 +650,71 @@
         "status": {
           "type": "string",
           "enum": ["awaiting_approval", "denied", "unavailable"]
+        }
+      }
+    },
+    "call_dial": {
+      "type": "object",
+      "required": ["requestId", "number"],
+      "additionalProperties": false,
+      "properties": {
+        "requestId": { "$ref": "#/$defs/uuid" },
+        "number": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        }
+      }
+    },
+    "call_dial_status": {
+      "type": "object",
+      "required": ["requestId", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "requestId": { "$ref": "#/$defs/uuid" },
+        "status": {
+          "type": "string",
+          "enum": ["dialing", "disabled", "no_permission", "invalid_number", "busy"]
+        }
+      }
+    },
+    "missed_calls_request": {
+      "type": "object",
+      "required": ["since"],
+      "additionalProperties": false,
+      "properties": {
+        "since": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "missed_call": {
+      "type": "object",
+      "required": ["id", "at"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "number": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "contact": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
         }
       }
     }

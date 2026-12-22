@@ -53,6 +53,25 @@ struct SettingsView: View {
                 Toggle("Clipboard sync", isOn: binding(\.clipboardSyncEnabled))
             }
 
+            Section("Phone Calls") {
+                Text("Click a phone number anywhere on your Mac to call it from your phone. Missed calls from your phone show up as notifications.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                LabeledContent("Phone links open in", value: controller.telHandlerName ?? "Unknown")
+                if Bundle.main.bundleURL.pathExtension == "app" {
+                    if !controller.airBridgeHandlesPhoneLinks {
+                        Button("Use AirBridge for phone links") {
+                            controller.makeAirBridgeDefaultForPhoneLinks()
+                        }
+                    }
+                } else {
+                    Text("Available when running the packaged AirBridge.app bundle.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Section("Connectivity (Off-LAN)") {
                 Toggle(
                     "Nearby Bluetooth (Offline Continuity)",

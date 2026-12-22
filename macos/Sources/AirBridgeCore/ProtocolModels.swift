@@ -178,6 +178,10 @@ public enum FileFetchStatus: String, Codable, Equatable, Sendable, CaseIterable 
     case unavailable
 }
 
+public enum CallDialStatus: String, Codable, Equatable, Sendable, CaseIterable {
+    case dialing, disabled, noPermission = "no_permission", invalidNumber = "invalid_number", busy
+}
+
 // MARK: - Packet type
 
 public enum PacketType: String, Codable, CaseIterable, Sendable {
@@ -204,6 +208,10 @@ public enum PacketType: String, Codable, CaseIterable, Sendable {
     case fileSearchResults = "file_search_results"
     case fileFetchRequest = "file_fetch_request"
     case fileFetchStatus = "file_fetch_status"
+    case callDial = "call_dial"
+    case callDialStatus = "call_dial_status"
+    case missedCallsRequest = "missed_calls_request"
+    case missedCall = "missed_call"
 }
 
 // MARK: - Payload: ping / pong
@@ -1171,6 +1179,157 @@ public struct RingDevicePayload: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - Payload: click-to-call
+
+public struct CallDialPayload: Equatable, Sendable {
+    public var requestId: UUID
+    public var number: String
+
+    public init(requestId: UUID, number: String) {
+        self.requestId = requestId
+        self.number = number
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestId, number
+    }
+}
+
+extension CallDialPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["requestId", "number"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try container.decodeCanonicalUUID(forKey: .requestId)
+        number = try container.decode(String.self, forKey: .number)
+        try ProtocolValidation.requireText(number, in: 1...32, field: "number")
+        for scalar in number.unicodeScalars where scalar.value <= 0x1F || scalar.value == 0x7F {
+            throw ProtocolError.invalidField("number")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(requestId, forKey: .requestId)
+        try container.encode(number, forKey: .number)
+    }
+}
+
+public struct CallDialStatusPayload: Equatable, Sendable {
+    public var requestId: UUID
+    public var status: CallDialStatus
+
+    public init(requestId: UUID, status: CallDialStatus) {
+        self.requestId = requestId
+        self.status = status
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestId, status
+    }
+}
+
+extension CallDialStatusPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["requestId", "status"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try container.decodeCanonicalUUID(forKey: .requestId)
+        status = try container.decode(CallDialStatus.self, forKey: .status)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(requestId, forKey: .requestId)
+        try container.encode(status, forKey: .status)
+    }
+}
+
+public struct MissedCallsRequestPayload: Equatable, Sendable {
+    public var since: Int64
+
+    public init(since: Int64) {
+        self.since = since
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case since
+    }
+}
+
+extension MissedCallsRequestPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["since"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        since = try container.decode(Int64.self, forKey: .since)
+        guard (0...ProtocolLimits.maxSafeInteger).contains(since) else {
+            throw ProtocolError.invalidField("since")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(since, forKey: .since)
+    }
+}
+
+public struct MissedCallPayload: Equatable, Sendable {
+    public var id: String
+    public var at: Int64
+    public var number: String?
+    public var contact: String?
+
+    public init(id: String, at: Int64, number: String? = nil, contact: String? = nil) {
+        self.id = id
+        self.at = at
+        self.number = number
+        self.contact = contact
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, at, number, contact
+    }
+}
+
+extension MissedCallPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["id", "at", "number", "contact"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        at = try container.decode(Int64.self, forKey: .at)
+        try ProtocolValidation.requireText(id, in: 1...64, field: "id")
+        guard (0...ProtocolLimits.maxSafeInteger).contains(at) else {
+            throw ProtocolError.invalidField("at")
+        }
+        if container.contains(.number) {
+            if try container.decodeNil(forKey: .number) {
+                throw ProtocolError.invalidField("number")
+            }
+            let value = try container.decode(String.self, forKey: .number)
+            try ProtocolValidation.requireText(value, in: 1...32, field: "number")
+            number = value
+        } else {
+            number = nil
+        }
+        if container.contains(.contact) {
+            if try container.decodeNil(forKey: .contact) {
+                throw ProtocolError.invalidField("contact")
+            }
+            let value = try container.decode(String.self, forKey: .contact)
+            try ProtocolValidation.requireText(value, in: 1...128, field: "contact")
+            contact = value
+        } else {
+            contact = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(at, forKey: .at)
+        try container.encodeIfPresent(number, forKey: .number)
+        try container.encodeIfPresent(contact, forKey: .contact)
+    }
+}
+
 // MARK: - Payload union
 
 public enum PacketPayload: Equatable, Sendable {
@@ -1197,6 +1356,10 @@ public enum PacketPayload: Equatable, Sendable {
     case fileSearchResults(FileSearchResultsPayload)
     case fileFetchRequest(FileFetchRequestPayload)
     case fileFetchStatus(FileFetchStatusPayload)
+    case callDial(CallDialPayload)
+    case callDialStatus(CallDialStatusPayload)
+    case missedCallsRequest(MissedCallsRequestPayload)
+    case missedCall(MissedCallPayload)
 
     public var type: PacketType {
         switch self {
@@ -1223,6 +1386,10 @@ public enum PacketPayload: Equatable, Sendable {
         case .fileSearchResults: return .fileSearchResults
         case .fileFetchRequest: return .fileFetchRequest
         case .fileFetchStatus: return .fileFetchStatus
+        case .callDial: return .callDial
+        case .callDialStatus: return .callDialStatus
+        case .missedCallsRequest: return .missedCallsRequest
+        case .missedCall: return .missedCall
         }
     }
 }
@@ -1341,6 +1508,22 @@ extension ControlEnvelope: Codable {
             payload = .fileFetchStatus(
                 try container.decode(FileFetchStatusPayload.self, forKey: .payload)
             )
+        case .callDial:
+            payload = .callDial(
+                try container.decode(CallDialPayload.self, forKey: .payload)
+            )
+        case .callDialStatus:
+            payload = .callDialStatus(
+                try container.decode(CallDialStatusPayload.self, forKey: .payload)
+            )
+        case .missedCallsRequest:
+            payload = .missedCallsRequest(
+                try container.decode(MissedCallsRequestPayload.self, forKey: .payload)
+            )
+        case .missedCall:
+            payload = .missedCall(
+                try container.decode(MissedCallPayload.self, forKey: .payload)
+            )
         }
     }
 
@@ -1396,6 +1579,14 @@ extension ControlEnvelope: Codable {
         case .fileFetchRequest(let value):
             try container.encode(value, forKey: .payload)
         case .fileFetchStatus(let value):
+            try container.encode(value, forKey: .payload)
+        case .callDial(let value):
+            try container.encode(value, forKey: .payload)
+        case .callDialStatus(let value):
+            try container.encode(value, forKey: .payload)
+        case .missedCallsRequest(let value):
+            try container.encode(value, forKey: .payload)
+        case .missedCall(let value):
             try container.encode(value, forKey: .payload)
         }
     }

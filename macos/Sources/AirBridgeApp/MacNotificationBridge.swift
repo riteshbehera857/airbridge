@@ -14,12 +14,15 @@ final class MacNotificationBridge: NSObject, UNUserNotificationCenterDelegate {
         static let plain = "AIRBRIDGE_NOTIFICATION"
         static let replyable = "AIRBRIDGE_NOTIFICATION_REPLYABLE"
         static let fileReceived = "AIRBRIDGE_FILE_RECEIVED"
+        static let missedCall = "AIRBRIDGE_MISSED_CALL"
         static let replyAction = "AIRBRIDGE_REPLY"
         static let dismissAction = "AIRBRIDGE_DISMISS"
         static let openAction = "AIRBRIDGE_FILE_OPEN"
         static let revealAction = "AIRBRIDGE_FILE_REVEAL"
+        static let callBackAction = "AIRBRIDGE_CALL_BACK"
         static let keyField = "airbridge.notification.key"
         static let filePathField = "airbridge.file.path"
+        static let callBackNumberField = "airbridge.callBack.number"
     }
 
     /// Called with `(notification key, reply text)` after an inline reply.
@@ -30,6 +33,8 @@ final class MacNotificationBridge: NSObject, UNUserNotificationCenterDelegate {
     var onOpenFile: (@MainActor (URL) -> Void)?
     /// Called with the received file URL when the user chooses Reveal in Finder.
     var onRevealFile: (@MainActor (URL) -> Void)?
+    /// Called with the normalized phone number when the user taps Call back.
+    var onCallBack: (@MainActor (String) -> Void)?
 
     private(set) var isAvailable: Bool
     private var started = false
@@ -75,6 +80,11 @@ final class MacNotificationBridge: NSObject, UNUserNotificationCenterDelegate {
             title: "Reveal in Finder",
             options: [.foreground]
         )
+        let callBack = UNNotificationAction(
+            identifier: Category.callBackAction,
+            title: "Call back",
+            options: []
+        )
         center.setNotificationCategories([
             UNNotificationCategory(
                 identifier: Category.replyable,
@@ -91,6 +101,12 @@ final class MacNotificationBridge: NSObject, UNUserNotificationCenterDelegate {
             UNNotificationCategory(
                 identifier: Category.fileReceived,
                 actions: [open, reveal],
+                intentIdentifiers: [],
+                options: []
+            ),
+            UNNotificationCategory(
+                identifier: Category.missedCall,
+                actions: [callBack],
                 intentIdentifiers: [],
                 options: []
             )
@@ -144,6 +160,31 @@ final class MacNotificationBridge: NSObject, UNUserNotificationCenterDelegate {
         UNUserNotificationCenter.current().add(request) { _ in }
     }
 
+    func postMissedCall(_ payload: MissedCallPayload, from peerId: UUID, callBackNumber: String?) {
+        guard isAvailable, started else { return }
+
+        let content = UNMutableNotificationContent()
+        content.title = payload.contact ?? payload.number ?? "Unknown caller"
+        let time = DateFormatter.localizedString(
+            from: Date(timeIntervalSince1970: Double(payload.at) / 1000),
+            dateStyle: .none,
+            timeStyle: .short
+        )
+        content.body = "Missed call · " + time
+        content.sound = .default
+        if let callBackNumber {
+            content.categoryIdentifier = Category.missedCall
+            content.userInfo = [Category.callBackNumberField: callBackNumber]
+        }
+
+        let request = UNNotificationRequest(
+            identifier: "missed-call-\(peerId.uuidString.lowercased())-\(payload.id)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(request) { _ in }
+    }
+
     func removeDelivered(key: String) {
         guard isAvailable, started else { return }
         let center = UNUserNotificationCenter.current()
@@ -166,8 +207,10 @@ final class MacNotificationBridge: NSObject, UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let key = response.notification.request.content.userInfo[Category.keyField] as? String
-        let filePath = response.notification.request.content.userInfo[Category.filePathField] as? String
+        let userInfo = response.notification.request.content.userInfo
+        let key = userInfo[Category.keyField] as? String
+        let filePath = userInfo[Category.filePathField] as? String
+        let callBackNumber = userInfo[Category.callBackNumberField] as? String
         let action = response.actionIdentifier
         let replyText = (response as? UNTextInputNotificationResponse)?.userText
 
@@ -184,6 +227,8 @@ final class MacNotificationBridge: NSObject, UNUserNotificationCenterDelegate {
             } else if action == Category.revealAction {
                 Task { @MainActor in self.onRevealFile?(url) }
             }
+        } else if action == Category.callBackAction, let callBackNumber {
+            Task { @MainActor in self.onCallBack?(callBackNumber) }
         }
         completionHandler()
     }

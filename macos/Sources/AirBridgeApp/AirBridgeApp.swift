@@ -56,7 +56,17 @@ final class AirBridgeAppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         Task { @MainActor [weak self] in
             guard let target = self?.controller ?? Self.sharedController else { return }
-            target.handleIncomingFinderURLs(urls)
+            var fileAndWebURLs: [URL] = []
+            for url in urls {
+                if url.scheme?.lowercased() == "tel" {
+                    target.dial(rawInput: url.absoluteString)
+                } else {
+                    fileAndWebURLs.append(url)
+                }
+            }
+            if !fileAndWebURLs.isEmpty {
+                target.handleIncomingFinderURLs(fileAndWebURLs)
+            }
         }
     }
 
@@ -109,6 +119,28 @@ final class AirBridgeServicesProvider: NSObject {
             return
         }
         controller.openUrlOnPhone(urlString)
+    }
+
+    @objc func callNumberViaAirBridge(
+        _ pboard: NSPasteboard,
+        userData: String?,
+        error: AutoreleasingUnsafeMutablePointer<NSString>
+    ) {
+        guard let text = pboard.string(forType: .string), !text.isEmpty else {
+            error.pointee = "Select a phone number to call on your phone." as NSString
+            return
+        }
+        guard let controller else {
+            error.pointee = "AirBridge is not ready yet." as NSString
+            return
+        }
+        controller.dial(rawInput: Self.firstPhoneNumber(in: text) ?? text)
+    }
+
+    static func firstPhoneNumber(in text: String) -> String? {
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.phoneNumber.rawValue) else { return nil }
+        let range = NSRange(text.startIndex..., in: text)
+        return detector.firstMatch(in: text, options: [], range: range)?.phoneNumber
     }
 
     private static func extractHttpUrl(from pboard: NSPasteboard) -> String? {

@@ -5,6 +5,22 @@ import AirBridgeCore
 enum CallHUDMode: Equatable {
     case ringing(silenced: Bool, answering: Bool)
     case active(since: Date)
+    case calling(number: String)
+    case failed(message: String)
+
+    var showsCloseButton: Bool {
+        switch self {
+        case .active, .calling, .failed:
+            return true
+        case .ringing:
+            return false
+        }
+    }
+
+    var isFailed: Bool {
+        if case .failed = self { return true }
+        return false
+    }
 }
 
 /// Floating, non-activating call banner shown while the phone is ringing or on a call.
@@ -99,6 +115,19 @@ struct IncomingCallHUDView: View {
             return "phone.fill"
         case .active:
             return "phone.connection.fill"
+        case .calling:
+            return "phone.arrow.up.right.fill"
+        case .failed:
+            return "exclamationmark.triangle.fill"
+        }
+    }
+
+    private var iconBackground: Color {
+        switch mode {
+        case .failed:
+            return .orange
+        case .ringing, .active, .calling:
+            return .green
         }
     }
 
@@ -117,7 +146,7 @@ struct IncomingCallHUDView: View {
         HStack(spacing: 14) {
             ZStack {
                 Circle()
-                    .fill(Color.green.gradient)
+                    .fill(iconBackground.gradient)
                     .frame(width: 44, height: 44)
                 Image(systemName: iconSymbol)
                     .font(.system(size: 19, weight: .semibold))
@@ -125,25 +154,42 @@ struct IncomingCallHUDView: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                if case .ringing = mode {
+                switch mode {
+                case .ringing:
                     Text("Incoming call")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                } else if case .active(let since) = mode {
+                case .active(let since):
                     TimelineView(.periodic(from: since, by: 1)) { context in
                         Text("On call \(Self.elapsedText(from: since, to: context.date))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                }
-                Text(callerName)
-                    .font(.headline)
-                    .lineLimit(1)
-                if let number, number != callerName {
-                    Text(number)
-                        .font(.subheadline)
+                case .calling:
+                    Text("Calling from your phone")
+                        .font(.caption)
                         .foregroundStyle(.secondary)
+                case .failed:
+                    Text("Couldn't start the call")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                if case .failed = mode {
+                    Text(callerName)
+                        .font(.subheadline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                } else {
+                    Text(callerName)
+                        .font(.headline)
                         .lineLimit(1)
+                    if let number, number != callerName {
+                        Text(number)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
             }
 
@@ -185,6 +231,8 @@ struct IncomingCallHUDView: View {
                     ) {
                         onAction(.hangUp)
                     }
+                case .calling, .failed:
+                    EmptyView()
                 }
             }
         }
@@ -195,7 +243,7 @@ struct IncomingCallHUDView: View {
                 .strokeBorder(Color.primary.opacity(0.08))
         )
         .overlay(alignment: .topTrailing) {
-            if case .active = mode {
+            if mode.showsCloseButton {
                 Button {
                     onDismiss()
                 } label: {
