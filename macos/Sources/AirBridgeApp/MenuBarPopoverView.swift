@@ -375,7 +375,7 @@ struct MenuBarPopoverView: View {
             Text(error)
                 .font(.caption)
                 .foregroundStyle(.primary)
-                .lineLimit(2)
+                .lineLimit(4)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             Button {
