@@ -50,6 +50,7 @@ import dev.airbridge.app.TransferState
 import dev.airbridge.app.TransportMode
 import dev.airbridge.app.relay.AirBridgeNotificationListener
 import dev.airbridge.app.relay.CallMonitor
+import dev.airbridge.app.relay.CallerNameLookup
 import dev.airbridge.app.relay.MissedCallReporter
 import dev.airbridge.app.relay.PhoneRinger
 import dev.airbridge.app.transport.BleCentralTransport
@@ -454,10 +455,13 @@ class AirBridgeService : Service() {
         registerBatteryReceiver()
 
         scope.launch {
-            for (payload in callStateOutbox) sendPayload(payload)
+            val callerNames = CallerNameLookup(this@AirBridgeService)
+            for (payload in callStateOutbox) {
+                sendPayload(payload.copy(contact = callerNames.nameFor(payload.number)))
+            }
         }
         callMonitor = CallMonitor(this, { callState, number ->
-            runCatching { CallStatePayload(callState, number, null) }
+            runCatching { CallStatePayload(callState, number) }
                 .getOrNull()
                 ?.let { callStateOutbox.trySend(it) }
         }, { missedCallReporter.onMissedCallCandidate { sendPayload(it) } }).also { it.start() }

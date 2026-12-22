@@ -207,7 +207,7 @@ fun SettingsScreen(
                 GroupDivider()
                 PermissionRow(
                     title = "Phone & call permissions",
-                    description = "Show calls on your Mac and answer, silence, reject or hang up from there.",
+                    description = "Show calls and callers' names on your Mac, and answer, silence, reject or hang up from there.",
                     granted = phonePermissions,
                     onAction = {
                         if (phonePermissions) {
@@ -1111,7 +1111,8 @@ private fun openNotificationSettings(context: Context) {
 private val PHONE_PERMISSIONS = arrayOf(
     Manifest.permission.READ_PHONE_STATE,
     Manifest.permission.ANSWER_PHONE_CALLS,
-    Manifest.permission.READ_CALL_LOG
+    Manifest.permission.READ_CALL_LOG,
+    Manifest.permission.READ_CONTACTS
 )
 
 private val BLUETOOTH_PERMISSIONS = arrayOf(

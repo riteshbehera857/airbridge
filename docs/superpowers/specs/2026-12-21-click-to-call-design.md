@@ -19,6 +19,9 @@ In scope:
   that is off by default.
 - Missed calls come from the phone's call log, including a catch-up after reconnecting.
 - A fix for the caller number on the Mac's call banner (Section 6.4).
+- The caller's contact name on that banner (added 2026-12-22). The phone looks the number up in its
+  contacts and sends `call_state.contact`. This needs `READ_CONTACTS`; without it, or without a
+  match, the Mac shows the number.
 - Making the Mac's relay and BLE paths ignore unknown packet types, as the LAN path already does
   (Section 4.4).
 
@@ -28,8 +31,6 @@ Out of scope:
   time" shows its SIM picker on the phone.
 - `*` and `#` codes, such as `*67` or voicemail codes. They are refused on purpose (Section 3.1).
 - A call history or contact search on the Mac.
-- Caller names for incoming calls. That would need `READ_CONTACTS`; `call_state.contact` stays
-  unset as it is today.
 - Hiding the phone's own missed-call notification on Android 8–10 (Section 6.3).
 - Call audio on the Mac, which neither platform allows for regular apps (PROTOCOL.md §8.4).
 
