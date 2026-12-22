@@ -466,7 +466,7 @@ The receiver may impose a lower size limit and reject with `too_large`.
 | `transferId` | UUID | Must match the offer. |
 | `files` | array | 1–256 accepted entries, each from the offer. |
 | `files[].fileId` | UUID | |
-| `files[].transferToken` | 32 hex | Random, single use, valid 60 seconds after this packet. |
+| `files[].transferToken` | 32 hex | Random, single use, expires after 60 idle seconds (Section 7). |
 
 A receiver may accept a subset. Files not accepted are implicitly skipped.
 
@@ -644,9 +644,11 @@ safe candidate) it sends `file_fetch_status` with `unavailable`.
 5. On any failure the receiver deletes the partial file and sends `file_complete` with
    `ok: false` and an error code.
 
-Transfer tokens are bound to one `(transferId, fileId)` pair, are single use, and expire 60
-seconds after `file_accept`. A receiver MUST reject an expired or reused token with
-`bad_token`.
+Transfer tokens are bound to one `(transferId, fileId)` pair, are single use, and expire after 60
+seconds without activity on their transfer. Activity is `file_accept`, an accepted token, or bulk
+bytes received for the same `transferId`. Files are sent one after another, so this keeps the later
+tokens of a long transfer valid while the earlier files are still arriving. A receiver MUST reject
+an expired or reused token with `bad_token`.
 
 ## 8. Feature semantics
 
@@ -672,6 +674,10 @@ bytes) it has sent or received (capacity at least 16, retention at least 120 sec
     history).
   - Echo suppression uses the SHA-256 of the raw PNG bytes so applying a remote image never
     re-broadcasts it back to the peer.
+- Automatic sync MUST skip content its source marked as private, and MUST NOT add it to clipboard
+  history: on macOS the pasteboard types `org.nspasteboard.ConcealedType` and
+  `org.nspasteboard.TransientType`, on Android the `android.content.extra.IS_SENSITIVE` clip
+  description extra. A user may still send it with an explicit action.
 - Never log clipboard contents.
 
 ### 8.2 OTP detection
@@ -697,6 +703,11 @@ clipboard sync.
 with a known key updates it; `notification_dismiss` removes it on both sides; `notification_reply`
 is delivered to the source app's reply action (Android `RemoteInput`). Mirroring respects the
 user's per-app filters.
+
+Android does not mirror ongoing notifications or ones showing unfinished progress, except calls
+(`CATEGORY_CALL`). An update that repeats the title and text already shown, with a `postedAt` at most
+60 seconds after the previous one, SHOULD NOT alert again. Any other update SHOULD: chat apps reuse
+one `key` per conversation, and the same text much later is a new event.
 
 ### 8.4 Calls
 
@@ -735,7 +746,7 @@ renamed only after size and hash verification.
 - Control keepalive: ping after 30 seconds idle; dead after 90 seconds.
 - Pairing token: 120 seconds.
 - Bulk header: 10 seconds; data idle timeout: 30 seconds; waiting for ack: 30 seconds.
-- Transfer token: 60 seconds.
+- Transfer token: 60 seconds without activity on its transfer (Section 7).
 - Fetch approval: 60 seconds (Section 6.23).
 
 ## 11. Versioning and compatibility

@@ -101,8 +101,9 @@ final class MacNotificationBridge: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// Posts (or updates, by identifier) the mirrored notification.
-    func post(_ payload: NotificationPostPayload) {
+    /// Posts (or updates, by identifier) the mirrored notification. A silent post updates
+    /// Notification Center without a banner or sound.
+    func post(_ payload: NotificationPostPayload, silently: Bool) {
         guard isAvailable, started else { return }
 
         let content = UNMutableNotificationContent()
@@ -113,7 +114,11 @@ final class MacNotificationBridge: NSObject, UNUserNotificationCenterDelegate {
             content.subtitle = payload.app
         }
         content.body = payload.text
-        content.sound = .default
+        if silently {
+            content.interruptionLevel = .passive
+        } else {
+            content.sound = .default
+        }
         content.threadIdentifier = payload.app
         content.userInfo = [Category.keyField: payload.key]
         content.categoryIdentifier = payload.replyable ? Category.replyable : Category.plain
@@ -158,7 +163,8 @@ final class MacNotificationBridge: NSObject, UNUserNotificationCenterDelegate {
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler([.banner, .sound])
+        let isSilent = notification.request.content.interruptionLevel == .passive
+        completionHandler(isSilent ? [.list] : [.banner, .sound])
     }
 
     nonisolated func userNotificationCenter(

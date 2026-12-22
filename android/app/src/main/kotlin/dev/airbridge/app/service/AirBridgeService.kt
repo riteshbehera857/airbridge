@@ -1603,10 +1603,12 @@ class AirBridgeService : Service() {
         return false
     }
 
+    /** The clipboard text for automatic sync, or null when there is none or it is marked private. */
     private fun readClipboardText(): String? {
         return try {
             val manager = getSystemService(ClipboardManager::class.java)
             val clip = manager.primaryClip?.takeIf { it.itemCount > 0 } ?: return null
+            if (clip.description.extras?.getBoolean(CLIP_IS_SENSITIVE) == true) return null
             val item = clip.getItemAt(0)
             if (item.text == null && isImageClip(clip, item)) return null
             item.coerceToText(this)?.toString()
@@ -3152,6 +3154,8 @@ class AirBridgeService : Service() {
         private const val TRANSFER_NOTIFICATION_ID_BASE = 200
         private const val PROGRESS_THROTTLE_NANOS = 150_000_000L
         const val ACTION_STOP_RING = "dev.airbridge.app.action.STOP_RING"
+        /** ClipDescription.EXTRA_IS_SENSITIVE is API 33; older versions use the same key. */
+        private const val CLIP_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
         private const val CLIPBOARD_LABEL = "AirBridge"
         private const val CLIPBOARD_IMAGE_LABEL = "AirBridge Image"
         private const val MAX_CLIPBOARD_IMAGE_BYTES = 10 * 1024 * 1024

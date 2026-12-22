@@ -12,6 +12,7 @@ import dev.airbridge.app.AppContainer
 import dev.airbridge.app.ServiceCommand
 import dev.airbridge.app.util.truncateUtf8
 import dev.airbridge.core.ClipboardSetPayload
+import dev.airbridge.core.NotificationMirrorRules
 import dev.airbridge.core.NotificationPostPayload
 import dev.airbridge.core.OtpExtractor
 
@@ -55,6 +56,7 @@ class AirBridgeNotificationListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         if (sbn.packageName == packageName) return
         if (container.preferences.isPackageMuted(sbn.packageName)) return
+        if (!shouldMirror(sbn)) return
 
         val key = protocolKey(sbn)
         val extras = sbn.notification.extras
@@ -145,6 +147,19 @@ class AirBridgeNotificationListener : NotificationListenerService() {
     }
 
     // MARK: Helpers
+
+    private fun shouldMirror(sbn: StatusBarNotification): Boolean {
+        val extras = sbn.notification.extras
+        return NotificationMirrorRules.shouldMirror(
+            isOngoing = sbn.isOngoing,
+            isCall = sbn.notification.category == Notification.CATEGORY_CALL,
+            hasActiveProgress = NotificationMirrorRules.hasActiveProgress(
+                progress = extras.getInt(Notification.EXTRA_PROGRESS),
+                max = extras.getInt(Notification.EXTRA_PROGRESS_MAX),
+                indeterminate = extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE)
+            )
+        )
+    }
 
     private fun submit(command: ServiceCommand) {
         container.submit(command)
