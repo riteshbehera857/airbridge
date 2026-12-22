@@ -119,6 +119,8 @@ public enum DeviceIdentityError: Error, Equatable, Sendable {
     case identityCreationFailed
     case importFailed(Int32)
     case noIdentityInPKCS12
+    /// The secret store returned data, but it is not a usable identity.
+    case storedIdentityCorrupt
 }
 
 // MARK: - PKCS#12 import
@@ -278,13 +280,17 @@ public final class IdentityStore: @unchecked Sendable {
         try storage.write(try CanonicalJSON.encode(stored), key: account)
     }
 
+    /// Returns nil only when nothing is stored. Throws the store's own error when it can't be
+    /// read, and `DeviceIdentityError.storedIdentityCorrupt` when its data can't be used.
     public func load() throws -> DeviceIdentity? {
         guard let data = try storage.read(key: account) else { return nil }
-        let stored = try JSONDecoder().decode(StoredIdentity.self, from: data)
-        guard let deviceId = UUID(uuidString: stored.deviceId) else {
-            throw DeviceIdentityError.invalidCertificate
+        guard let stored = try? JSONDecoder().decode(StoredIdentity.self, from: data),
+              let deviceId = UUID(uuidString: stored.deviceId),
+              let key = try? P256.Signing.PrivateKey(rawRepresentation: stored.privateKeyRaw),
+              SecCertificateCreateWithData(nil, stored.certificateDER as CFData) != nil
+        else {
+            throw DeviceIdentityError.storedIdentityCorrupt
         }
-        let key = try P256.Signing.PrivateKey(rawRepresentation: stored.privateKeyRaw)
         return DeviceIdentity(
             deviceId: deviceId,
             privateKey: key,
@@ -292,6 +298,17 @@ public final class IdentityStore: @unchecked Sendable {
             notBefore: Date(timeIntervalSince1970: stored.notBefore),
             notAfter: Date(timeIntervalSince1970: stored.notAfter)
         )
+    }
+
+    /// Returns the stored identity, or creates and saves one when nothing is stored.
+    ///
+    /// Paired phones pin this identity, so any other failure throws and leaves the stored item
+    /// alone. Damaged data is kept too: it may have been written by a newer version.
+    public func loadOrCreate(commonName: String) throws -> DeviceIdentity {
+        if let existing = try load() { return existing }
+        let created = try DeviceIdentity(commonName: commonName)
+        try save(created)
+        return created
     }
 
     public func delete() throws {

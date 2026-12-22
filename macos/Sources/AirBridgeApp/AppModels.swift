@@ -285,6 +285,8 @@ enum AppError: Error, LocalizedError, Equatable {
     case timeout
     case transferRejected(String?)
     case notificationUnavailable
+    case identityUnreachable
+    case identityDamaged
 
     var errorDescription: String? {
         switch self {
@@ -295,6 +297,12 @@ enum AppError: Error, LocalizedError, Equatable {
         case .timeout: return "The phone did not respond in time"
         case .transferRejected(let reason): return "Transfer declined: \(reason ?? "declined")"
         case .notificationUnavailable: return "Notifications are unavailable in this build"
+        case .identityUnreachable:
+            return "AirBridge is offline: it can't reach its keychain item. "
+                + "Quit, reopen it and choose Always Allow."
+        case .identityDamaged:
+            return "AirBridge is offline: its keychain item is damaged. Delete "
+                + "dev.airbridge.identity in Keychain Access, reopen AirBridge and pair again."
         }
     }
 }
