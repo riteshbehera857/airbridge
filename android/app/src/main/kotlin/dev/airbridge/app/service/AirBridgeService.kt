@@ -372,15 +372,36 @@ class AirBridgeService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val connection = container.state.connection.value
+        val text = if (connection is ConnectionState.Connected) {
+            getString(
+                dev.airbridge.app.R.string.service_notification_text_connected,
+                connection.peerName,
+                connection.transport.label
+            )
+        } else {
+            getString(dev.airbridge.app.R.string.service_notification_text)
+        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(dev.airbridge.app.R.drawable.ic_notification)
             .setContentTitle(getString(dev.airbridge.app.R.string.service_notification_title))
-            .setContentText(getString(dev.airbridge.app.R.string.service_notification_text))
+            .setContentText(text)
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .build()
+    }
+
+    /** Keeps the ongoing notification's text in step with the link to the Mac. */
+    private suspend fun connectionNotificationLoop() {
+        val manager = getSystemService(NotificationManager::class.java)
+        container.state.connection.collect { connection ->
+            // Stopped means the service is going away along with its notification.
+            if (connection != ConnectionState.Stopped) {
+                manager.notify(NOTIFICATION_ID, buildNotification())
+            }
+        }
     }
 
     /**
@@ -426,6 +447,7 @@ class AirBridgeService : Service() {
         lanUpgradeJob = scope.launch { lanUpgradeLoop() }
         clipboardJob = scope.launch { clipboardLoop() }
         scope.launch { continuityLoop() }
+        scope.launch { connectionNotificationLoop() }
         scope.launch { relayBinaryLoop() }
         scope.launch { observeTransportPreferences() }
         registerWifiNetworkCallback()
