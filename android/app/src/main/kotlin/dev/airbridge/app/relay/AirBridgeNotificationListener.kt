@@ -13,6 +13,7 @@ import dev.airbridge.app.ServiceCommand
 import dev.airbridge.app.util.truncateUtf8
 import dev.airbridge.core.ClipboardSetPayload
 import dev.airbridge.core.NotificationPostPayload
+import dev.airbridge.core.NotificationProtocolKey
 import dev.airbridge.core.OtpExtractor
 
 /**
@@ -120,7 +121,15 @@ class AirBridgeNotificationListener : NotificationListenerService() {
     private fun dismiss(key: String) {
         val cached = synchronized(lock) { cache.remove(key) }
         try {
-            cancelNotification(cached?.statusBarKey ?: key)
+            // Only replyable notifications are cached, so look the key up among everything
+            // showing now. That also covers notifications posted before the listener restarted.
+            val active = activeNotifications.orEmpty().map {
+                NotificationProtocolKey.Active(protocolKey(it), it.key, it.postTime)
+            }
+            val statusBarKey = NotificationProtocolKey.statusBarKeyToDismiss(key, active)
+                ?: cached?.statusBarKey
+                ?: return
+            cancelNotification(statusBarKey)
         } catch (_: Exception) {
             // The notification is already gone.
         }
@@ -169,7 +178,7 @@ class AirBridgeNotificationListener : NotificationListenerService() {
     }
 
     private fun protocolKey(sbn: StatusBarNotification): String =
-        "${sbn.packageName}|${sbn.tag.orEmpty()}|${sbn.id}".take(256)
+        NotificationProtocolKey.of(sbn.packageName, sbn.tag, sbn.id)
 
     companion object {
         private const val MAX_CACHE = 200
