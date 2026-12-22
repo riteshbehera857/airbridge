@@ -5,13 +5,17 @@ package dev.airbridge.core
  * Android uses for the same notification.
  */
 object NotificationProtocolKey {
-    private const val MAX_LENGTH = 256
+    private const val MAX_BYTES = 256
 
     /** A notification showing on the phone. */
     data class Active(val protocolKey: String, val statusBarKey: String, val postTime: Long)
 
+    /**
+     * The key for a notification, cut to the 256 UTF-8 bytes the payloads accept. The id is at
+     * the end, so cutting can drop it, and an app's notifications with long tags can share a key.
+     */
     fun of(packageName: String, tag: String?, id: Int): String =
-        "$packageName|${tag.orEmpty()}|$id".take(MAX_LENGTH)
+        truncateUtf8("$packageName|${tag.orEmpty()}|$id", MAX_BYTES)
 
     /**
      * The Android key to cancel when the peer dismisses [protocolKey], or null when that

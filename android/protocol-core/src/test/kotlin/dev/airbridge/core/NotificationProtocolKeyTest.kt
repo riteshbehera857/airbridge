@@ -6,6 +6,9 @@ import org.junit.jupiter.api.Test
 
 class NotificationProtocolKeyTest {
 
+    /** 3 UTF-8 bytes per character, so a key with it is under 256 characters but over 256 bytes. */
+    private val longNonAsciiTag = "\u754C".repeat(100)
+
     private fun active(
         packageName: String,
         tag: String?,
@@ -65,6 +68,40 @@ class NotificationProtocolKeyTest {
             showing.single().statusBarKey,
             NotificationProtocolKey.statusBarKeyToDismiss(key, showing, null)
         )
+    }
+
+    @Test
+    fun `notification with a long non-ASCII tag can be posted`() {
+        val key = NotificationProtocolKey.of("com.example.chat", longNonAsciiTag, 3)
+
+        assertEquals(key, NotificationPostPayload(key, "Chat", "", "", 0, false).key)
+    }
+
+    @Test
+    fun `notification with a long non-ASCII tag can be dismissed`() {
+        val key = NotificationProtocolKey.of("com.example.chat", longNonAsciiTag, 3)
+
+        assertEquals(key, NotificationDismissPayload(key).key)
+    }
+
+    @Test
+    fun `cutting a key does not split a character`() {
+        // 4 UTF-8 bytes and a surrogate pair each. 59 end at byte 253, so a 60th would not fit.
+        val emoji = "\uD83D\uDE00"
+
+        assertEquals(
+            "com.example.chat|" + emoji.repeat(59),
+            NotificationProtocolKey.of("com.example.chat", emoji.repeat(100), 3)
+        )
+    }
+
+    @Test
+    fun `key of exactly 256 bytes is not cut`() {
+        val tag = "\u754C".repeat(79)
+        val key = NotificationProtocolKey.of("com.example.chat", tag, 3)
+
+        assertEquals("com.example.chat|$tag|3", key)
+        assertEquals(256, key.toByteArray().size)
     }
 
     @Test
