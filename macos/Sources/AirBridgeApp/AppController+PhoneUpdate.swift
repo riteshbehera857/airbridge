@@ -36,14 +36,13 @@ extension AppController {
     }
 
     /// `peerId` is `nil` for Bluetooth, where neither packet belongs.
-    func handlePhoneUpdateStatus(_ report: UpdateStatusPayload, from peerId: UUID?) {
-        guard peerId != nil else { return }
+    func handlePhoneUpdateStatus(_ report: UpdateStatusPayload) {
         phoneUpdate.apply(report)
     }
 
     /// Sends the bundled APK under the transfer ID the phone chose, and only to that phone.
-    func handlePhoneUpdateRequest(_ request: UpdateRequestPayload, from peerId: UUID?) {
-        guard let peerId, peerId == fileLinkPeerId,
+    func handlePhoneUpdateRequest(_ request: UpdateRequestPayload, from peerId: UUID) {
+        guard peerId == fileLinkPeerId,
               let package = phoneUpdate.accept(request)
         else { return }
         sendFiles([package.apkURL], transferId: request.transferId)

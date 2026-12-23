@@ -915,7 +915,7 @@ final class AppController: ObservableObject {
     /// link the envelope arrived on (LAN socket, BLE notifications or relay).
     private func dispatch(
         _ envelope: ControlEnvelope,
-        from peerId: UUID?,
+        from peerId: UUID,
         reply: (ControlEnvelope) async throws -> Void
     ) async throws {
         guard seenEnvelopeIds.insert(envelope.id).inserted else { return }
@@ -970,7 +970,7 @@ final class AppController: ObservableObject {
         case .pairAccept, .pairReject:
             break
         case .updateStatus(let payload):
-            handlePhoneUpdateStatus(payload, from: peerId)
+            handlePhoneUpdateStatus(payload)
         case .updateRequest(let payload):
             handlePhoneUpdateRequest(payload, from: peerId)
         case .updateOffer:
@@ -1302,8 +1302,8 @@ final class AppController: ObservableObject {
             onDisconnected: { [weak self] in
                 Task { @MainActor in self?.handleOffLanDisconnected(via: .bluetooth) }
             },
-            onEnvelope: { [weak self] envelope, _ in
-                Task { @MainActor in await self?.dispatchOffLan(envelope, from: nil) }
+            onEnvelope: { [weak self] envelope, peer in
+                Task { @MainActor in await self?.dispatchOffLan(envelope, from: peer.deviceId) }
             },
             onBinaryPayload: { [weak self] data, peer in
                 Task { @MainActor in
@@ -1670,7 +1670,7 @@ final class AppController: ObservableObject {
     }
 
     /// Handles a Continuity envelope that arrived over BLE or the relay.
-    private func dispatchOffLan(_ envelope: ControlEnvelope, from peerId: UUID?) async {
+    private func dispatchOffLan(_ envelope: ControlEnvelope, from peerId: UUID) async {
         do {
             try await dispatch(envelope, from: peerId) { [weak self] reply in
                 guard let self else { throw AppError.notConnected }
