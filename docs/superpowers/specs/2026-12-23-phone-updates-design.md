@@ -104,6 +104,12 @@ targets now. The level rises with new Android versions, and Android also asks ag
 updates made in quick succession. Whenever it asks, the phone shows the system prompt, or a
 notification that opens it.
 
+Google Play Protect is separate from that prompt and the app cannot control it. On a phone with Play
+Protect it can offer to scan a build it has not seen, even when Android asks nothing; on the test
+emulator it did so for every build. The user picks **Scan app**, which sends the APK to Google, or
+**More details** then **Install without scanning**. **Don't install app** ends as
+`install_cancelled`.
+
 ## 7. Failures
 
 | Code | The phone says |
@@ -154,6 +160,7 @@ it is the same trust the Mac already has when the app is installed from it over 
 - Schema, golden vectors and payload validation on both platforms.
 - Unit tests for the phone's state rules and every check, and for the Mac's offer and request rules.
 - A test of the bundling script with and without an APK.
-- By hand on an emulator, with a test program playing the Mac: first update, second update, install
-  permission refused and granted, a wrong signing key, an older version, an ordinary `.apk`, and the
-  service coming back after the update.
+- By hand on an emulator, with a test program playing the Mac over the LAN path: first and second
+  update, before and after granting the install permission, a wrong signing key, an older version, a
+  file that does not match its offer, an ordinary `.apk`, a cancelled download answered late, a
+  refusal at Play Protect, and the service coming back after the update.

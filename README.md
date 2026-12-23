@@ -215,6 +215,8 @@ cd android && ./gradlew :app:assembleDebug && cd ..
 When the Mac carries a newer build than the phone runs, the phone shows **Update available**, and
 the Mac can start the update too. It goes over Wi-Fi or the relay, never Bluetooth. The first time,
 Android asks you to allow AirBridge to install apps; later updates may install without asking.
+Google Play Protect may still offer to scan a new build: scan it, or choose **More details**, then
+**Install without scanning**.
 
 - The first build with the updater has to be installed by hand (`adb install`, or send the APK to
   the phone and open it).
