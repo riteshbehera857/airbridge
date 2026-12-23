@@ -222,6 +222,8 @@ fun HomeScreen(
             )
         }
 
+        UpdateCard()
+
         if (trustedPeers.isNotEmpty()) {
             if (!batteryExempt) {
                 BackgroundPromptCard(

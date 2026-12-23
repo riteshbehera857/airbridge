@@ -377,6 +377,56 @@
         }
       },
       "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000023\",\"payload\":{\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\",\"status\":\"awaiting_approval\"},\"ts\":1797465600023,\"type\":\"file_fetch_status\",\"v\":1}"
+    },
+    {
+      "name": "update_offer",
+      "type": "update_offer",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000035",
+        "ts": 1797465600035,
+        "type": "update_offer",
+        "payload": {
+          "versionCode": 30781500,
+          "versionName": "0.1.0-20261223.0705",
+          "size": 24906930,
+          "sha256": "5f2c8a1d9e3b47f0a6c4d2e8b1f7093a5c6e8d0b2f4a7c9e1d3b5a7092f4c6e8",
+          "requested": false
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000035\",\"payload\":{\"requested\":false,\"sha256\":\"5f2c8a1d9e3b47f0a6c4d2e8b1f7093a5c6e8d0b2f4a7c9e1d3b5a7092f4c6e8\",\"size\":24906930,\"versionCode\":30781500,\"versionName\":\"0.1.0-20261223.0705\"},\"ts\":1797465600035,\"type\":\"update_offer\",\"v\":1}"
+    },
+    {
+      "name": "update_request",
+      "type": "update_request",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000036",
+        "ts": 1797465600036,
+        "type": "update_request",
+        "payload": {
+          "transferId": "9c1f3e7a-2b4d-4c6e-8a1b-3d5f7a9c1e2b",
+          "sha256": "5f2c8a1d9e3b47f0a6c4d2e8b1f7093a5c6e8d0b2f4a7c9e1d3b5a7092f4c6e8"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000036\",\"payload\":{\"sha256\":\"5f2c8a1d9e3b47f0a6c4d2e8b1f7093a5c6e8d0b2f4a7c9e1d3b5a7092f4c6e8\",\"transferId\":\"9c1f3e7a-2b4d-4c6e-8a1b-3d5f7a9c1e2b\"},\"ts\":1797465600036,\"type\":\"update_request\",\"v\":1}"
+    },
+    {
+      "name": "update_status",
+      "type": "update_status",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000037",
+        "ts": 1797465600037,
+        "type": "update_status",
+        "payload": {
+          "versionCode": 1,
+          "versionName": "0.1.0",
+          "state": "failed",
+          "error": "signature_mismatch"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000037\",\"payload\":{\"error\":\"signature_mismatch\",\"state\":\"failed\",\"versionCode\":1,\"versionName\":\"0.1.0\"},\"ts\":1797465600037,\"type\":\"update_status\",\"v\":1}"
     }
   ]
 }

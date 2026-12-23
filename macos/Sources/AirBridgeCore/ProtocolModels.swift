@@ -204,6 +204,9 @@ public enum PacketType: String, Codable, CaseIterable, Sendable {
     case fileSearchResults = "file_search_results"
     case fileFetchRequest = "file_fetch_request"
     case fileFetchStatus = "file_fetch_status"
+    case updateOffer = "update_offer"
+    case updateRequest = "update_request"
+    case updateStatus = "update_status"
 }
 
 // MARK: - Payload: ping / pong
@@ -1197,6 +1200,9 @@ public enum PacketPayload: Equatable, Sendable {
     case fileSearchResults(FileSearchResultsPayload)
     case fileFetchRequest(FileFetchRequestPayload)
     case fileFetchStatus(FileFetchStatusPayload)
+    case updateOffer(UpdateOfferPayload)
+    case updateRequest(UpdateRequestPayload)
+    case updateStatus(UpdateStatusPayload)
 
     public var type: PacketType {
         switch self {
@@ -1223,6 +1229,9 @@ public enum PacketPayload: Equatable, Sendable {
         case .fileSearchResults: return .fileSearchResults
         case .fileFetchRequest: return .fileFetchRequest
         case .fileFetchStatus: return .fileFetchStatus
+        case .updateOffer: return .updateOffer
+        case .updateRequest: return .updateRequest
+        case .updateStatus: return .updateStatus
         }
     }
 }
@@ -1341,6 +1350,16 @@ extension ControlEnvelope: Codable {
             payload = .fileFetchStatus(
                 try container.decode(FileFetchStatusPayload.self, forKey: .payload)
             )
+        case .updateOffer:
+            payload = .updateOffer(try container.decode(UpdateOfferPayload.self, forKey: .payload))
+        case .updateRequest:
+            payload = .updateRequest(
+                try container.decode(UpdateRequestPayload.self, forKey: .payload)
+            )
+        case .updateStatus:
+            payload = .updateStatus(
+                try container.decode(UpdateStatusPayload.self, forKey: .payload)
+            )
         }
     }
 
@@ -1396,6 +1415,12 @@ extension ControlEnvelope: Codable {
         case .fileFetchRequest(let value):
             try container.encode(value, forKey: .payload)
         case .fileFetchStatus(let value):
+            try container.encode(value, forKey: .payload)
+        case .updateOffer(let value):
+            try container.encode(value, forKey: .payload)
+        case .updateRequest(let value):
+            try container.encode(value, forKey: .payload)
+        case .updateStatus(let value):
             try container.encode(value, forKey: .payload)
         }
     }

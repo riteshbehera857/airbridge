@@ -216,6 +216,9 @@ final class AppController: ObservableObject {
         }
     }
 
+    /// The bundled phone app and what the phone says about it.
+    @Published var phoneUpdate = PhoneUpdateState()
+
     // MARK: Fixed dependencies
 
     let identity: DeviceIdentity
@@ -394,6 +397,7 @@ final class AppController: ObservableObject {
         if clipboardSyncEnabled {
             clipboardMonitor.start()
         }
+        await loadPhoneUpdatePackage()
         lastLanIPv4s = LocalNetworkAddress.allPrivateIPv4s()
         startBrowser()
         startPathMonitor()
@@ -671,6 +675,7 @@ final class AppController: ObservableObject {
             )
             guard install(candidate) === candidate else { return }
             try await dispatch(first, on: candidate)
+            await offerPhoneUpdate { try await connection.send($0) }
             await runControlLoop(candidate)
         } catch {
             connection.close()
@@ -893,6 +898,7 @@ final class AppController: ObservableObject {
             try await connection.send(ControlEnvelope(
                 payload: .ping(PingPayload(nonce: SecureRandom.hexToken(byteCount: 4)))
             ))
+            await offerPhoneUpdate { try await connection.send($0) }
         }
         return session
     }
@@ -900,7 +906,7 @@ final class AppController: ObservableObject {
     // MARK: Dispatch
 
     private func dispatch(_ envelope: ControlEnvelope, on session: ControlSession) async throws {
-        try await dispatch(envelope) { reply in
+        try await dispatch(envelope, from: session.peer.deviceId) { reply in
             try await session.connection.send(reply)
         }
     }
@@ -909,6 +915,7 @@ final class AppController: ObservableObject {
     /// link the envelope arrived on (LAN socket, BLE notifications or relay).
     private func dispatch(
         _ envelope: ControlEnvelope,
+        from peerId: UUID,
         reply: (ControlEnvelope) async throws -> Void
     ) async throws {
         guard seenEnvelopeIds.insert(envelope.id).inserted else { return }
@@ -962,6 +969,12 @@ final class AppController: ObservableObject {
             )
         case .pairAccept, .pairReject:
             break
+        case .updateStatus(let payload):
+            handlePhoneUpdateStatus(payload)
+        case .updateRequest(let payload):
+            handlePhoneUpdateRequest(payload, from: peerId)
+        case .updateOffer:
+            break // Only the Mac offers.
         case .openUrl(let payload):
             guard OpenUrlPayload.isValidHttpUrl(payload.url),
                   let url = URL(string: payload.url)
@@ -1141,7 +1154,16 @@ final class AppController: ObservableObject {
         fetchApprovalHUD.hide()
     }
 
-    private func send(_ payload: PacketPayload) async throws {
+    /// The phone a file sent now would go to.
+    var fileLinkPeerId: UUID? {
+        activeControlSession?.peer.deviceId ?? relayPeer?.deviceId
+    }
+
+    func report(error message: String) {
+        lastError = message
+    }
+
+    func send(_ payload: PacketPayload) async throws {
         try await send(ControlEnvelope(payload: payload))
     }
 
@@ -1280,8 +1302,8 @@ final class AppController: ObservableObject {
             onDisconnected: { [weak self] in
                 Task { @MainActor in self?.handleOffLanDisconnected(via: .bluetooth) }
             },
-            onEnvelope: { [weak self] envelope, _ in
-                Task { @MainActor in await self?.dispatchOffLan(envelope) }
+            onEnvelope: { [weak self] envelope, peer in
+                Task { @MainActor in await self?.dispatchOffLan(envelope, from: peer.deviceId) }
             },
             onBinaryPayload: { [weak self] data, peer in
                 Task { @MainActor in
@@ -1330,12 +1352,12 @@ final class AppController: ObservableObject {
             onDisconnected: { [weak self] in
                 Task { @MainActor in self?.handleOffLanDisconnected(via: .relay) }
             },
-            onEnvelope: { [weak self] envelope, _ in
+            onEnvelope: { [weak self] envelope, peer in
                 Task { @MainActor in
                     if case .fileOffer(let offer) = envelope.payload {
                         self?.relayOfferedTransfers.insert(offer.transferId)
                     }
-                    await self?.dispatchOffLan(envelope)
+                    await self?.dispatchOffLan(envelope, from: peer.deviceId)
                 }
             },
             onBinaryPayload: { [weak self] data, peer in
@@ -1385,6 +1407,9 @@ final class AppController: ObservableObject {
         try? trustStore.updateLastSeen(deviceId: peer.deviceId, at: Self.nowMillis())
         refreshActiveTransport()
         Task { await self.sendLanEndpointHint(via: transport) }
+        if transport == .relay, let relay = relayTransport {
+            Task { await self.offerPhoneUpdate { try await relay.send($0) } }
+        }
     }
 
     private func handleOffLanDisconnected(via transport: ActiveTransport) {
@@ -1645,9 +1670,9 @@ final class AppController: ObservableObject {
     }
 
     /// Handles a Continuity envelope that arrived over BLE or the relay.
-    private func dispatchOffLan(_ envelope: ControlEnvelope) async {
+    private func dispatchOffLan(_ envelope: ControlEnvelope, from peerId: UUID) async {
         do {
-            try await dispatch(envelope) { [weak self] reply in
+            try await dispatch(envelope, from: peerId) { [weak self] reply in
                 guard let self else { throw AppError.notConnected }
                 try await self.sendOffLan(reply)
             }
@@ -2512,12 +2537,12 @@ final class AppController: ObservableObject {
         return nil
     }
 
-    func sendFiles(_ urls: [URL]) {
+    func sendFiles(_ urls: [URL], transferId: UUID? = nil) {
         guard !urls.isEmpty else { return }
-        Task { await self.sendFilesTask(urls) }
+        Task { await self.sendFilesTask(urls, transferId: transferId ?? UUID()) }
     }
 
-    private func sendFilesTask(_ urls: [URL]) async {
+    private func sendFilesTask(_ urls: [URL], transferId: UUID) async {
         var files: [OfferedFile] = []
         var urlByFileId: [UUID: URL] = [:]
 
@@ -2542,7 +2567,6 @@ final class AppController: ObservableObject {
             return
         }
 
-        let transferId = UUID()
         let title = files.count == 1 ? files[0].name : "\(files.count) files"
         let totalBytes = files.reduce(Int64(0)) { $0 + $1.size }
         upsertTransfer(
