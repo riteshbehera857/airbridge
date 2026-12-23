@@ -209,8 +209,14 @@ Build the Android app first; `build-app.sh` then puts it inside `AirBridge.app`:
 
 ```sh
 cd android && ./gradlew :app:assembleDebug && cd ..
-./macos/scripts/build-app.sh
+CODESIGN_IDENTITY="<your signing identity>" ./macos/scripts/build-app.sh
 ```
+
+Then quit AirBridge, replace the installed app with `macos/build/AirBridge.app` and open it again;
+the Mac reads the bundled build when it starts. Sign with the same identity every time
+(`security find-identity -v -p codesigning` lists them). Without `CODESIGN_IDENTITY` each build is
+signed ad hoc, so macOS treats it as a different app, and the keychain prompt that follows puts the
+pairing at risk.
 
 When the Mac carries a newer build than the phone runs, the phone shows **Update available**, and
 the Mac can start the update too. It goes over Wi-Fi or the relay, never Bluetooth. The first time,
