@@ -145,6 +145,8 @@ struct SettingsView: View {
                 }
             }
 
+            PhoneUpdateSection()
+
             Section("This Mac") {
                 LabeledContent("Name", value: controller.deviceName)
                 LabeledContent("Device ID") {

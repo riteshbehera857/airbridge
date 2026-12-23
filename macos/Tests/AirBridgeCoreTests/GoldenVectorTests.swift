@@ -41,7 +41,7 @@ struct GoldenVectorTests {
     func controlPacketVectors() throws {
         let file = try TestSupport.loadJSON(ControlVectorFile.self, named: "control_packets.json")
         #expect(file.protocolVersion == 1)
-        #expect(file.vectors.count == 23)
+        #expect(file.vectors.count == 26)
         #expect(PacketType.allCases.count == file.vectors.count)
 
         for vector in file.vectors {

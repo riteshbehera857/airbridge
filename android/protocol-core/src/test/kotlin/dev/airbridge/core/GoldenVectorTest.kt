@@ -87,7 +87,7 @@ class GoldenVectorTest {
     fun controlPacketVectors() {
         val file = load(ControlVectorFile.serializer(), "control_packets.json")
         assertEquals(1, file.protocolVersion)
-        assertEquals(23, file.vectors.size)
+        assertEquals(26, file.vectors.size)
         assertEquals(
             PacketType.entries.toSet(),
             file.vectors.map { it.envelope.type }.toSet(),

@@ -52,6 +52,9 @@ cp "${BINARY_PATH}" "${APP_BUNDLE}/Contents/MacOS/AirBridgeApp"
 cp "${INFO_PLIST}" "${APP_BUNDLE}/Contents/Info.plist"
 chmod +x "${APP_BUNDLE}/Contents/MacOS/AirBridgeApp"
 
+# The phone app built from the same sources, if there is one. Before signing, which seals it.
+"${SCRIPT_DIR}/embed-phone-apk.sh" "${APP_BUNDLE}/Contents/Resources"
+
 IDENTITY="${CODESIGN_IDENTITY:--}"
 echo "Signing with identity '${IDENTITY}'..."
 codesign --force --deep --sign "${IDENTITY}" "${APP_BUNDLE}"

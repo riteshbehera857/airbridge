@@ -408,7 +408,16 @@ enum class PacketType(val wire: String) {
     FILE_FETCH_REQUEST("file_fetch_request"),
 
     @SerialName("file_fetch_status")
-    FILE_FETCH_STATUS("file_fetch_status");
+    FILE_FETCH_STATUS("file_fetch_status"),
+
+    @SerialName("update_offer")
+    UPDATE_OFFER("update_offer"),
+
+    @SerialName("update_request")
+    UPDATE_REQUEST("update_request"),
+
+    @SerialName("update_status")
+    UPDATE_STATUS("update_status");
 
     companion object {
         fun fromWire(wire: String): PacketType? = entries.firstOrNull { it.wire == wire }
@@ -1269,6 +1278,9 @@ internal fun serializerFor(type: PacketType): KSerializer<out PacketPayload> = w
     PacketType.FILE_SEARCH_RESULTS -> FileSearchResultsPayload.serializer()
     PacketType.FILE_FETCH_REQUEST -> FileFetchRequestPayload.serializer()
     PacketType.FILE_FETCH_STATUS -> FileFetchStatusPayload.serializer()
+    PacketType.UPDATE_OFFER -> UpdateOfferPayload.serializer()
+    PacketType.UPDATE_REQUEST -> UpdateRequestPayload.serializer()
+    PacketType.UPDATE_STATUS -> UpdateStatusPayload.serializer()
 }
 
 internal object ControlEnvelopeSerializer : KSerializer<ControlEnvelope> {

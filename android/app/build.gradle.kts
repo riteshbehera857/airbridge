@@ -1,8 +1,27 @@
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+
 plugins {
     id("com.android.application")
     kotlin("android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// Updates from the paired Mac need a version that rises with every build, from any branch:
+// seconds since 2026-01-01T00:00:00Z. SOURCE_DATE_EPOCH or -Pairbridge.versionCode pin it.
+val buildSeconds = providers.environmentVariable("SOURCE_DATE_EPOCH")
+    .map { it.toLong() }
+    .getOrElse(System.currentTimeMillis() / 1000)
+val buildVersionCode = providers.gradleProperty("airbridge.versionCode")
+    .map { it.toInt() }
+    .getOrElse((buildSeconds - 1_767_225_600).coerceAtLeast(1).toInt())
+val buildVersionName = "0.1.0-" + DateTimeFormatter.ofPattern("yyyyMMdd.HHmm")
+    .withZone(ZoneOffset.UTC)
+    .format(Instant.ofEpochSecond(buildSeconds))
+
+// -Pairbridge.updater=false leaves out installing updates and the permissions it needs.
+val updater = providers.gradleProperty("airbridge.updater").map { it.toBoolean() }.getOrElse(true)
 
 android {
     namespace = "dev.airbridge.app"
@@ -12,8 +31,16 @@ android {
         applicationId = "dev.airbridge.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = buildVersionCode
+        versionName = buildVersionName
+    }
+
+    sourceSets {
+        getByName("main").kotlin.srcDir(if (updater) "src/updater/kotlin" else "src/noupdater/kotlin")
+        if (updater) {
+            getByName("debug").manifest.srcFile("src/updater/AndroidManifest.xml")
+            getByName("release").manifest.srcFile("src/updater/AndroidManifest.xml")
+        }
     }
 
     buildTypes {

@@ -27,6 +27,8 @@ that only ever sees encrypted traffic, or to Bluetooth LE (see
   one. You talk through the phone or its headset; the Mac can't carry call audio, because neither
   Android nor macOS lets a regular app do that (see [PROTOCOL.md](PROTOCOL.md#84-calls)).
 - **Battery indicator** for the connected peer.
+- **Phone updates without USB**: the Mac app carries the matching phone app and hands it to the
+  paired phone (see [Updating the phone](#updating-the-phone)).
 
 ## Monorepo layout
 
@@ -200,6 +202,27 @@ open macos/build/AirBridge.app
 Move `macos/build/AirBridge.app` to `/Applications` for persistent Launch at Login and Finder
 Services registration. Set `CODESIGN_IDENTITY` to sign with a Developer ID instead of ad-hoc
 signing.
+
+#### Updating the phone
+
+Build the Android app first; `build-app.sh` then puts it inside `AirBridge.app`:
+
+```sh
+cd android && ./gradlew :app:assembleDebug && cd ..
+./macos/scripts/build-app.sh
+```
+
+When the Mac carries a newer build than the phone runs, the phone shows **Update available**, and
+the Mac can start the update too. It goes over Wi-Fi or the relay, never Bluetooth. The first time,
+Android asks you to allow AirBridge to install apps; later updates may install without asking.
+
+- The first build with the updater has to be installed by hand (`adb install`, or send the APK to
+  the phone and open it).
+- Android only accepts an update signed with the key of the installed app, so build on the same
+  computer each time.
+- `versionCode` is taken from the build time, so every build is newer than the last. Pin it with
+  `-Pairbridge.versionCode=N` or `SOURCE_DATE_EPOCH`.
+- `-Pairbridge.updater=false` leaves the installer and its permissions out of the Android app.
 
 ## Protocol
 

@@ -55,6 +55,7 @@ struct MenuBarPopoverView: View {
                 if let error = controller.lastError {
                     errorBanner(error)
                 }
+                PhoneUpdateBanner()
                 tabBar
             }
             .padding(.horizontal, 14)

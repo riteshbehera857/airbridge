@@ -56,6 +56,8 @@ import dev.airbridge.app.transport.ContinuityTransport
 import dev.airbridge.app.transport.RelayClientTransport
 import dev.airbridge.app.transport.RelayTransportException
 import dev.airbridge.app.ui.MainActivity
+import dev.airbridge.app.update.UpdateLink
+import dev.airbridge.app.update.Updates
 import dev.airbridge.app.util.truncateUtf8
 import dev.airbridge.core.AcceptedFile
 import dev.airbridge.core.AirBridgeDefaults
@@ -94,6 +96,7 @@ import dev.airbridge.core.PacketPayload
 import dev.airbridge.core.PairRejectPayload
 import dev.airbridge.core.PairRejectReason
 import dev.airbridge.core.PairRequestPayload
+import dev.airbridge.core.OfferClaim
 import dev.airbridge.core.PeerVerification
 import dev.airbridge.core.PingPayload
 import dev.airbridge.core.PongPayload
@@ -106,6 +109,7 @@ import dev.airbridge.core.TlsClient
 import dev.airbridge.core.TlsConnection
 import dev.airbridge.core.TlsServer
 import dev.airbridge.core.TrustedPeer
+import dev.airbridge.core.UpdateOfferPayload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -180,6 +184,9 @@ class AirBridgeService : Service() {
     private var relayTransport: RelayClientTransport? = null
     private var blePeer: TrustedPeer? = null
     private var relayPeer: TrustedPeer? = null
+
+    /** Installs updates the Mac delivers; `null` in a build made without the updater. */
+    private val updates by lazy { Updates.get(this) }
     private var relayTargetPeerId: String? = null
     private var relayTargetUrl: String? = null
     private val continuityInbox = Channel<Pair<ControlEnvelope, ContinuityTransport>>(
@@ -319,6 +326,7 @@ class AirBridgeService : Service() {
         server = null
         localPort = null
         synchronized(sessionLock) {
+            session?.let { updates?.onLinkLost(it) }
             session?.connection?.close()
             session = null
         }
@@ -640,6 +648,10 @@ class AirBridgeService : Service() {
                 onProgress = { written ->
                     val transferId = activeTransferId ?: return@receiveFile
                     if (transferId in cancelledTransfers) return@receiveFile
+                    if (updates?.isDownload(transferId) == true) {
+                        updates?.onProgress(transferId, written)
+                        return@receiveFile
+                    }
                     if (offerPurposes[transferId] == FileTransferPurpose.CLIPBOARD_IMAGE) {
                         return@receiveFile
                     }
@@ -655,6 +667,17 @@ class AirBridgeService : Service() {
 
             if (received.transferId in cancelledTransfers) {
                 runCatching { Files.deleteIfExists(received.path) }
+                return
+            }
+
+            if (updates?.isDownload(received.transferId) == true) {
+                finishUpdateDownload(
+                    transferId = received.transferId,
+                    fileId = received.fileId,
+                    file = received.path.toFile(),
+                    sha256 = received.sha256,
+                    overRelay = false
+                )
                 return
             }
 
@@ -724,6 +747,12 @@ class AirBridgeService : Service() {
             ) {
                 return
             }
+            val failedId = activeTransferId
+            if (failedId != null && updates?.isDownload(failedId) == true) {
+                forgetUpdateDownload(failedId)
+                updates?.onDownloadFailed(failedId)
+                return
+            }
             if (activeTransferId != null) {
                 incomingCompletedBytes.remove(activeTransferId)
                 incomingTrackers.remove(activeTransferId)
@@ -787,6 +816,7 @@ class AirBridgeService : Service() {
     }
 
     private fun clearSession(candidate: ControlSession) {
+        updates?.onLinkLost(candidate)
         synchronized(sessionLock) {
             if (session === candidate) {
                 session = null
@@ -1026,6 +1056,7 @@ class AirBridgeService : Service() {
             onDisconnected = {
                 val removedId = relayPeer?.deviceId
                 relayPeer = null
+                relayTransport?.let { updates?.onLinkLost(it) }
                 activeOutgoingRelayTransfers.clear()
                 failPendingRelayPongs(RelayTransportException("Relay disconnected"))
                 if (removedId != null && blePeer?.deviceId != removedId) {
@@ -1063,6 +1094,7 @@ class AirBridgeService : Service() {
         relayPeer = null
         relayTargetUrl = null
         relayTargetPeerId = null
+        updates?.onLinkLost(transport)
         Log.i(TAG, "Relay: $reason")
         transport.stop()
     }
@@ -1213,7 +1245,8 @@ class AirBridgeService : Service() {
             .toSet()
         return activeOutgoingRelayTransfers.any { it in activeIds || outgoingFiles.containsKey(it) } ||
             relayOfferedTransfers.any {
-                it in activeIds || offerPurposes[it] == FileTransferPurpose.CLIPBOARD_IMAGE
+                it in activeIds || offerPurposes[it] == FileTransferPurpose.CLIPBOARD_IMAGE ||
+                    updates?.isDownload(it) == true
             }
     }
 
@@ -1411,7 +1444,12 @@ class AirBridgeService : Service() {
             is CallActionPayload -> callMonitor?.handleAction(payload.action)
             is OpenUrlPayload -> handleOpenUrl(payload)
             is RingDevicePayload -> handleRingDevice(payload)
-            is FileOfferPayload -> handleFileOffer(payload)
+            is FileOfferPayload -> handleFileOffer(
+                payload,
+                controlSession?.peer?.deviceId ?: continuity?.activePeer?.deviceId
+            )
+
+            is UpdateOfferPayload -> handleUpdateOffer(payload, controlSession, continuity)
             is FileAcceptPayload ->
                 pendingResponses.remove(payload.transferId)?.complete(payload)
 
@@ -1791,7 +1829,26 @@ class AirBridgeService : Service() {
 
     // MARK: Files
 
-    private suspend fun handleFileOffer(offer: FileOfferPayload) {
+    private suspend fun handleFileOffer(offer: FileOfferPayload, senderId: String?) {
+        // Only the download this phone asked that Mac for counts as an update (PROTOCOL §8.6).
+        when (senderId?.let { updates?.claim(it, offer) }) {
+            OfferClaim.ACCEPT -> {
+                acceptUpdateDownload(offer)
+                return
+            }
+
+            OfferClaim.REJECT -> {
+                sendFileResponse(
+                    FileRejectPayload(offer.transferId, FileRejectReason.ERROR),
+                    offer.transferId
+                )
+                relayOfferedTransfers.remove(offer.transferId)
+                yieldRelayIfIdle()
+                return
+            }
+
+            else -> Unit
+        }
         if (offer.purpose == FileTransferPurpose.CLIPBOARD_IMAGE) {
             handleClipboardImageOffer(offer)
             return
@@ -1822,6 +1879,67 @@ class AirBridgeService : Service() {
         if (container.preferences.autoAcceptTrustedFiles.value) {
             acceptFileOffer(offer.transferId)
         }
+    }
+
+    // MARK: Updates
+
+    /** Updates are offered over LAN and relay only; Bluetooth could not carry the file. */
+    private fun handleUpdateOffer(
+        offer: UpdateOfferPayload,
+        controlSession: ControlSession?,
+        continuity: ContinuityTransport?
+    ) {
+        val updater = updates ?: return
+        val link = if (controlSession != null) {
+            UpdateLink(controlSession, controlSession.peer.deviceId) { payload ->
+                sendPayload(payload, controlSession)
+            }
+        } else {
+            val relay = continuity?.takeIf { it === relayTransport } ?: return
+            val peer = relay.activePeer ?: return
+            UpdateLink(relay, peer.deviceId) { payload -> relay.send(ControlEnvelope.create(payload)) }
+        }
+        updater.onOffer(link, offer)
+    }
+
+    /** The update is taken without asking and is not listed among received files. */
+    private suspend fun acceptUpdateDownload(offer: FileOfferPayload) {
+        cancelledTransfers.remove(offer.transferId)
+        offerPurposes[offer.transferId] = offer.purpose
+        pendingOffers[offer.transferId] = offer
+        container.fileTransferService.registerOffer(offer)
+        relayFileReceiver.registerOffer(offer)
+        acceptFileOffer(offer.transferId)
+    }
+
+    private suspend fun finishUpdateDownload(
+        transferId: String,
+        fileId: String,
+        file: File,
+        sha256: String,
+        overRelay: Boolean
+    ) {
+        // Acknowledged first: installing replaces this process.
+        val complete = FileCompletePayload(
+            transferId = transferId,
+            fileId = fileId,
+            ok = true,
+            sha256 = sha256
+        )
+        if (overRelay) runCatching { sendRelayPayload(complete) } else sendPayload(complete)
+        forgetUpdateDownload(transferId)
+        updates?.onDownloaded(transferId, file)
+    }
+
+    private fun forgetUpdateDownload(transferId: String) {
+        pendingOffers.remove(transferId)
+        offerPurposes.remove(transferId)
+        container.fileTransferService.unregisterOffer(transferId)
+        runCatching { relayFileReceiver.unregisterOffer(UUID.fromString(transferId)) }
+        relayOfferedTransfers.remove(transferId)
+        incomingCompletedBytes.remove(transferId)
+        incomingTrackers.remove(transferId)
+        yieldRelayIfIdle()
     }
 
     private suspend fun handleClipboardImageOffer(offer: FileOfferPayload) {
@@ -2002,6 +2120,7 @@ class AirBridgeService : Service() {
         if (current?.state == TransferState.COMPLETED) return
 
         cancelledTransfers.add(transferId)
+        updates?.onTransferCancelled(transferId)
         activeTransferJobs.remove(transferId)?.cancel()
         activeIncomingConnections.remove(transferId)?.let { runCatching { it.close() } }
         pendingResponses.remove(transferId)?.cancel()
@@ -2404,8 +2523,9 @@ class AirBridgeService : Service() {
         val transferId = chunk.transferId.toString()
         if (transferId in cancelledTransfers) return
         val isClipboardImage = offerPurposes[transferId] == FileTransferPurpose.CLIPBOARD_IMAGE
+        val isUpdate = updates?.isDownload(transferId) == true
         try {
-            val tracker = if (isClipboardImage) {
+            val tracker = if (isClipboardImage || isUpdate) {
                 null
             } else {
                 val total = container.state.transfers.value
@@ -2422,6 +2542,7 @@ class AirBridgeService : Service() {
                 chunk,
                 container.incomingDirectory.toPath()
             )
+            if (isUpdate) updates?.onProgress(transferId, chunk.offset + chunk.data.size)
             if (tracker != null) {
                 val base = incomingCompletedBytes[transferId] ?: 0L
                 tracker.update(base + chunk.offset + chunk.data.size, force = chunk.isLastChunk)
@@ -2430,6 +2551,17 @@ class AirBridgeService : Service() {
 
             if (transferId in cancelledTransfers) {
                 runCatching { Files.deleteIfExists(completed.path) }
+                return
+            }
+
+            if (isUpdate) {
+                finishUpdateDownload(
+                    transferId = transferId,
+                    fileId = completed.fileId.toString(),
+                    file = completed.path.toFile(),
+                    sha256 = completed.sha256,
+                    overRelay = true
+                )
                 return
             }
 
@@ -2484,6 +2616,7 @@ class AirBridgeService : Service() {
             finishRelayTransferIfComplete(transferId)
         } catch (error: Exception) {
             if (transferId in cancelledTransfers) return
+            if (isUpdate) updates?.onDownloadFailed(transferId)
             val message = error.message ?: "File transfer failed"
             container.state.setError(message)
             container.state.updateTransfer(transferId) {
