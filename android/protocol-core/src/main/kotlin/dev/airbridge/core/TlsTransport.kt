@@ -330,19 +330,23 @@ class TlsServer(
             backlog,
             InetAddress.getByName(bindHost)
         ) as SSLServerSocket
-        serverSocket.sslParameters = sslParameters().apply { needClientAuth = true }
+        serverSocket.sslParameters = serverParameters()
     }
 
     val port: Int get() = serverSocket.localPort
 
     fun accept(handshakeTimeoutMillis: Int = 10_000): TlsConnection {
         val socket = serverSocket.accept() as SSLSocket
+        // Android does not hand the server socket's ALPN list on to the sockets it accepts.
+        socket.sslParameters = serverParameters()
         return TlsConnection.establish(socket, handshakeTimeoutMillis)
     }
 
     override fun close() {
         serverSocket.close()
     }
+
+    private fun serverParameters() = sslParameters().apply { needClientAuth = true }
 }
 
 // MARK: - Client
