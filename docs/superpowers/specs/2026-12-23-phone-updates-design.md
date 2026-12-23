@@ -163,4 +163,6 @@ it is the same trust the Mac already has when the app is installed from it over 
 - By hand on an emulator, with a test program playing the Mac over the LAN path: first and second
   update, before and after granting the install permission, a wrong signing key, an older version, a
   file that does not match its offer, an ordinary `.apk`, a cancelled download answered late, a
-  refusal at Play Protect, and the service coming back after the update.
+  refusal at Play Protect, and the service coming back after the update. Android's own prompt, forced
+  with a test build that targeted a much lower API level, was cancelled from the notification and
+  accepted from the open app. The test image did not ask for a build targeting API 34.
