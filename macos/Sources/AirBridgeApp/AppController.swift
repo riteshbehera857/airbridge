@@ -43,17 +43,27 @@ final class AppController: ObservableObject {
         static let remoteFileSearchEnabled = "remoteFileSearchEnabled"
         static let remoteFetchRequiresApproval = "remoteFetchRequiresApproval"
         static let searchableDirectories = "searchableDirectories"
+        static let fullStorageAccessEnabled = "fullStorageAccessEnabled"
+        static let storageWriteEnabled = "storageWriteEnabled"
+        static let macRemotePolicy = "macRemotePolicy"
     }
 
     private static let missingRelayURLError = "Set a Relay URL in Settings first"
     private static let maxClipboardHistoryItems = 15
     private static let otpExpirySeconds: TimeInterval = 180
     private static let maxClipboardCacheImages = 25
-    // With 768 KiB relay chunks: 3 chunks per window (2.25 MiB), 4 windows in flight (9 MiB).
-    private static let relayWindowChunks = 3
-    private static let relayMaxInFlightWindows = 4
+    // With 960 KiB relay chunks: 4 chunks per window (3.75 MiB), 3 windows in flight (11.25 MiB).
+    private static let relayWindowChunks = 4
+    private static let relayMaxInFlightWindows = 3
+    private static let transferRetryDelays: [Duration] = [
+        .milliseconds(1500),
+        .seconds(3),
+        .seconds(5)
+    ]
+    private static let maxConcurrentLanFiles = 2
     private static let relayPongTimeout: Duration = .seconds(45)
     private static let fetchApprovalTimeout: TimeInterval = 60
+    private static let remoteApprovalTimeout: TimeInterval = 60
 
     private final class RelayPongWaiter {
         var resolved = false
@@ -97,6 +107,18 @@ final class AppController: ObservableObject {
         let url: URL
         let fileName: String
         let detail: String
+    }
+
+    private enum PendingRemoteOperation {
+        case systemControl(RemoteSystemCommand)
+        case action(ResolvedRemoteAction)
+    }
+
+    private struct PendingRemoteApproval {
+        let requestId: UUID
+        let title: String
+        let detail: String
+        let operation: PendingRemoteOperation
     }
 
     // MARK: Published state
@@ -216,6 +238,24 @@ final class AppController: ObservableObject {
         }
     }
 
+    @Published var fullStorageAccessEnabled: Bool {
+        didSet { defaults.set(fullStorageAccessEnabled, forKey: PreferenceKey.fullStorageAccessEnabled) }
+    }
+
+    @Published var storageWriteEnabled: Bool {
+        didSet { defaults.set(storageWriteEnabled, forKey: PreferenceKey.storageWriteEnabled) }
+    }
+
+    @Published var macRemotePolicy: MacRemotePolicyConfig {
+        didSet {
+            guard macRemotePolicy != oldValue else { return }
+            persistMacRemotePolicy()
+            pushRemoteCapabilitiesIfConnected()
+        }
+    }
+
+    @Published private(set) var accessibilityGranted: Bool = false
+
     // MARK: Fixed dependencies
 
     let identity: DeviceIdentity
@@ -245,6 +285,10 @@ final class AppController: ObservableObject {
     private let fetchApprovalHUD = FetchApprovalHUD()
     private var pendingFetchApprovals: [PendingFetchApproval] = []
     private var fetchApprovalTimeouts: [UUID: Task<Void, Never>] = [:]
+    private let remoteExecutor = MacRemoteExecutor()
+    private let remoteApprovalHUD = RemoteApprovalHUD()
+    private var pendingRemoteApprovals: [PendingRemoteApproval] = []
+    private var remoteApprovalTimeouts: [UUID: Task<Void, Never>] = [:]
     private let defaults: UserDefaults
     private let searchResultCache = SearchResultCache()
     /// One per phone: call log IDs and times mean nothing across phones.
@@ -261,6 +305,7 @@ final class AppController: ObservableObject {
     private var pendingPairConnection: TLSConnection?
     private var pendingPairToken: String?
     private var pendingOffers: [UUID: FileOfferPayload] = [:]
+    private var transferDestinationDirectories: [UUID: URL] = [:]
     private var outgoingResponses: [UUID: OutgoingResponse] = [:]
     private var outgoingPendingFiles: [UUID: Set<UUID>] = [:]
     private var relayOfferedTransfers: Set<UUID> = []
@@ -268,10 +313,12 @@ final class AppController: ObservableObject {
     private var clipboardImageTransferIds: Set<UUID> = []
     private var outgoingClipboardImageTransfers: Set<UUID> = []
     private var activeTransferTasks: [UUID: Task<Void, Never>] = [:]
-    private var activeTransferConnections: [UUID: TLSConnection] = [:]
+    private var activeTransferConnections: [UUID: [UUID: TLSConnection]] = [:]
     private var cancelledTransferIds: Set<UUID> = []
     private var lastProgressUpdateAt: [UUID: Date] = [:]
     private var relayIncomingBytes: [UUID: [UUID: Int64]] = [:]
+    private var lanIncomingBytes: [UUID: [UUID: Int64]] = [:]
+    private var lanOutgoingBytes: [UUID: [UUID: Int64]] = [:]
     private let progressThrottleInterval: TimeInterval = 0.15
     private var seenEnvelopeIds: Set<UUID> = []
     private var resolvedEndpoints: [UUID: ServiceResolver.Endpoint] = [:]
@@ -362,6 +409,10 @@ final class AppController: ObservableObject {
             defaults.object(forKey: PreferenceKey.remoteFileSearchEnabled) as? Bool ?? true
         self.remoteFetchRequiresApproval =
             defaults.object(forKey: PreferenceKey.remoteFetchRequiresApproval) as? Bool ?? false
+        self.fullStorageAccessEnabled =
+            defaults.object(forKey: PreferenceKey.fullStorageAccessEnabled) as? Bool ?? true
+        self.storageWriteEnabled =
+            defaults.object(forKey: PreferenceKey.storageWriteEnabled) as? Bool ?? true
         if let storedSearchableDirectories = defaults.stringArray(
             forKey: PreferenceKey.searchableDirectories
         ) {
@@ -378,6 +429,13 @@ final class AppController: ObservableObject {
             self.searchableDirectories = Self.defaultSearchableDirectories()
         }
         self.relayURL = defaults.string(forKey: PreferenceKey.relayURL) ?? ""
+        if let rawPolicy = defaults.data(forKey: PreferenceKey.macRemotePolicy),
+           let decodedPolicy = try? JSONDecoder().decode(MacRemotePolicyConfig.self, from: rawPolicy) {
+            self.macRemotePolicy = decodedPolicy
+        } else {
+            self.macRemotePolicy = MacRemotePolicyConfig()
+        }
+        self.accessibilityGranted = remoteExecutor.isAccessibilityGranted()
         if let rawMode = defaults.string(forKey: PreferenceKey.transportMode),
            let mode = TransportMode(rawValue: rawMode) {
             self.transportMode = mode
@@ -399,6 +457,8 @@ final class AppController: ObservableObject {
     func start() async {
         guard !started else { return }
         started = true
+        fileTransferService.pruneStalePartials()
+        RelayFileReceiver.pruneStalePartials(in: clipboardCacheDirectory)
         refreshLaunchAtLoginStatus()
         refreshTelHandler()
         notificationBridge.start()
@@ -710,6 +770,7 @@ final class AppController: ObservableObject {
             activeControlSession = candidate
         }
         connectionDidChange()
+        pushRemoteCapabilities(via: .lan)
         Task {
             try? await candidate.connection.send(
                 ControlEnvelope(payload: .missedCallsRequest(self.missedCallTracker(for: candidate.peer.deviceId).request()))
@@ -854,6 +915,7 @@ final class AppController: ObservableObject {
             peerName = peer.name
         } else {
             clearFetchApprovals()
+            clearRemoteApprovals()
             if started {
                 stopRingingPeerState()
                 status = .searching
@@ -933,7 +995,7 @@ final class AppController: ObservableObject {
     // MARK: Dispatch
 
     private func dispatch(_ envelope: ControlEnvelope, on session: ControlSession) async throws {
-        try await dispatch(envelope, from: session.peer.deviceId) { reply in
+        try await dispatch(envelope, from: session.peer.deviceId, sourceIsLan: true) { reply in
             try await session.connection.send(reply)
         }
     }
@@ -943,6 +1005,7 @@ final class AppController: ObservableObject {
     private func dispatch(
         _ envelope: ControlEnvelope,
         from peerId: UUID,
+        sourceIsLan: Bool,
         reply: (ControlEnvelope) async throws -> Void
     ) async throws {
         guard seenEnvelopeIds.insert(envelope.id).inserted else { return }
@@ -1045,6 +1108,16 @@ final class AppController: ObservableObject {
             break
         case .fileFetchRequest(let request):
             await handleFileFetchRequest(request)
+        case .fsListRequest(let request):
+            handleFsListRequest(request)
+        case .fsListResponse:
+            break
+        case .fsReadRequest(let request):
+            await handleFsReadRequest(request, reply: reply)
+        case .fsMkdirRequest(let request):
+            await handleFsMkdirRequest(request, reply: reply)
+        case .fsOpResponse:
+            break
         case .pairRequest:
             try await reply(
                 ControlEnvelope(payload: .pairReject(PairRejectPayload(reason: .busy)))
@@ -1065,6 +1138,24 @@ final class AppController: ObservableObject {
                     NSSound.beep()
                 }
             }
+        case .remoteCapabilitiesRequest:
+            let granted = remoteExecutor.isAccessibilityGranted()
+            if accessibilityGranted != granted {
+                accessibilityGranted = granted
+            }
+            try await reply(ControlEnvelope(
+                payload: .remoteCapabilities(
+                    macRemotePolicy.capabilities(accessibilityGranted: granted)
+                )
+            ))
+        case .remoteCapabilities, .remoteResult:
+            break
+        case .remoteSystemControl(let payload):
+            await handleRemoteSystemControl(payload, sourceIsLan: sourceIsLan, reply: reply)
+        case .remoteInput(let payload):
+            handleRemoteInput(payload, sourceIsLan: sourceIsLan)
+        case .remoteActionRun(let payload):
+            await handleRemoteActionRun(payload, sourceIsLan: sourceIsLan, reply: reply)
         }
     }
 
@@ -1228,6 +1319,449 @@ final class AppController: ObservableObject {
         fetchApprovalTimeouts.removeAll()
         pendingFetchApprovals.removeAll()
         fetchApprovalHUD.hide()
+    }
+
+    // MARK: Full Mac file storage access
+
+    func openFullDiskAccessSettings() {
+        if let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+        ) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func makeStorageEngine() -> MacStorageEngine {
+        MacStorageEngine(
+            fullStorageAccess: fullStorageAccessEnabled,
+            homeDirectory: FileManager.default.homeDirectoryForCurrentUser,
+            customDirectories: searchableDirectories,
+            writable: storageWriteEnabled
+        )
+    }
+
+    private func handleFsListRequest(_ request: FsListRequestPayload) {
+        if !fullStorageAccessEnabled && !remoteFileSearchEnabled {
+            let response = FsListResponsePayload(
+                requestId: request.requestId,
+                path: request.path ?? "",
+                entries: [],
+                writable: false,
+                error: "Mac storage access is disabled"
+            )
+            Task { [weak self] in
+                try? await self?.send(.fsListResponse(response))
+            }
+            return
+        }
+
+        let engine = makeStorageEngine()
+        let path = request.path
+        let includeHidden = request.includeHidden ?? false
+        let requestId = request.requestId
+        Task { [weak self] in
+            let response = await Task.detached(priority: .userInitiated) {
+                do {
+                    let listing = try engine.list(path: path, includeHidden: includeHidden)
+                    return FsListResponsePayload(
+                        requestId: requestId,
+                        path: listing.path,
+                        entries: listing.entries,
+                        writable: listing.writable
+                    )
+                } catch {
+                    return FsListResponsePayload(
+                        requestId: requestId,
+                        path: path ?? "",
+                        entries: [],
+                        writable: false,
+                        error: Self.relayErrorText(error.localizedDescription)
+                    )
+                }
+            }.value
+            try? await self?.send(.fsListResponse(response))
+        }
+    }
+
+    private func handleFsReadRequest(
+        _ request: FsReadRequestPayload,
+        reply: (ControlEnvelope) async throws -> Void
+    ) async {
+        guard fullStorageAccessEnabled || remoteFileSearchEnabled else {
+            try? await reply(ControlEnvelope(payload: .fsOpResponse(FsOpResponsePayload(
+                requestId: request.requestId,
+                ok: false,
+                error: "Mac storage access is disabled"
+            ))))
+            return
+        }
+
+        let engine = makeStorageEngine()
+        let fileURL: URL
+        do {
+            fileURL = try engine.resolveReadableFile(path: request.path)
+        } catch {
+            try? await reply(ControlEnvelope(payload: .fsOpResponse(FsOpResponsePayload(
+                requestId: request.requestId,
+                ok: false,
+                error: Self.relayErrorText(error.localizedDescription)
+            ))))
+            return
+        }
+
+        sendFiles([fileURL], transferId: request.transferId, purpose: .storageFetch)
+    }
+
+    private func handleFsMkdirRequest(
+        _ request: FsMkdirRequestPayload,
+        reply: (ControlEnvelope) async throws -> Void
+    ) async {
+        guard storageWriteEnabled else {
+            try? await reply(ControlEnvelope(payload: .fsOpResponse(FsOpResponsePayload(
+                requestId: request.requestId,
+                ok: false,
+                error: "Write access is disabled on this Mac"
+            ))))
+            return
+        }
+        guard fullStorageAccessEnabled || remoteFileSearchEnabled else {
+            try? await reply(ControlEnvelope(payload: .fsOpResponse(FsOpResponsePayload(
+                requestId: request.requestId,
+                ok: false,
+                error: "Mac storage access is disabled"
+            ))))
+            return
+        }
+
+        let engine = makeStorageEngine()
+        let parentPath = request.parentPath
+        let name = request.name
+        let requestId = request.requestId
+        let response = await Task.detached(priority: .userInitiated) {
+            do {
+                let entry = try engine.createDirectory(parentPath: parentPath, name: name)
+                return FsOpResponsePayload(requestId: requestId, ok: true, entry: entry)
+            } catch {
+                return FsOpResponsePayload(
+                    requestId: requestId,
+                    ok: false,
+                    error: Self.relayErrorText(error.localizedDescription)
+                )
+            }
+        }.value
+        try? await reply(ControlEnvelope(payload: .fsOpResponse(response)))
+    }
+
+    private func moveOrCopyToDestination(
+        _ sourceURL: URL,
+        fileName: String,
+        directory: URL
+    ) -> URL {
+        let sanitized = FilenameSanitizer.sanitize(fileName)
+        let destination = FilenameSanitizer.availableURL(for: sanitized, in: directory)
+        let fm = FileManager.default
+        do {
+            try fm.moveItem(at: sourceURL, to: destination)
+            return destination
+        } catch {
+            if (try? fm.copyItem(at: sourceURL, to: destination)) != nil {
+                try? fm.removeItem(at: sourceURL)
+                return destination
+            }
+            return sourceURL
+        }
+    }
+
+    // MARK: Mac Remote
+
+    func refreshAccessibilityStatus() {
+        let granted = remoteExecutor.isAccessibilityGranted()
+        if accessibilityGranted != granted {
+            accessibilityGranted = granted
+            pushRemoteCapabilitiesIfConnected()
+        }
+    }
+
+    func requestAccessibilityPermission() {
+        remoteExecutor.promptForAccessibility()
+        refreshAccessibilityStatus()
+    }
+
+    func addRemoteAction(_ action: MacRemoteActionConfig) {
+        macRemotePolicy.actions.append(action)
+    }
+
+    func removeRemoteAction(id: UUID) {
+        macRemotePolicy.actions.removeAll { $0.id == id }
+    }
+
+    func updateRemoteAction(_ action: MacRemoteActionConfig) {
+        guard let index = macRemotePolicy.actions.firstIndex(where: { $0.id == action.id }) else {
+            return
+        }
+        macRemotePolicy.actions[index] = action
+    }
+
+    private func persistMacRemotePolicy() {
+        guard let data = try? JSONEncoder().encode(macRemotePolicy) else { return }
+        defaults.set(data, forKey: PreferenceKey.macRemotePolicy)
+    }
+
+    private func pushRemoteCapabilitiesIfConnected() {
+        guard activeControlSession != nil || relayPeer != nil || blePeer != nil else { return }
+        let payload = macRemotePolicy.capabilities(accessibilityGranted: accessibilityGranted)
+        Task { [weak self] in
+            try? await self?.send(.remoteCapabilities(payload))
+        }
+    }
+
+    private func pushRemoteCapabilities(via transport: ActiveTransport) {
+        let granted = remoteExecutor.isAccessibilityGranted()
+        if accessibilityGranted != granted {
+            accessibilityGranted = granted
+        }
+        let payload = macRemotePolicy.capabilities(accessibilityGranted: granted)
+        let envelope = ControlEnvelope(payload: .remoteCapabilities(payload))
+        Task { [weak self] in
+            guard let self else { return }
+            switch transport {
+            case .lan:
+                try? await self.activeControlSession?.connection.send(envelope)
+            case .relay:
+                if let relay = self.relayTransport, await relay.isConnected {
+                    try? await relay.send(envelope)
+                }
+            case .bluetooth:
+                if let ble = self.bleTransport, ble.isConnected {
+                    try? await ble.send(envelope)
+                }
+            }
+        }
+    }
+
+    private func handleRemoteSystemControl(
+        _ payload: RemoteSystemControlPayload,
+        sourceIsLan: Bool,
+        reply: (ControlEnvelope) async throws -> Void
+    ) async {
+        let granted = remoteExecutor.isAccessibilityGranted()
+        if accessibilityGranted != granted {
+            accessibilityGranted = granted
+            pushRemoteCapabilitiesIfConnected()
+        }
+        let decision = MacRemotePolicy.evaluateSystemControl(
+            payload.command,
+            config: macRemotePolicy,
+            isLan: sourceIsLan,
+            accessibilityGranted: granted
+        )
+        switch decision {
+        case .allow:
+            let requestId = payload.requestId
+            let command = payload.command
+            Task { [weak self] in
+                guard let self else { return }
+                let result = await self.remoteExecutor.executeSystemControl(command)
+                try? await self.send(.remoteResult(RemoteResultPayload(
+                    requestId: requestId,
+                    status: result.status,
+                    output: result.output,
+                    exitCode: result.exitCode
+                )))
+            }
+        case .reject(let status, let message):
+            try? await reply(ControlEnvelope(payload: .remoteResult(RemoteResultPayload(
+                requestId: payload.requestId,
+                status: status,
+                output: MacRemoteOutput.truncateUTF8(message)
+            ))))
+        case .requireApproval(let title, let detail):
+            await enqueueRemoteApproval(
+                requestId: payload.requestId,
+                title: title,
+                detail: detail,
+                operation: .systemControl(payload.command),
+                reply: reply
+            )
+        }
+    }
+
+    private func handleRemoteInput(_ payload: RemoteInputPayload, sourceIsLan: Bool) {
+        if let rejection = MacRemotePolicy.evaluateInput(
+            payload,
+            config: macRemotePolicy,
+            isLan: sourceIsLan,
+            accessibilityGranted: accessibilityGranted
+        ) {
+            if rejection == .permissionRequired {
+                refreshAccessibilityStatus()
+            }
+            return
+        }
+        remoteExecutor.executeInput(payload)
+    }
+
+    private func handleRemoteActionRun(
+        _ payload: RemoteActionRunPayload,
+        sourceIsLan: Bool,
+        reply: (ControlEnvelope) async throws -> Void
+    ) async {
+        let (resolved, decision) = MacRemotePolicy.evaluateActionRun(
+            payload,
+            config: macRemotePolicy,
+            isLan: sourceIsLan
+        )
+        switch decision {
+        case .allow:
+            guard let resolved else { return }
+            let requestId = payload.requestId
+            Task { [weak self] in
+                guard let self else { return }
+                let result = await self.remoteExecutor.executeAction(resolved)
+                try? await self.send(.remoteResult(RemoteResultPayload(
+                    requestId: requestId,
+                    status: result.status,
+                    output: result.output,
+                    exitCode: result.exitCode
+                )))
+            }
+        case .reject(let status, let message):
+            try? await reply(ControlEnvelope(payload: .remoteResult(RemoteResultPayload(
+                requestId: payload.requestId,
+                status: status,
+                output: MacRemoteOutput.truncateUTF8(message)
+            ))))
+        case .requireApproval(let title, let detail):
+            guard let resolved else { return }
+            await enqueueRemoteApproval(
+                requestId: payload.requestId,
+                title: title,
+                detail: detail,
+                operation: .action(resolved),
+                reply: reply
+            )
+        }
+    }
+
+    private func enqueueRemoteApproval(
+        requestId: UUID,
+        title: String,
+        detail: String,
+        operation: PendingRemoteOperation,
+        reply: (ControlEnvelope) async throws -> Void
+    ) async {
+        guard !pendingRemoteApprovals.contains(where: { $0.requestId == requestId }) else {
+            try? await reply(ControlEnvelope(payload: .remoteResult(RemoteResultPayload(
+                requestId: requestId,
+                status: .awaitingApproval
+            ))))
+            return
+        }
+
+        let entry = PendingRemoteApproval(
+            requestId: requestId,
+            title: title,
+            detail: detail,
+            operation: operation
+        )
+        pendingRemoteApprovals.append(entry)
+        try? await reply(ControlEnvelope(payload: .remoteResult(RemoteResultPayload(
+            requestId: requestId,
+            status: .awaitingApproval
+        ))))
+        guard pendingRemoteApprovals.contains(where: { $0.requestId == requestId }) else { return }
+        let timeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.remoteApprovalTimeout))
+            guard !Task.isCancelled, let self else { return }
+            self.remoteApprovalTimeouts[requestId] = nil
+            await self.resolveRemoteApproval(requestId, allowed: false)
+        }
+        remoteApprovalTimeouts[requestId] = timeoutTask
+        showNextRemoteApproval()
+    }
+
+    private func showNextRemoteApproval() {
+        guard let head = pendingRemoteApprovals.first else {
+            remoteApprovalHUD.hide()
+            return
+        }
+        remoteApprovalHUD.show(
+            phoneName: peerName ?? "Your phone",
+            title: head.title,
+            detail: head.detail,
+            onAllow: { [weak self] in
+                Task { await self?.resolveRemoteApproval(head.requestId, allowed: true) }
+            },
+            onDeny: { [weak self] in
+                Task { await self?.resolveRemoteApproval(head.requestId, allowed: false) }
+            }
+        )
+    }
+
+    private func resolveRemoteApproval(_ requestId: UUID, allowed: Bool) async {
+        guard let index = pendingRemoteApprovals.firstIndex(where: { $0.requestId == requestId }) else {
+            return
+        }
+        let entry = pendingRemoteApprovals.remove(at: index)
+        remoteApprovalTimeouts.removeValue(forKey: requestId)?.cancel()
+        showNextRemoteApproval()
+
+        guard allowed else {
+            try? await send(.remoteResult(RemoteResultPayload(
+                requestId: requestId,
+                status: .denied,
+                output: "Denied on Mac"
+            )))
+            return
+        }
+
+        let result: (status: RemoteResultStatus, output: String?, exitCode: Int?)
+        switch entry.operation {
+        case .systemControl(let command):
+            guard macRemotePolicy.enabled, macRemotePolicy.quickControlsEnabled else {
+                try? await send(.remoteResult(RemoteResultPayload(
+                    requestId: requestId,
+                    status: .disabled,
+                    output: "Mac Remote quick controls are disabled"
+                )))
+                return
+            }
+            result = await remoteExecutor.executeSystemControl(command)
+        case .action(let resolved):
+            guard macRemotePolicy.enabled, macRemotePolicy.actionsEnabled else {
+                try? await send(.remoteResult(RemoteResultPayload(
+                    requestId: requestId,
+                    status: .disabled,
+                    output: "Mac Remote actions are disabled"
+                )))
+                return
+            }
+            if case .rawShell = resolved, !macRemotePolicy.rawShellEnabled {
+                try? await send(.remoteResult(RemoteResultPayload(
+                    requestId: requestId,
+                    status: .disabled,
+                    output: "Raw shell commands are disabled"
+                )))
+                return
+            }
+            result = await remoteExecutor.executeAction(resolved)
+        }
+
+        try? await send(.remoteResult(RemoteResultPayload(
+            requestId: requestId,
+            status: result.status,
+            output: result.output,
+            exitCode: result.exitCode
+        )))
+    }
+
+    private func clearRemoteApprovals() {
+        for task in remoteApprovalTimeouts.values {
+            task.cancel()
+        }
+        remoteApprovalTimeouts.removeAll()
+        pendingRemoteApprovals.removeAll()
+        remoteApprovalHUD.hide()
     }
 
     private func send(_ payload: PacketPayload) async throws {
@@ -1473,6 +2007,7 @@ final class AppController: ObservableObject {
         }
         try? trustStore.updateLastSeen(deviceId: peer.deviceId, at: Self.nowMillis())
         refreshActiveTransport()
+        pushRemoteCapabilities(via: transport)
         let missedRequest = ControlEnvelope(payload: .missedCallsRequest(missedCallTracker(for: peer.deviceId).request()))
         Task { [weak self] in
             guard let self else { return }
@@ -1502,6 +2037,7 @@ final class AppController: ObservableObject {
             removedPeerId = relayPeer?.deviceId
             relayPeer = nil
             activeOutgoingRelayTransfers.removeAll()
+            relayFileReceiver.suspendAll()
             failAllPendingRelayPongs(with: AppError.notConnected)
         case .lan:
             return
@@ -1752,7 +2288,7 @@ final class AppController: ObservableObject {
     /// Handles a Continuity envelope that arrived over BLE or the relay.
     private func dispatchOffLan(_ envelope: ControlEnvelope, from peerId: UUID) async {
         do {
-            try await dispatch(envelope, from: peerId) { [weak self] reply in
+            try await dispatch(envelope, from: peerId, sourceIsLan: false) { [weak self] reply in
                 guard let self else { throw AppError.notConnected }
                 try await self.sendOffLan(reply)
             }
@@ -2775,12 +3311,20 @@ final class AppController: ObservableObject {
         return nil
     }
 
-    func sendFiles(_ urls: [URL]) {
+    func sendFiles(
+        _ urls: [URL],
+        transferId: UUID = UUID(),
+        purpose: FileTransferPurpose = .file
+    ) {
         guard !urls.isEmpty else { return }
-        Task { await self.sendFilesTask(urls) }
+        Task { await self.sendFilesTask(urls, transferId: transferId, purpose: purpose) }
     }
 
-    private func sendFilesTask(_ urls: [URL]) async {
+    private func sendFilesTask(
+        _ urls: [URL],
+        transferId: UUID = UUID(),
+        purpose: FileTransferPurpose = .file
+    ) async {
         var files: [OfferedFile] = []
         var urlByFileId: [UUID: URL] = [:]
 
@@ -2805,7 +3349,6 @@ final class AppController: ObservableObject {
             return
         }
 
-        let transferId = UUID()
         let title = files.count == 1 ? files[0].name : "\(files.count) files"
         let totalBytes = files.reduce(Int64(0)) { $0 + $1.size }
         upsertTransfer(
@@ -2827,81 +3370,160 @@ final class AppController: ObservableObject {
                 self.activeTransferConnections[transferId] = nil
                 self.lastProgressUpdateAt[transferId] = nil
             }
-            do {
-                switch self.transportMode {
-                case .auto:
-                    if let session = await self.preferredControlSession() {
-                        try await self.sendFilesOverLAN(
-                            session,
-                            transferId: transferId,
-                            files: files,
-                            urlByFileId: urlByFileId,
-                            totalBytes: totalBytes
-                        )
-                    } else if let relay = self.relayTransport, await relay.isConnected {
-                        try await self.sendFilesOverRelay(
-                            relay,
-                            transferId: transferId,
-                            files: files,
-                            urlByFileId: urlByFileId,
-                            totalBytes: totalBytes
-                        )
-                    } else if self.bleTransport?.isConnected == true {
-                        let message = "File transfer requires Wi-Fi or Relay"
-                        self.updateTransfer(transferId) { $0.state = .failed(message) }
-                        self.lastError = message
-                    } else {
-                        throw AppError.notConnected
+            let maxRetries = Self.transferRetryDelays.count
+            var attempt = 0
+            while true {
+                do {
+                    try Task.checkCancellation()
+                    if self.cancelledTransferIds.contains(transferId) {
+                        throw CancellationError()
                     }
-                case .lan:
-                    guard let session = await self.preferredControlSession() else {
-                        throw AppError.notConnected
-                    }
-                    try await self.sendFilesOverLAN(
-                        session,
+                    try await self.sendFilesAttempt(
                         transferId: transferId,
                         files: files,
                         urlByFileId: urlByFileId,
-                        totalBytes: totalBytes
+                        totalBytes: totalBytes,
+                        purpose: purpose
                     )
-                case .relay:
-                    guard let relay = self.relayTransport, await relay.isConnected else {
-                        throw AppError.notConnected
-                    }
-                    try await self.sendFilesOverRelay(
-                        relay,
-                        transferId: transferId,
-                        files: files,
-                        urlByFileId: urlByFileId,
-                        totalBytes: totalBytes
-                    )
-                case .bluetooth:
-                    if self.bleTransport?.isConnected == true {
-                        let message = "File transfer requires Wi-Fi or Relay"
-                        self.updateTransfer(transferId) { $0.state = .failed(message) }
-                        self.lastError = message
-                    } else {
-                        throw AppError.notConnected
-                    }
-                }
-            } catch is CancellationError {
-                self.cleanupCancelledOutgoing(transferId)
-            } catch {
-                if self.cancelledTransferIds.contains(transferId) {
+                    return
+                } catch is CancellationError {
                     self.cleanupCancelledOutgoing(transferId)
-                } else {
+                    return
+                } catch {
+                    if self.cancelledTransferIds.contains(transferId) {
+                        self.cleanupCancelledOutgoing(transferId)
+                        return
+                    }
+                    self.outgoingResponses.removeValue(forKey: transferId)
                     self.outgoingPendingFiles[transferId] = nil
                     self.activeOutgoingRelayTransfers.remove(transferId)
+                    self.activeTransferConnections.removeValue(forKey: transferId)?.values.forEach { $0.close() }
+
+                    if self.isRetryableTransferError(error), attempt < maxRetries {
+                        let delay = Self.transferRetryDelays[attempt]
+                        attempt += 1
+                        self.updateTransfer(transferId) {
+                            $0.state = .reconnecting(attempt: attempt, maxAttempts: maxRetries)
+                            $0.bytesPerSecond = 0
+                        }
+                        do {
+                            try await Task.sleep(for: delay)
+                            try Task.checkCancellation()
+                            if self.cancelledTransferIds.contains(transferId) {
+                                throw CancellationError()
+                            }
+                            continue
+                        } catch is CancellationError {
+                            self.cleanupCancelledOutgoing(transferId)
+                            return
+                        } catch {
+                            self.cleanupCancelledOutgoing(transferId)
+                            return
+                        }
+                    }
+
                     self.updateTransfer(transferId) {
                         $0.state = .failed(error.localizedDescription)
                         $0.bytesPerSecond = 0
                     }
                     self.lastError = error.localizedDescription
                     self.yieldRelayIfIdle()
+                    return
                 }
             }
         }
         activeTransferTasks[transferId] = task
+    }
+
+    private func sendFilesAttempt(
+        transferId: UUID,
+        files: [OfferedFile],
+        urlByFileId: [UUID: URL],
+        totalBytes: Int64,
+        purpose: FileTransferPurpose = .file
+    ) async throws {
+        switch transportMode {
+        case .auto:
+            if let session = await preferredControlSession() {
+                try await sendFilesOverLAN(
+                    session,
+                    transferId: transferId,
+                    files: files,
+                    urlByFileId: urlByFileId,
+                    totalBytes: totalBytes,
+                    purpose: purpose
+                )
+            } else if let relay = relayTransport, await relay.isConnected {
+                try await sendFilesOverRelay(
+                    relay,
+                    transferId: transferId,
+                    files: files,
+                    urlByFileId: urlByFileId,
+                    totalBytes: totalBytes,
+                    purpose: purpose
+                )
+            } else if bleTransport?.isConnected == true {
+                throw AppError.transferRejected("File transfer requires Wi-Fi or Relay")
+            } else {
+                throw AppError.notConnected
+            }
+        case .lan:
+            guard let session = await preferredControlSession() else {
+                throw AppError.notConnected
+            }
+            try await sendFilesOverLAN(
+                session,
+                transferId: transferId,
+                files: files,
+                urlByFileId: urlByFileId,
+                totalBytes: totalBytes,
+                purpose: purpose
+            )
+        case .relay:
+            guard let relay = relayTransport, await relay.isConnected else {
+                throw AppError.notConnected
+            }
+            try await sendFilesOverRelay(
+                relay,
+                transferId: transferId,
+                files: files,
+                urlByFileId: urlByFileId,
+                totalBytes: totalBytes,
+                purpose: purpose
+            )
+        case .bluetooth:
+            if bleTransport?.isConnected == true {
+                throw AppError.transferRejected("File transfer requires Wi-Fi or Relay")
+            } else {
+                throw AppError.notConnected
+            }
+        }
+    }
+
+    private func isRetryableTransferError(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        if let appError = error as? AppError {
+            switch appError {
+            case .transferRejected, .untrustedPeer:
+                return false
+            case .notConnected, .peerUnavailable, .listenerUnavailable, .timeout, .notificationUnavailable:
+                return true
+            }
+        }
+        if let transferError = error as? FileTransferError {
+            switch transferError {
+            case .hashMismatch:
+                return false
+            case .peerRejected(let code):
+                return code != BulkTransferErrorCode.hashMismatch.rawValue
+            case .badToken, .expiredToken, .unknownTransfer, .unknownFile,
+                 .invalidHeaderLength, .invalidAckLength, .noSpace:
+                return false
+            case .sizeMismatch, .ioFailure:
+                return true
+            }
+        }
+        return true
     }
 
     private func cleanupCancelledOutgoing(_ transferId: UUID) {
@@ -2961,79 +3583,119 @@ final class AppController: ObservableObject {
             $0 + (sizeByFileId[$1.fileId] ?? 0)
         }
         let effectiveTotal = acceptedTotalBytes > 0 ? acceptedTotalBytes : totalBytes
+        var initialPerFile: [UUID: Int64] = [:]
+        for acceptedFile in accepted.files {
+            let fileSize = sizeByFileId[acceptedFile.fileId] ?? 0
+            let resume = min(max(0, acceptedFile.resumeOffset ?? 0), fileSize)
+            initialPerFile[acceptedFile.fileId] = resume
+        }
+        lanOutgoingBytes[transferId] = initialPerFile
+        defer { lanOutgoingBytes[transferId] = nil }
+        let initialBytes = initialPerFile.values.reduce(Int64(0), +)
         let startedAt = Date()
 
         updateTransfer(transferId) {
             $0.state = .transferring
             $0.filesTotal = accepted.files.count
-            $0.bytesTransferred = 0
+            $0.filesDone = 0
+            $0.bytesTransferred = initialBytes
             $0.totalBytes = effectiveTotal
             $0.bytesPerSecond = 0
             $0.startedAt = startedAt
         }
         outgoingPendingFiles[transferId] = Set(accepted.files.map(\.fileId))
 
-        var completedBytes: Int64 = 0
-        for acceptedFile in accepted.files {
-            try Task.checkCancellation()
-            guard let url = urlByFileId[acceptedFile.fileId] else { continue }
-            guard let tlsIdentity else { throw AppError.untrustedPeer }
-            let connection = try await TLSClient.connect(
-                host: bulkEndpoint.host,
-                port: bulkEndpoint.port,
-                identity: tlsIdentity,
-                verification: .trusted(trustStore)
-            )
-            activeTransferConnections[transferId] = connection
-            let baseBytes = completedBytes
-            let fileSize = sizeByFileId[acceptedFile.fileId] ?? 0
-            do {
-                try await connection.sendChannel(.bulkFile)
-                let service = fileTransferService
-                let onProgress: @Sendable (Int64) -> Void = { [weak self] fileBytes in
-                    Task { @MainActor [weak self] in
-                        self?.reportTransferProgress(
-                            transferId,
-                            bytesTransferred: baseBytes + fileBytes,
-                            totalBytes: effectiveTotal
+        guard let tlsIdentity else { throw AppError.untrustedPeer }
+        let service = fileTransferService
+        let trustStore = self.trustStore
+        let maxConcurrency = min(Self.maxConcurrentLanFiles, accepted.files.count)
+        var nextIndex = 0
+
+        try await withThrowingTaskGroup(of: (UUID, Int64).self) { group in
+            func enqueueNext() -> Bool {
+                while nextIndex < accepted.files.count {
+                    let acceptedFile = accepted.files[nextIndex]
+                    nextIndex += 1
+                    guard let url = urlByFileId[acceptedFile.fileId] else { continue }
+                    let fileSize = sizeByFileId[acceptedFile.fileId] ?? 0
+                    let resumeOffset = min(max(0, acceptedFile.resumeOffset ?? 0), fileSize)
+                    let fileId = acceptedFile.fileId
+                    let token = acceptedFile.transferToken
+                    group.addTask { [weak self] in
+                        try Task.checkCancellation()
+                        let connection = try await TLSClient.connect(
+                            host: bulkEndpoint.host,
+                            port: bulkEndpoint.port,
+                            identity: tlsIdentity,
+                            verification: .trusted(trustStore)
                         )
+                        let connId = UUID()
+                        await MainActor.run { [weak self] in
+                            var conns = self?.activeTransferConnections[transferId] ?? [:]
+                            conns[connId] = connection
+                            self?.activeTransferConnections[transferId] = conns
+                        }
+                        defer {
+                            connection.close()
+                            Task { @MainActor [weak self] in
+                                self?.activeTransferConnections[transferId]?[connId] = nil
+                            }
+                        }
+                        try await connection.sendChannel(.bulkFile)
+                        let onProgress: @Sendable (Int64) -> Void = { [weak self] fileBytes in
+                            Task { @MainActor [weak self] in
+                                guard let self else { return }
+                                var perFile = self.lanOutgoingBytes[transferId] ?? [:]
+                                perFile[fileId] = fileBytes
+                                self.lanOutgoingBytes[transferId] = perFile
+                                let totalDone = perFile.values.reduce(Int64(0), +)
+                                self.reportTransferProgress(
+                                    transferId,
+                                    bytesTransferred: totalDone,
+                                    totalBytes: effectiveTotal
+                                )
+                            }
+                        }
+                        _ = try await service.sendFile(
+                            at: url,
+                            transferId: transferId,
+                            fileId: fileId,
+                            transferToken: token,
+                            resumeOffset: resumeOffset,
+                            over: connection,
+                            onProgress: onProgress
+                        )
+                        return (fileId, fileSize)
+                    }
+                    return true
+                }
+                return false
+            }
+
+            for _ in 0..<maxConcurrency {
+                if !enqueueNext() { break }
+            }
+
+            while let (finishedFileId, fileSize) = try await group.next() {
+                try Task.checkCancellation()
+                var perFile = lanOutgoingBytes[transferId] ?? [:]
+                perFile[finishedFileId] = fileSize
+                lanOutgoingBytes[transferId] = perFile
+                let cumulativeBytes = perFile.values.reduce(Int64(0), +)
+                reportTransferProgress(
+                    transferId,
+                    bytesTransferred: cumulativeBytes,
+                    totalBytes: effectiveTotal,
+                    force: true
+                )
+                updateTransfer(transferId) {
+                    $0.filesDone += 1
+                    if $0.filesDone >= $0.filesTotal, $0.state != .completed {
+                        $0.state = .awaitingConfirmation
+                        $0.bytesPerSecond = 0
                     }
                 }
-                let sendTask = Task.detached(priority: .userInitiated) {
-                    try await service.sendFile(
-                        at: url,
-                        transferId: transferId,
-                        fileId: acceptedFile.fileId,
-                        transferToken: acceptedFile.transferToken,
-                        over: connection,
-                        onProgress: onProgress
-                    )
-                }
-                _ = try await withTaskCancellationHandler {
-                    try await sendTask.value
-                } onCancel: {
-                    sendTask.cancel()
-                }
-            } catch {
-                activeTransferConnections[transferId] = nil
-                connection.close()
-                throw error
-            }
-            activeTransferConnections[transferId] = nil
-            connection.close()
-            completedBytes += fileSize
-            reportTransferProgress(
-                transferId,
-                bytesTransferred: completedBytes,
-                totalBytes: effectiveTotal,
-                force: true
-            )
-            updateTransfer(transferId) {
-                $0.filesDone += 1
-                if $0.filesDone >= $0.filesTotal, $0.state != .completed {
-                    $0.state = .awaitingConfirmation
-                    $0.bytesPerSecond = 0
-                }
+                _ = enqueueNext()
             }
         }
     }
@@ -3074,12 +3736,18 @@ final class AppController: ObservableObject {
             $0 + (sizeByFileId[$1.fileId] ?? 0)
         }
         let effectiveTotal = acceptedTotalBytes > 0 ? acceptedTotalBytes : totalBytes
+        let initialResumedBytes = accepted.files.reduce(Int64(0)) { total, file in
+            let fileSize = sizeByFileId[file.fileId] ?? 0
+            let resume = min(max(0, file.resumeOffset ?? 0), fileSize)
+            return total + resume
+        }
         let startedAt = Date()
 
         updateTransfer(transferId) {
             $0.state = .transferring
             $0.filesTotal = accepted.files.count
-            $0.bytesTransferred = 0
+            $0.filesDone = 0
+            $0.bytesTransferred = initialResumedBytes
             $0.totalBytes = effectiveTotal
             $0.bytesPerSecond = 0
             $0.startedAt = startedAt
@@ -3091,10 +3759,13 @@ final class AppController: ObservableObject {
             try Task.checkCancellation()
             guard let url = urlByFileId[acceptedFile.fileId] else { continue }
             let fileSize = sizeByFileId[acceptedFile.fileId] ?? 0
+            let resumeOffset = (acceptedFile.resumeOffset ?? 0)
+            let safeResume = (resumeOffset > 0 && resumeOffset < fileSize) ? resumeOffset : 0
             try await sendRelayFile(
                 at: url,
                 transferId: transferId,
                 fileId: acceptedFile.fileId,
+                resumeOffset: safeResume,
                 over: relay,
                 baseBytes: completedBytes,
                 totalBytes: effectiveTotal
@@ -3114,6 +3785,7 @@ final class AppController: ObservableObject {
         at url: URL,
         transferId: UUID,
         fileId: UUID,
+        resumeOffset: Int64 = 0,
         over relay: RelayClientTransport,
         baseBytes: Int64,
         totalBytes: Int64
@@ -3122,6 +3794,12 @@ final class AppController: ObservableObject {
         let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
+
+        var offset: UInt64 = 0
+        if resumeOffset > 0, UInt64(resumeOffset) < size {
+            try handle.seek(toOffset: UInt64(resumeOffset))
+            offset = UInt64(resumeOffset)
+        }
 
         var inFlightWindows: [(nonce: String, waiter: RelayPongWaiter)] = []
         var chunksSincePing = 0
@@ -3132,10 +3810,9 @@ final class AppController: ObservableObject {
             }
         }
 
-        var offset: UInt64 = 0
         while true {
             try Task.checkCancellation()
-            let data = try handle.read(upToCount: RelayFileChunk.maxChunkBytes) ?? Data()
+            let data = try handle.read(upToCount: RelayFileChunk.sendChunkBytes) ?? Data()
             if data.isEmpty, offset < size {
                 throw FileTransferError.sizeMismatch(
                     expected: Int64(size),
@@ -3298,11 +3975,25 @@ final class AppController: ObservableObject {
 
             guard let completed else { return }
 
+            let finalURL: URL
+            if let destinationDirectory = transferDestinationDirectories[completed.transferId] {
+                let offeredName = pendingOffers[completed.transferId]?.files
+                    .first(where: { $0.fileId == completed.fileId })?.name
+                    ?? completed.url.lastPathComponent
+                finalURL = moveOrCopyToDestination(
+                    completed.url,
+                    fileName: offeredName,
+                    directory: destinationDirectory
+                )
+            } else {
+                finalURL = completed.url
+            }
+
             var didComplete = false
             var completedTitle = ""
             updateTransfer(completed.transferId) { item in
                 item.filesDone += 1
-                item.localURL = completed.url
+                item.localURL = finalURL
                 if item.filesDone >= item.filesTotal {
                     item.state = .completed
                     item.bytesTransferred = item.totalBytes > 0 ? item.totalBytes : cumulativeBytes
@@ -3317,7 +4008,7 @@ final class AppController: ObservableObject {
                 notificationBridge.postFileReceived(
                     transferId: completed.transferId,
                     title: completedTitle,
-                    fileURL: completed.url
+                    fileURL: finalURL
                 )
             }
             if let relay = relayTransport {
@@ -3349,6 +4040,7 @@ final class AppController: ObservableObject {
                 )
             }
             pendingOffers[chunk.transferId] = nil
+            transferDestinationDirectories[chunk.transferId] = nil
             relayIncomingBytes[chunk.transferId] = nil
             lastProgressUpdateAt[chunk.transferId] = nil
             relayFileReceiver.unregisterOffer(transferId: chunk.transferId)
@@ -3364,6 +4056,7 @@ final class AppController: ObservableObject {
               item.filesDone >= offer.files.count
         else { return }
         pendingOffers[transferId] = nil
+        transferDestinationDirectories[transferId] = nil
         relayIncomingBytes[transferId] = nil
         lastProgressUpdateAt[transferId] = nil
         fileTransferService.unregisterOffer(transferId: transferId)
@@ -3373,7 +4066,7 @@ final class AppController: ObservableObject {
     }
 
     /// `file_complete.error` is capped at 256 UTF-8 bytes by the protocol.
-    private static func relayErrorText(_ text: String) -> String {
+    nonisolated private static func relayErrorText(_ text: String) -> String {
         let maxBytes = 256
         var result = ""
         var used = 0
@@ -3426,9 +4119,26 @@ final class AppController: ObservableObject {
             pendingOffers[offer.transferId] = offer
             fileTransferService.registerOffer(offer)
             relayFileReceiver.registerOffer(offer)
+            let isRelayOffer = relayOfferedTransfers.contains(offer.transferId)
             let accepted = offer.files.map { file in
                 let token = fileTransferService.tokenStore.issue(transferId: offer.transferId, fileId: file.fileId)
-                return AcceptedFile(fileId: file.fileId, transferToken: token.token)
+                let offset: Int64 = isRelayOffer
+                    ? relayFileReceiver.partialOffset(
+                        transferId: offer.transferId,
+                        fileId: file.fileId,
+                        expectedSize: file.size,
+                        in: clipboardCacheDirectory
+                    )
+                    : fileTransferService.partialOffset(
+                        transferId: offer.transferId,
+                        fileId: file.fileId,
+                        expectedSize: file.size
+                    )
+                return AcceptedFile(
+                    fileId: file.fileId,
+                    transferToken: token.token,
+                    resumeOffset: offset > 0 ? offset : nil
+                )
             }
             do {
                 try await sendFileResponse(
@@ -3448,6 +4158,25 @@ final class AppController: ObservableObject {
                 throw error
             }
             return
+        }
+
+        if let destinationPath = offer.destinationPath {
+            guard storageWriteEnabled,
+                  let resolvedDir = try? makeStorageEngine().resolveWritableDirectory(
+                      path: destinationPath
+                  )
+            else {
+                try? await sendFileResponse(
+                    ControlEnvelope(payload: .fileReject(FileRejectPayload(
+                        transferId: offer.transferId,
+                        reason: .declined
+                    ))),
+                    transferId: offer.transferId
+                )
+                relayOfferedTransfers.remove(offer.transferId)
+                return
+            }
+            transferDestinationDirectories[offer.transferId] = resolvedDir
         }
 
         pendingOffers[offer.transferId] = offer
@@ -3486,9 +4215,30 @@ final class AppController: ObservableObject {
 
     private func acceptTransferTask(_ id: UUID) async throws {
         guard let offer = pendingOffers[id] else { return }
+        let isRelay = relayOfferedTransfers.contains(id)
+        lanIncomingBytes[id] = nil
         let accepted = offer.files.map { file in
             let token = fileTransferService.tokenStore.issue(transferId: id, fileId: file.fileId)
-            return AcceptedFile(fileId: file.fileId, transferToken: token.token)
+            let offset: Int64
+            if isRelay {
+                offset = relayFileReceiver.partialOffset(
+                    transferId: id,
+                    fileId: file.fileId,
+                    expectedSize: file.size,
+                    in: downloadsDirectory
+                )
+            } else {
+                offset = fileTransferService.partialOffset(
+                    transferId: id,
+                    fileId: file.fileId,
+                    expectedSize: file.size
+                )
+            }
+            return AcceptedFile(
+                fileId: file.fileId,
+                transferToken: token.token,
+                resumeOffset: offset > 0 ? offset : nil
+            )
         }
         try await sendFileResponse(
             ControlEnvelope(payload: .fileAccept(FileAcceptPayload(transferId: id, files: accepted))),
@@ -3521,11 +4271,18 @@ final class AppController: ObservableObject {
                 transferId: id
             )
             self.fileTransferService.tokenStore.revokeTransfer(id)
+            if let offer = self.pendingOffers[id] {
+                for file in offer.files {
+                    self.fileTransferService.cleanupPartial(transferId: id, fileId: file.fileId)
+                }
+            }
             self.fileTransferService.unregisterOffer(transferId: id)
             self.relayFileReceiver.abort(transferId: id)
             self.relayOfferedTransfers.remove(id)
             self.pendingOffers[id] = nil
+            self.transferDestinationDirectories[id] = nil
             self.relayIncomingBytes[id] = nil
+            self.lanIncomingBytes[id] = nil
             self.lastProgressUpdateAt[id] = nil
             self.updateTransfer(id) {
                 $0.state = .failed("Declined")
@@ -3557,15 +4314,27 @@ final class AppController: ObservableObject {
     private func abortTransferLocally(_ id: UUID) {
         cancelledTransferIds.insert(id)
         activeTransferTasks.removeValue(forKey: id)?.cancel()
-        activeTransferConnections.removeValue(forKey: id)?.close()
+        if let connections = activeTransferConnections.removeValue(forKey: id) {
+            for connection in connections.values {
+                connection.close()
+            }
+        }
         outgoingResponses.removeValue(forKey: id)
         outgoingPendingFiles[id] = nil
         activeOutgoingRelayTransfers.remove(id)
         clipboardImageTransferIds.remove(id)
         outgoingClipboardImageTransfers.remove(id)
         relayOfferedTransfers.remove(id)
+        if let offer = pendingOffers[id] {
+            for file in offer.files {
+                fileTransferService.cleanupPartial(transferId: id, fileId: file.fileId)
+            }
+        }
         pendingOffers[id] = nil
+        transferDestinationDirectories[id] = nil
         relayIncomingBytes[id] = nil
+        lanIncomingBytes[id] = nil
+        lanOutgoingBytes[id] = nil
         lastProgressUpdateAt[id] = nil
         fileTransferService.tokenStore.revokeTransfer(id)
         fileTransferService.unregisterOffer(transferId: id)
@@ -3587,15 +4356,15 @@ final class AppController: ObservableObject {
             return
         }
         let service = fileTransferService
+        let connId = UUID()
         let trackedId = transfers.first(where: { $0.direction == .incoming && $0.isActive })?.id
-        let baseBytes = trackedId.flatMap { id in
-            transfers.first(where: { $0.id == id })?.bytesTransferred
-        } ?? 0
         let trackedTotalBytes = trackedId.flatMap { id in
             transfers.first(where: { $0.id == id })?.totalBytes
         } ?? 0
         if let trackedId {
-            activeTransferConnections[trackedId] = connection
+            var conns = activeTransferConnections[trackedId] ?? [:]
+            conns[connId] = connection
+            activeTransferConnections[trackedId] = conns
             updateTransfer(trackedId) { item in
                 if item.state == .accepted {
                     item.state = .transferring
@@ -3607,9 +4376,14 @@ final class AppController: ObservableObject {
         if let trackedId {
             onProgress = { [weak self] fileBytes in
                 Task { @MainActor [weak self] in
-                    self?.reportTransferProgress(
+                    guard let self else { return }
+                    var perConn = self.lanIncomingBytes[trackedId] ?? [:]
+                    perConn[connId] = fileBytes
+                    self.lanIncomingBytes[trackedId] = perConn
+                    let totalDone = perConn.values.reduce(Int64(0), +)
+                    self.reportTransferProgress(
                         trackedId,
-                        bytesTransferred: baseBytes + fileBytes,
+                        bytesTransferred: totalDone,
                         totalBytes: trackedTotalBytes
                     )
                 }
@@ -3620,12 +4394,16 @@ final class AppController: ObservableObject {
         let receiveTask = Task.detached(priority: .userInitiated) {
             try await service.receiveFile(
                 from: connection,
+                preservePartialOnInterrupt: true,
                 onProgress: onProgress
             )
         }
         defer {
             if let trackedId {
-                activeTransferConnections[trackedId] = nil
+                activeTransferConnections[trackedId]?[connId] = nil
+                if activeTransferConnections[trackedId]?.isEmpty == true {
+                    activeTransferConnections[trackedId] = nil
+                }
                 activeTransferTasks[trackedId] = nil
                 lastProgressUpdateAt[trackedId] = nil
             }
@@ -3670,21 +4448,39 @@ final class AppController: ObservableObject {
             let offerTotalBytes = pendingOffers[received.transferId]?.files.reduce(Int64(0)) {
                 $0 + $1.size
             } ?? trackedTotalBytes
+            var perConn = lanIncomingBytes[received.transferId] ?? [:]
+            perConn[connId] = received.size
+            lanIncomingBytes[received.transferId] = perConn
+            let cumulativeBytes = perConn.values.reduce(Int64(0), +)
             reportTransferProgress(
                 received.transferId,
-                bytesTransferred: baseBytes + received.size,
+                bytesTransferred: cumulativeBytes,
                 totalBytes: offerTotalBytes,
                 force: true
             )
+
+            let finalURL: URL
+            if let destinationDirectory = transferDestinationDirectories[received.transferId] {
+                let offeredName = pendingOffers[received.transferId]?.files
+                    .first(where: { $0.fileId == received.fileId })?.name
+                    ?? received.url.lastPathComponent
+                finalURL = moveOrCopyToDestination(
+                    received.url,
+                    fileName: offeredName,
+                    directory: destinationDirectory
+                )
+            } else {
+                finalURL = received.url
+            }
 
             var didComplete = false
             var completedTitle = ""
             updateTransfer(received.transferId) { item in
                 item.filesDone += 1
-                item.localURL = received.url
+                item.localURL = finalURL
                 if item.filesDone >= item.filesTotal {
                     item.state = .completed
-                    item.bytesTransferred = item.totalBytes > 0 ? item.totalBytes : (baseBytes + received.size)
+                    item.bytesTransferred = item.totalBytes > 0 ? item.totalBytes : cumulativeBytes
                     item.bytesPerSecond = 0
                     didComplete = true
                     completedTitle = item.title
@@ -3696,7 +4492,7 @@ final class AppController: ObservableObject {
                 notificationBridge.postFileReceived(
                     transferId: received.transferId,
                     title: completedTitle,
-                    fileURL: received.url
+                    fileURL: finalURL
                 )
             }
             try? await send(.fileComplete(FileCompletePayload(
@@ -3710,6 +4506,8 @@ final class AppController: ObservableObject {
                (transfers.first(where: { $0.id == received.transferId })?.filesDone ?? 0)
                    >= offer.files.count {
                 pendingOffers[received.transferId] = nil
+                transferDestinationDirectories[received.transferId] = nil
+                lanIncomingBytes[received.transferId] = nil
                 fileTransferService.unregisterOffer(transferId: received.transferId)
                 relayFileReceiver.unregisterOffer(transferId: received.transferId)
                 relayOfferedTransfers.remove(received.transferId)
@@ -3718,8 +4516,11 @@ final class AppController: ObservableObject {
             connection.close()
         } catch {
             connection.close()
-            if let trackedId, cancelledTransferIds.contains(trackedId) {
-                return
+            if let trackedId {
+                lanIncomingBytes[trackedId]?[connId] = nil
+                if cancelledTransferIds.contains(trackedId) {
+                    return
+                }
             }
             lastError = error.localizedDescription
             if let index = transfers.firstIndex(where: { $0.direction == .incoming && $0.isActive }) {

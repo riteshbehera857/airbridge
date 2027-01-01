@@ -45,6 +45,10 @@ Out of scope:
 
 ## 3. Protocol: four new control packets
 
+> **Update, 2027-01-01:** these packets are now numbers 38–41 (`PROTOCOL.md` §6.38–§6.41), because
+> `main` took 24–34 for Mac storage and Mac Remote, and phone updates use 35–37. The numbers below
+> are the original ones. Packets are matched by name, so nothing on the wire changed.
+
 Packet numbers 26–29. Numbers 24 and 25 belong to `media_control` and `media_status`, which are
 being built on the unmerged Media Remote branch. If that work is dropped, renumber these to
 24–27. Keep each golden vector's `id`/`ts` suffix equal to its packet number.

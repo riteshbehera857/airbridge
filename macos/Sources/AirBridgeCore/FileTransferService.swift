@@ -10,33 +10,36 @@ public struct BulkFileHeader: Equatable, Sendable {
     public var transferToken: String
     public var size: Int64
     public var sha256: String
+    public var resumeOffset: Int64?
 
     public init(
         transferId: UUID,
         fileId: UUID,
         transferToken: String,
         size: Int64,
-        sha256: String
+        sha256: String,
+        resumeOffset: Int64? = nil
     ) {
         self.transferId = transferId
         self.fileId = fileId
         self.transferToken = transferToken
         self.size = size
         self.sha256 = sha256
+        self.resumeOffset = resumeOffset
     }
 }
 
 extension BulkFileHeader: Codable {
     private enum CodingKeys: String, CodingKey {
-        case transferId, fileId, transferToken, size, sha256
+        case transferId, fileId, transferToken, size, sha256, resumeOffset
     }
 
     public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
         try StrictCoding.ensureOnly(
-            container,
-            allowed: ["transferId", "fileId", "transferToken", "size", "sha256"]
+            decoder,
+            allowed: ["transferId", "fileId", "transferToken", "size", "sha256", "resumeOffset"]
         )
+        let container = try decoder.container(keyedBy: CodingKeys.self)
         transferId = try container.decodeCanonicalUUID(forKey: .transferId)
         fileId = try container.decodeCanonicalUUID(forKey: .fileId)
         transferToken = try container.decode(String.self, forKey: .transferToken)
@@ -47,6 +50,18 @@ extension BulkFileHeader: Codable {
         guard (0...ProtocolLimits.maxSafeInteger).contains(size) else {
             throw ProtocolError.invalidField("size")
         }
+        if container.contains(.resumeOffset) {
+            if try container.decodeNil(forKey: .resumeOffset) {
+                throw ProtocolError.invalidField("resumeOffset")
+            }
+            let offset = try container.decode(Int64.self, forKey: .resumeOffset)
+            guard (0...ProtocolLimits.maxSafeInteger).contains(offset) else {
+                throw ProtocolError.invalidField("resumeOffset")
+            }
+            resumeOffset = offset > 0 ? offset : nil
+        } else {
+            resumeOffset = nil
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -56,6 +71,9 @@ extension BulkFileHeader: Codable {
         try container.encode(transferToken, forKey: .transferToken)
         try container.encode(size, forKey: .size)
         try container.encode(sha256, forKey: .sha256)
+        if let resumeOffset, resumeOffset > 0 {
+            try container.encode(resumeOffset, forKey: .resumeOffset)
+        }
     }
 }
 
@@ -290,11 +308,38 @@ public final class FileTransferService: @unchecked Sendable {
     public init(
         destinationDirectory: URL,
         tokenStore: TransferTokenStore = TransferTokenStore(),
-        chunkSize: Int = 64 * 1024
+        chunkSize: Int = 512 * 1024
     ) {
         self.destinationDirectory = destinationDirectory
         self.tokenStore = tokenStore
         self.chunkSize = max(1, chunkSize)
+    }
+
+    // MARK: Deterministic partial files
+
+    public func partialURL(transferId: UUID, fileId: UUID) -> URL {
+        RelayFileReceiver.partialURL(
+            transferId: transferId,
+            fileId: fileId,
+            in: destinationDirectory
+        )
+    }
+
+    /// Returns the existing `.part` file size when `0 < size < expectedSize`, else `0`.
+    public func partialOffset(transferId: UUID, fileId: UUID, expectedSize: Int64) -> Int64 {
+        guard expectedSize > 0 else { return 0 }
+        let url = partialURL(transferId: transferId, fileId: fileId)
+        return RelayFileReceiver.regularFileSize(at: url).flatMap { size in
+            (size > 0 && size < expectedSize) ? size : nil
+        } ?? 0
+    }
+
+    public func cleanupPartial(transferId: UUID, fileId: UUID) {
+        try? FileManager.default.removeItem(at: partialURL(transferId: transferId, fileId: fileId))
+    }
+
+    public func pruneStalePartials(maxAge: TimeInterval = 900) {
+        RelayFileReceiver.pruneStalePartials(in: destinationDirectory, maxAge: maxAge)
     }
 
     // MARK: Offers
@@ -330,6 +375,7 @@ public final class FileTransferService: @unchecked Sendable {
         fileId: UUID,
         transferToken: String,
         sha256: String? = nil,
+        resumeOffset: Int64 = 0,
         over connection: TLSConnection,
         headerTimeout: TimeInterval = 10,
         ackTimeout: TimeInterval = 30,
@@ -337,6 +383,9 @@ public final class FileTransferService: @unchecked Sendable {
     ) async throws -> BulkAck {
         let attributes = try FileManager.default.attributesOfItem(atPath: fileURL.path)
         let fileSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+        guard resumeOffset >= 0, resumeOffset <= fileSize else {
+            throw FileTransferError.sizeMismatch(expected: fileSize, actual: resumeOffset)
+        }
         let digest = sha256 ?? Self.hashFile(at: fileURL)
 
         let header = BulkFileHeader(
@@ -344,7 +393,8 @@ public final class FileTransferService: @unchecked Sendable {
             fileId: fileId,
             transferToken: transferToken,
             size: fileSize,
-            sha256: digest
+            sha256: digest,
+            resumeOffset: resumeOffset > 0 ? resumeOffset : nil
         )
         let headerData = try CanonicalJSON.encode(header)
         guard headerData.count <= FrameCodec.maxBulkHeaderSize else {
@@ -354,16 +404,21 @@ public final class FileTransferService: @unchecked Sendable {
 
         let handle = try FileHandle(forReadingFrom: fileURL)
         defer { try? handle.close() }
-        var remaining = fileSize
+        if resumeOffset > 0 {
+            try handle.seek(toOffset: UInt64(resumeOffset))
+        }
+        var sentThisPass: Int64 = 0
+        var remaining = fileSize - resumeOffset
         while remaining > 0 {
             try Task.checkCancellation()
             let chunk = try handle.read(upToCount: Int(min(Int64(chunkSize), remaining))) ?? Data()
             guard !chunk.isEmpty else {
-                throw FileTransferError.sizeMismatch(expected: fileSize, actual: fileSize - remaining)
+                throw FileTransferError.sizeMismatch(expected: fileSize, actual: resumeOffset + sentThisPass)
             }
             try await connection.send(chunk)
+            sentThisPass += Int64(chunk.count)
             remaining -= Int64(chunk.count)
-            onProgress?(fileSize - remaining)
+            onProgress?(resumeOffset + sentThisPass)
         }
 
         let ackLengthData = try await connection.receiveExactly(
@@ -391,6 +446,7 @@ public final class FileTransferService: @unchecked Sendable {
         headerTimeout: TimeInterval = 10,
         idleTimeout: TimeInterval = 30,
         ackTimeout: TimeInterval = 30,
+        preservePartialOnInterrupt: Bool = false,
         onProgress: (@Sendable (Int64) -> Void)? = nil
     ) async throws -> ReceivedFile {
         let headerLengthData = try await connection.receiveExactly(
@@ -434,10 +490,50 @@ public final class FileTransferService: @unchecked Sendable {
             at: destinationDirectory,
             withIntermediateDirectories: true
         )
-        let temporaryURL = destinationDirectory
-            .appendingPathComponent(".airbridge-\(UUID().uuidString).part")
-        guard FileManager.default.createFile(atPath: temporaryURL.path, contents: nil) else {
-            throw FileTransferError.ioFailure("could not create temporary file")
+        let temporaryURL = partialURL(transferId: header.transferId, fileId: header.fileId)
+
+        var handle: FileHandle
+        var hasher: SHA256
+        var written: Int64
+        if let resumeOffset = header.resumeOffset, resumeOffset > 0 {
+            guard resumeOffset < header.size else {
+                try await sendAck(.failure(.sizeMismatch), over: connection, timeout: ackTimeout)
+                throw FileTransferError.sizeMismatch(expected: header.size, actual: resumeOffset)
+            }
+            guard let existingSize = RelayFileReceiver.regularFileSize(at: temporaryURL),
+                  existingSize == resumeOffset
+            else {
+                let actual = RelayFileReceiver.regularFileSize(at: temporaryURL) ?? 0
+                try await sendAck(.failure(.sizeMismatch), over: connection, timeout: ackTimeout)
+                throw FileTransferError.sizeMismatch(expected: resumeOffset, actual: actual)
+            }
+            do {
+                let existingHandle = try FileHandle(forUpdating: temporaryURL)
+                do {
+                    hasher = try Self.hashPrefix(of: existingHandle, byteCount: resumeOffset)
+                    try existingHandle.seekToEnd()
+                } catch {
+                    try? existingHandle.close()
+                    throw error
+                }
+                handle = existingHandle
+                written = resumeOffset
+            } catch {
+                try await sendAck(.failure(.ioError), over: connection, timeout: ackTimeout)
+                throw FileTransferError.ioFailure(error.localizedDescription)
+            }
+        } else {
+            guard FileManager.default.createFile(atPath: temporaryURL.path, contents: nil) else {
+                throw FileTransferError.ioFailure("could not create temporary file")
+            }
+            do {
+                handle = try FileHandle(forWritingTo: temporaryURL)
+            } catch {
+                try? FileManager.default.removeItem(at: temporaryURL)
+                throw FileTransferError.ioFailure(error.localizedDescription)
+            }
+            hasher = SHA256()
+            written = 0
         }
 
         var cleanedUp = false
@@ -447,15 +543,6 @@ public final class FileTransferService: @unchecked Sendable {
             }
         }
 
-        let handle: FileHandle
-        do {
-            handle = try FileHandle(forWritingTo: temporaryURL)
-        } catch {
-            throw FileTransferError.ioFailure(error.localizedDescription)
-        }
-
-        var hasher = SHA256()
-        var written: Int64 = 0
         do {
             while written < header.size {
                 try Task.checkCancellation()
@@ -478,13 +565,24 @@ public final class FileTransferService: @unchecked Sendable {
             throw CancellationError()
         } catch {
             try? handle.close()
+            let isTransientEOF: Bool
             let mapped: FileTransferError
             if let transferError = error as? FileTransferError {
                 mapped = transferError
+                if case .sizeMismatch = transferError {
+                    isTransientEOF = true
+                } else {
+                    isTransientEOF = false
+                }
             } else if error is TLSTransportError {
                 mapped = .sizeMismatch(expected: header.size, actual: written)
+                isTransientEOF = true
             } else {
                 mapped = .ioFailure(error.localizedDescription)
+                isTransientEOF = false
+            }
+            if preservePartialOnInterrupt, isTransientEOF, written > 0 {
+                cleanedUp = true
             }
             try? await sendAck(.failure(mapped.errorCode), over: connection, timeout: ackTimeout)
             throw mapped
@@ -536,6 +634,21 @@ public final class FileTransferService: @unchecked Sendable {
             FrameCodec.encodeLengthPrefix(data.count) + data,
             timeout: timeout
         )
+    }
+
+    static func hashPrefix(of handle: FileHandle, byteCount: Int64) throws -> SHA256 {
+        try handle.seek(toOffset: 0)
+        var hasher = SHA256()
+        var remaining = byteCount
+        while remaining > 0 {
+            let toRead = Int(min(Int64(64 * 1024), remaining))
+            guard let chunk = try handle.read(upToCount: toRead), !chunk.isEmpty else {
+                throw FileTransferError.sizeMismatch(expected: byteCount, actual: byteCount - remaining)
+            }
+            hasher.update(data: chunk)
+            remaining -= Int64(chunk.count)
+        }
+        return hasher
     }
 
     public static func hashFile(at url: URL) -> String {

@@ -1,6 +1,6 @@
 {
   "protocolVersion": 1,
-  "description": "Phone number cases for click-to-call (PROTOCOL.md section 6.26). `dialable` cases are checked against PhoneNumberRules.isDialable on both platforms. `normalize` cases are checked against the macOS PhoneNumberNormalizer only; expected null means the input cannot be dialed.",
+  "description": "Phone number cases for click-to-call (PROTOCOL.md section 6.38). `dialable` cases are checked against PhoneNumberRules.isDialable on both platforms. `normalize` cases are checked against the macOS PhoneNumberNormalizer only; expected null means the input cannot be dialed.",
   "dialable": [
     {"name": "e164", "number": "+15550199", "dialable": true},
     {"name": "local", "number": "5550199", "dialable": true},

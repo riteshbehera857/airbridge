@@ -1,7 +1,7 @@
 package dev.airbridge.core
 
 object CallDialing {
-    /** Check order from PROTOCOL §6.27: number, switch, permission, busy. */
+    /** Check order from PROTOCOL §6.39: number, switch, permission, busy. */
     fun decide(
         number: String,
         callsFromMacEnabled: Boolean,

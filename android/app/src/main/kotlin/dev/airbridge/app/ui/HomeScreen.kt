@@ -119,6 +119,7 @@ import dev.airbridge.app.TransferItem
 import dev.airbridge.app.TransferState
 import dev.airbridge.app.TransportMode
 import dev.airbridge.app.transport.RelayClientTransport
+import dev.airbridge.app.util.Haptics
 import dev.airbridge.core.ClipboardSetPayload
 import dev.airbridge.core.FileSearchResult
 import dev.airbridge.core.OpenUrlPayload
@@ -265,13 +266,19 @@ fun HomeScreen(
             PrimaryActionButton(
                 label = "Send file",
                 emphasized = true,
-                onClick = { filePicker.launch(arrayOf("*/*")) },
+                onClick = {
+                    Haptics.confirm(context)
+                    filePicker.launch(arrayOf("*/*"))
+                },
                 modifier = Modifier.weight(1f)
             )
             PrimaryActionButton(
                 label = "Send clipboard",
                 emphasized = false,
-                onClick = { sendClipboard(context, container, onShowMessage) },
+                onClick = {
+                    Haptics.confirm(context)
+                    sendClipboard(context, container, onShowMessage)
+                },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -288,6 +295,7 @@ fun HomeScreen(
             UtilityRow(
                 label = "Open link on Mac",
                 onClick = {
+                    Haptics.confirm(context)
                     val clipText = readClipboardText(context)
                     val extracted = clipText?.let { OpenUrlPayload.extractHttpUrl(it) }
                     if (extracted != null) {
@@ -366,9 +374,18 @@ fun HomeScreen(
                     visibleTransfers.forEachIndexed { index, item ->
                         TransferRow(
                             item = item,
-                            onAccept = { container.submit(ServiceCommand.AcceptFileOffer(item.id)) },
-                            onDecline = { container.submit(ServiceCommand.DeclineFileOffer(item.id)) },
-                            onCancel = { container.submit(ServiceCommand.CancelTransfer(item.id)) },
+                            onAccept = {
+                                Haptics.confirm(context)
+                                container.submit(ServiceCommand.AcceptFileOffer(item.id))
+                            },
+                            onDecline = {
+                                Haptics.tick(context)
+                                container.submit(ServiceCommand.DeclineFileOffer(item.id))
+                            },
+                            onCancel = {
+                                Haptics.tick(context)
+                                container.submit(ServiceCommand.CancelTransfer(item.id))
+                            },
                             onOpen = {
                                 val uriString = item.openedUri ?: return@TransferRow
                                 openReceivedFile(context, uriString, item.mimeType, onShowMessage)
@@ -419,6 +436,7 @@ fun HomeScreen(
                 container.submit(ServiceCommand.ClearMacFileSearch)
             },
             onFetch = { resultId ->
+                Haptics.confirm(context)
                 container.submit(ServiceCommand.FetchMacFile(resultId))
             }
         )
@@ -755,7 +773,10 @@ private fun AskMacCard(
                 trailingIcon = if (canRecognizeSpeech) {
                     {
                         IconButton(
-                            onClick = { speechLauncher.launch(speechIntent) },
+                            onClick = {
+                                Haptics.tick(context)
+                                speechLauncher.launch(speechIntent)
+                            },
                             enabled = isConnected
                         ) {
                             Icon(
@@ -772,7 +793,10 @@ private fun AskMacCard(
                 modifier = Modifier.weight(1f)
             )
             FilledIconButton(
-                onClick = { submitSearch(query) },
+                onClick = {
+                    Haptics.confirm(context)
+                    submitSearch(query)
+                },
                 enabled = isConnected && query.isNotBlank(),
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.size(56.dp)

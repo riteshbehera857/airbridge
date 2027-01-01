@@ -60,7 +60,7 @@ sealed class RelayFileReceiverException(message: String, cause: Throwable? = nul
  * starting with `0x7B` (`{`) is a JSON `ControlEnvelope`.
  *
  * ```
- * [0x46][transferId: 16][fileId: 16][offset: 8 BE][flags: 1][chunk bytes: 0...786432]
+ * [0x46][transferId: 16][fileId: 16][offset: 8 BE][flags: 1][chunk bytes: 0...983040]
  * ```
  */
 class RelayFileChunk(
@@ -112,7 +112,12 @@ class RelayFileChunk(
     companion object {
         const val MAGIC: Byte = 0x46
         const val HEADER_LENGTH = 42
-        const val MAX_CHUNK_BYTES = 786_432
+        const val MAX_CHUNK_BYTES = 983_040
+        /**
+         * Receivers accept up to [MAX_CHUNK_BYTES] (960 KiB), while senders default to 768 KiB
+         * for backward compatibility with peers enforcing a 768 KiB decode ceiling.
+         */
+        const val SEND_CHUNK_BYTES = 786_432
         const val LAST_CHUNK_FLAG: Byte = 0x01
 
         fun decode(bytes: ByteArray): RelayFileChunk {
@@ -156,11 +161,12 @@ data class CompletedRelayFile(
 /**
  * Reassembles [RelayFileChunk] streams for offered files.
  *
- * Chunks are streamed sequentially into a temporary file while an incremental
- * SHA-256 runs. Offsets must be contiguous, the total must never exceed the
- * offered size, and the last chunk must match both the offered size and hash.
- * The sanitized, collision-free destination is only moved into place after
- * verification; the temporary file is deleted on every error.
+ * Chunks are streamed sequentially into a deterministic `.part` file while an
+ * incremental SHA-256 runs. Offsets must be contiguous, the total must never
+ * exceed the offered size, and the last chunk must match both the offered size
+ * and hash. Interrupted transfers can be suspended without deleting `.part`
+ * files and later resumed from their exact byte offset; `abort` and hash/size
+ * errors always delete `.part` files.
  */
 class RelayFileReceiver {
     private data class Key(val transferId: UUID, val fileId: UUID)
@@ -175,6 +181,7 @@ class RelayFileReceiver {
     private val lock = Any()
     private val offers = HashMap<Key, OfferedFile>()
     private val partials = HashMap<Key, Partial>()
+    private val suspendedPartials = HashMap<Key, Path>()
 
     // MARK: Offers
 
@@ -192,7 +199,101 @@ class RelayFileReceiver {
         }
     }
 
-    /** Closes and deletes any active partial files for [transferId] and removes its offers. */
+    fun partialOffset(
+        transferId: UUID,
+        fileId: UUID,
+        expectedSize: Long,
+        destinationDirectory: Path
+    ): Long {
+        if (expectedSize <= 0L) return 0L
+        val path = partialPath(transferId, fileId, destinationDirectory)
+        val size = try {
+            if (Files.isRegularFile(path)) Files.size(path) else return 0L
+        } catch (_: IOException) {
+            return 0L
+        }
+        return if (size > 0L && size < expectedSize) size else 0L
+    }
+
+    fun pruneStalePartials(
+        destinationDirectory: Path,
+        maxAgeMillis: Long = DEFAULT_PARTIAL_MAX_AGE_MILLIS
+    ) {
+        if (!Files.isDirectory(destinationDirectory)) return
+        val cutoff = System.currentTimeMillis() - maxAgeMillis
+        synchronized(lock) {
+            val activePaths = partials.values.mapTo(HashSet()) { it.temporary.toAbsolutePath().normalize() }
+            val candidates = try {
+                Files.newDirectoryStream(destinationDirectory).use { stream ->
+                    stream.filter { entry ->
+                        val name = entry.fileName?.toString() ?: return@filter false
+                        name.startsWith(PARTIAL_PREFIX) &&
+                            name.endsWith(PARTIAL_SUFFIX) &&
+                            Files.isRegularFile(entry)
+                    }
+                }
+            } catch (_: IOException) {
+                return
+            }
+            for (entry in candidates) {
+                val normalized = entry.toAbsolutePath().normalize()
+                if (normalized in activePaths) continue
+                val modifiedAt = try {
+                    Files.getLastModifiedTime(entry).toMillis()
+                } catch (_: IOException) {
+                    continue
+                }
+                if (modifiedAt < cutoff) {
+                    try {
+                        Files.deleteIfExists(entry)
+                    } catch (_: IOException) {
+                        continue
+                    }
+                    suspendedPartials.entries.removeAll {
+                        it.value.toAbsolutePath().normalize() == normalized
+                    }
+                }
+            }
+        }
+    }
+
+    /** Closes active streams for [transferId] without deleting their `.part` files. */
+    fun suspend(transferId: String) {
+        val uuid = try {
+            UUID.fromString(transferId)
+        } catch (_: IllegalArgumentException) {
+            return
+        }
+        synchronized(lock) {
+            val matching = partials.entries.filter { it.key.transferId == uuid }
+            for ((key, partial) in matching) {
+                try {
+                    partial.output.close()
+                } catch (_: IOException) {
+                    // Best effort close so the partial remains on disk.
+                }
+                suspendedPartials[key] = partial.temporary
+                partials.remove(key)
+            }
+        }
+    }
+
+    /** Closes all active streams without deleting their `.part` files. */
+    fun suspendAll() {
+        synchronized(lock) {
+            for ((key, partial) in partials) {
+                try {
+                    partial.output.close()
+                } catch (_: IOException) {
+                    // Best effort close so the partial remains on disk.
+                }
+                suspendedPartials[key] = partial.temporary
+            }
+            partials.clear()
+        }
+    }
+
+    /** Closes and deletes any active or suspended partial files for [transferId] and removes its offers. */
     fun abort(transferId: String) {
         val uuid = try {
             UUID.fromString(transferId)
@@ -203,6 +304,15 @@ class RelayFileReceiver {
             val matching = partials.entries.filter { it.key.transferId == uuid }
             for ((key, partial) in matching) {
                 discard(key, partial)
+            }
+            val suspendedMatching = suspendedPartials.entries.filter { it.key.transferId == uuid }
+            for ((key, path) in suspendedMatching) {
+                try {
+                    Files.deleteIfExists(path)
+                } catch (_: IOException) {
+                    // Best effort cleanup.
+                }
+                suspendedPartials.remove(key)
             }
             offers.keys.removeAll { it.transferId == uuid }
         }
@@ -219,10 +329,11 @@ class RelayFileReceiver {
 
             var partial = partials[key]
             if (partial == null) {
-                if (chunk.offset != 0L) {
-                    throw RelayFileReceiverException.OutOfOrderOffset(0, chunk.offset)
+                partial = if (chunk.offset == 0L) {
+                    createPartial(key, destinationDirectory)
+                } else {
+                    resumePartial(key, offer, chunk.offset, destinationDirectory)
                 }
-                partial = createPartial(destinationDirectory)
             }
 
             if (chunk.offset != partial.written) {
@@ -253,19 +364,62 @@ class RelayFileReceiver {
 
     // MARK: Streaming helpers
 
-    private fun createPartial(directory: Path): Partial {
+    private fun createPartial(key: Key, directory: Path): Partial {
         try {
             Files.createDirectories(directory)
-            val temporary = directory.resolve(".airbridge-${UUID.randomUUID()}.part")
+            val temporary = partialPath(key.transferId, key.fileId, directory)
             val output = Files.newOutputStream(
                 temporary,
-                StandardOpenOption.CREATE_NEW,
+                StandardOpenOption.CREATE,
+                StandardOpenOption.TRUNCATE_EXISTING,
                 StandardOpenOption.WRITE
             )
+            suspendedPartials.remove(key)
             return Partial(temporary, output, Sha256.newDigest(), 0)
         } catch (error: IOException) {
             throw RelayFileReceiverException.IoFailure(
                 error.message ?: "could not create temporary file",
+                error
+            )
+        }
+    }
+
+    private fun resumePartial(
+        key: Key,
+        offer: OfferedFile,
+        offset: Long,
+        directory: Path
+    ): Partial {
+        if (offset >= offer.size) {
+            throw RelayFileReceiverException.OutOfOrderOffset(0, offset)
+        }
+        val temporary = partialPath(key.transferId, key.fileId, directory)
+        val existingSize = try {
+            if (Files.isRegularFile(temporary)) Files.size(temporary) else -1L
+        } catch (error: IOException) {
+            throw RelayFileReceiverException.IoFailure(
+                error.message ?: "could not inspect partial file",
+                error
+            )
+        }
+        if (existingSize != offset) {
+            throw RelayFileReceiverException.OutOfOrderOffset(
+                if (existingSize >= 0L) existingSize else 0L,
+                offset
+            )
+        }
+        return try {
+            val digest = FileTransferService.hashPrefix(temporary, offset)
+            val output = Files.newOutputStream(
+                temporary,
+                StandardOpenOption.WRITE,
+                StandardOpenOption.APPEND
+            )
+            suspendedPartials.remove(key)
+            Partial(temporary, output, digest, offset)
+        } catch (error: IOException) {
+            throw RelayFileReceiverException.IoFailure(
+                error.message ?: "could not resume partial file",
                 error
             )
         }
@@ -279,6 +433,7 @@ class RelayFileReceiver {
         }
         Files.deleteIfExists(partial.temporary)
         partials.remove(key)
+        suspendedPartials.remove(key)
     }
 
     private fun finish(
@@ -297,11 +452,13 @@ class RelayFileReceiver {
         if (partial.written != offer.size) {
             Files.deleteIfExists(partial.temporary)
             partials.remove(key)
+            suspendedPartials.remove(key)
             throw RelayFileReceiverException.SizeMismatch(offer.size, partial.written)
         }
         if (actualHash != offer.sha256) {
             Files.deleteIfExists(partial.temporary)
             partials.remove(key)
+            suspendedPartials.remove(key)
             throw RelayFileReceiverException.HashMismatch(offer.sha256, actualHash)
         }
 
@@ -314,6 +471,7 @@ class RelayFileReceiver {
         } catch (error: IOException) {
             Files.deleteIfExists(partial.temporary)
             partials.remove(key)
+            suspendedPartials.remove(key)
             throw RelayFileReceiverException.IoFailure(
                 error.message ?: "could not move file into place",
                 error
@@ -321,6 +479,7 @@ class RelayFileReceiver {
         }
 
         partials.remove(key)
+        suspendedPartials.remove(key)
         offers.remove(key)
         return CompletedRelayFile(
             transferId = key.transferId,
@@ -337,5 +496,17 @@ class RelayFileReceiver {
         } catch (_: AtomicMoveNotSupportedException) {
             Files.move(source, target, StandardCopyOption.REPLACE_EXISTING)
         }
+    }
+
+    companion object {
+        const val PARTIAL_PREFIX = ".airbridge-part-"
+        const val PARTIAL_SUFFIX = ".part"
+        const val DEFAULT_PARTIAL_MAX_AGE_MILLIS = 900_000L
+
+        fun partialPath(transferId: UUID, fileId: UUID, destinationDirectory: Path): Path =
+            destinationDirectory.resolve(
+                "$PARTIAL_PREFIX${transferId.toString().lowercase()}-" +
+                    "${fileId.toString().lowercase()}$PARTIAL_SUFFIX"
+            )
     }
 }

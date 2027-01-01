@@ -279,7 +279,16 @@ class TlsConnection internal constructor(
     }
 
     internal companion object {
+        private const val SOCKET_BUFFER_BYTES = 1024 * 1024
+
+        internal fun configureSocket(socket: SSLSocket) {
+            runCatching { socket.tcpNoDelay = true }
+            runCatching { socket.sendBufferSize = SOCKET_BUFFER_BYTES }
+            runCatching { socket.receiveBufferSize = SOCKET_BUFFER_BYTES }
+        }
+
         fun establish(socket: SSLSocket, handshakeTimeoutMillis: Int): TlsConnection {
+            configureSocket(socket)
             socket.soTimeout = handshakeTimeoutMillis
             try {
                 socket.startHandshake()
@@ -358,6 +367,7 @@ object TlsClient {
     ): TlsConnection {
         val context = sslContext(identity, verification)
         val socket = context.socketFactory.createSocket() as SSLSocket
+        TlsConnection.configureSocket(socket)
         try {
             socket.connect(InetSocketAddress(host, port), timeoutMillis)
         } catch (error: IOException) {

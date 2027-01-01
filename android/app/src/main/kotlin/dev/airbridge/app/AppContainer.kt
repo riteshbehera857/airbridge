@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.util.Base64
 import android.util.Log
+import dev.airbridge.app.storage.MacStorageBridge
 import dev.airbridge.app.util.truncateUtf8
 import dev.airbridge.core.ChannelDiscriminator
 import dev.airbridge.core.ClipboardEchoGuard
@@ -55,6 +56,10 @@ class AppContainer(context: Context) {
 
     val fileTransferService: FileTransferService by lazy {
         FileTransferService(incomingDirectory.toPath())
+    }
+
+    val storageBridge: MacStorageBridge by lazy {
+        MacStorageBridge(appContext) { command -> submit(command) }
     }
 
     val commands = Channel<ServiceCommand>(Channel.UNLIMITED)
