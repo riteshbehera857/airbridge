@@ -677,7 +677,7 @@ public final class FileTransferService: @unchecked Sendable {
         defer { try? handle.close() }
         var hasher = SHA256()
         while true {
-            let chunk = (try? handle.read(upToCount: 64 * 1024)) ?? nil
+            let chunk = (try? handle.read(upToCount: 512 * 1024)) ?? nil
             guard let chunk, !chunk.isEmpty else { break }
             hasher.update(data: chunk)
         }

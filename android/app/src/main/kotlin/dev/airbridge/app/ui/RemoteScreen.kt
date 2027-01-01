@@ -98,6 +98,7 @@ import dev.airbridge.app.ConnectionState
 import dev.airbridge.app.MacRemoteState
 import dev.airbridge.app.RemoteFeedback
 import dev.airbridge.app.ServiceCommand
+import dev.airbridge.app.util.Haptics
 import dev.airbridge.app.util.truncateUtf8
 import dev.airbridge.core.RemoteActionKind
 import dev.airbridge.core.RemoteActionSummary
@@ -109,6 +110,7 @@ import dev.airbridge.core.RemoteKeyModifier
 import dev.airbridge.core.RemoteMouseButton
 import dev.airbridge.core.RemoteResultStatus
 import dev.airbridge.core.RemoteSystemCommand
+import dev.airbridge.core.TrackpadAcceleration
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -648,6 +650,7 @@ private fun TrackpadTabContent(
     onSendInput: (RemoteInputPayload) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val viewConfig = LocalViewConfiguration.current
     var sensitivity by rememberSaveable { mutableStateOf(TrackpadSensitivity.MEDIUM) }
@@ -732,6 +735,7 @@ private fun TrackpadTabContent(
                                 var accumDx = 0f
                                 var accumDy = 0f
                                 var lastFlushMillis = downTime
+                                var lastMoveEventMillis = firstDown.uptimeMillis
 
                                 fun flushDeltas(kind: RemoteInputKind, force: Boolean) {
                                     val now = SystemClock.uptimeMillis()
@@ -792,6 +796,9 @@ private fun TrackpadTabContent(
                                         val current = pressed[0]
                                         val delta = current.position - lastSinglePos
                                         lastSinglePos = current.position
+                                        val eventMillis = current.uptimeMillis
+                                        val dtMillis = eventMillis - lastMoveEventMillis
+                                        lastMoveEventMillis = eventMillis
                                         if (!movedBeyondSlop) {
                                             val totalDist = (current.position - startPos).getDistance()
                                             if (totalDist > touchSlopPx) {
@@ -801,6 +808,7 @@ private fun TrackpadTabContent(
                                                     pendingClickJob?.cancel()
                                                     pendingClickJob = null
                                                     lastTapUpMillis = 0L
+                                                    Haptics.tick(context)
                                                     latestOnSendInput(
                                                         RemoteInputPayload(
                                                             kind = RemoteInputKind.CLICK,
@@ -812,8 +820,14 @@ private fun TrackpadTabContent(
                                             }
                                         }
                                         if (movedBeyondSlop) {
-                                            accumDx += delta.x * sensitivity.multiplier
-                                            accumDy += delta.y * sensitivity.multiplier
+                                            val accelerated = TrackpadAcceleration.apply(
+                                                dx = delta.x,
+                                                dy = delta.y,
+                                                dtMillis = dtMillis,
+                                                sensitivityMultiplier = sensitivity.multiplier
+                                            )
+                                            accumDx += accelerated.dx
+                                            accumDy += accelerated.dy
                                             flushDeltas(RemoteInputKind.MOVE, force = false)
                                         }
                                     }
@@ -826,6 +840,7 @@ private fun TrackpadTabContent(
                                     if (movedBeyondSlop) {
                                         flushDeltas(RemoteInputKind.SCROLL, force = true)
                                     } else if (duration <= TWO_FINGER_TAP_MAX_MILLIS) {
+                                        Haptics.tick(context)
                                         latestOnSendInput(
                                             RemoteInputPayload(
                                                 kind = RemoteInputKind.CLICK,
@@ -844,6 +859,7 @@ private fun TrackpadTabContent(
                                             pendingClickJob?.cancel()
                                             pendingClickJob = null
                                             lastTapUpMillis = 0L
+                                            Haptics.confirm(context)
                                             latestOnSendInput(
                                                 RemoteInputPayload(
                                                     kind = RemoteInputKind.CLICK,
@@ -856,6 +872,7 @@ private fun TrackpadTabContent(
                                             pendingClickJob = scope.launch {
                                                 delay(DOUBLE_TAP_TIMEOUT_MILLIS)
                                                 if (latestInputEnabled) {
+                                                    Haptics.tick(context)
                                                     latestOnSendInput(
                                                         RemoteInputPayload(
                                                             kind = RemoteInputKind.CLICK,
@@ -948,6 +965,7 @@ private fun TrackpadTabContent(
             if (dragLocked) {
                 Button(
                     onClick = {
+                        Haptics.confirm(context)
                         dragLocked = false
                         onSendInput(
                             RemoteInputPayload(
@@ -966,6 +984,7 @@ private fun TrackpadTabContent(
             } else {
                 OutlinedButton(
                     onClick = {
+                        Haptics.confirm(context)
                         dragLocked = true
                         onSendInput(
                             RemoteInputPayload(

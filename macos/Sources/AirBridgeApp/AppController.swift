@@ -3,7 +3,6 @@ import Combine
 import Foundation
 import Network
 import ServiceManagement
-import UniformTypeIdentifiers
 import AirBridgeCore
 
 // MARK: - Control session
@@ -31,7 +30,7 @@ final class ControlSession {
 final class AppController: ObservableObject {
     // MARK: Preferences
 
-    private enum PreferenceKey {
+    enum PreferenceKey {
         static let autoAcceptTrustedFiles = "autoAcceptTrustedFiles"
         static let autoCopyOtp = "autoCopyOtp"
         static let clipboardSyncEnabled = "clipboardSyncEnabled"
@@ -48,24 +47,24 @@ final class AppController: ObservableObject {
         static let macRemotePolicy = "macRemotePolicy"
     }
 
-    private static let missingRelayURLError = "Set a Relay URL in Settings first"
-    private static let maxClipboardHistoryItems = 15
-    private static let otpExpirySeconds: TimeInterval = 180
-    private static let maxClipboardCacheImages = 25
-    // With 960 KiB relay chunks: 4 chunks per window (3.75 MiB), 3 windows in flight (11.25 MiB).
-    private static let relayWindowChunks = 4
-    private static let relayMaxInFlightWindows = 3
-    private static let transferRetryDelays: [Duration] = [
+    static let missingRelayURLError = "Set a Relay URL in Settings first"
+    static let maxClipboardHistoryItems = 15
+    static let otpExpirySeconds: TimeInterval = 180
+    static let maxClipboardCacheImages = 25
+    // With 768 KiB default send chunks: 4 chunks per window (3 MiB), 3 windows in flight (9 MiB).
+    static let relayWindowChunks = 4
+    static let relayMaxInFlightWindows = 3
+    static let transferRetryDelays: [Duration] = [
         .milliseconds(1500),
         .seconds(3),
         .seconds(5)
     ]
-    private static let maxConcurrentLanFiles = 2
-    private static let relayPongTimeout: Duration = .seconds(45)
+    static let maxConcurrentLanFiles = 2
+    static let relayPongTimeout: Duration = .seconds(45)
     private static let fetchApprovalTimeout: TimeInterval = 60
-    private static let remoteApprovalTimeout: TimeInterval = 60
+    static let remoteApprovalTimeout: TimeInterval = 60
 
-    private final class RelayPongWaiter {
+    final class RelayPongWaiter {
         var resolved = false
         var error: Error?
         var continuation: CheckedContinuation<Void, Error>?
@@ -86,7 +85,7 @@ final class AppController: ObservableObject {
         }
     }
 
-    private enum TransportTiming {
+    enum TransportTiming {
         static let lanKeepaliveInterval: Duration = .seconds(10)
         static let lanInactivityTimeout: TimeInterval = 25
         static let lanReceiveTimeout: TimeInterval = 30
@@ -95,9 +94,10 @@ final class AppController: ObservableObject {
         static let lanUpgradeCooldown: TimeInterval = 8
         static let lanProbeTimeout: TimeInterval = 2.0
         static let pathChangePingTimeout: Duration = .seconds(3)
+        static let pathChangeUpgradeDebounce: Duration = .seconds(1)
     }
 
-    private enum OutgoingResponse {
+    enum OutgoingResponse {
         case accepted(FileAcceptPayload)
         case rejected(FileRejectPayload)
     }
@@ -109,12 +109,12 @@ final class AppController: ObservableObject {
         let detail: String
     }
 
-    private enum PendingRemoteOperation {
+    enum PendingRemoteOperation {
         case systemControl(RemoteSystemCommand)
         case action(ResolvedRemoteAction)
     }
 
-    private struct PendingRemoteApproval {
+    struct PendingRemoteApproval {
         let requestId: UUID
         let title: String
         let detail: String
@@ -126,17 +126,17 @@ final class AppController: ObservableObject {
     @Published private(set) var status: ConnectionStatus = .stopped
     @Published private(set) var peerName: String?
     @Published private(set) var deviceStatus = DeviceStatusState()
-    @Published private(set) var notifications = NotificationRelayState()
-    @Published private(set) var callState = CallRelayState()
-    @Published private(set) var transfers: [TransferItem] = []
-    @Published private(set) var clipboardHistory: [ClipboardHistoryEntry] = []
+    @Published var notifications = NotificationRelayState()
+    @Published var callState = CallRelayState()
+    @Published var transfers: [TransferItem] = []
+    @Published var clipboardHistory: [ClipboardHistoryEntry] = []
     @Published private(set) var trustedPeers: [TrustedPeer] = []
     @Published private(set) var discoveredDevices: [DiscoveredService] = []
     @Published private(set) var pairingURI: String?
     @Published private(set) var pairingExpiresAt: Date?
     @Published private(set) var pendingPairRequest: PendingPairRequest?
-    @Published private(set) var lastError: String?
-    @Published private(set) var isRingingPeer: Bool = false
+    @Published var lastError: String?
+    @Published var isRingingPeer: Bool = false
     @Published private(set) var launchAtLogin: Bool = false
     @Published var isPairingSheetPresented = false
 
@@ -147,7 +147,7 @@ final class AppController: ObservableObject {
     /// The link currently carrying traffic (in Auto mode: LAN first, then relay, then BLE).
     @Published private(set) var activeTransport: ActiveTransport?
     /// Last reported CoreBluetooth state, for the settings screen.
-    @Published private(set) var bluetoothState: BluetoothState = .unknown
+    @Published var bluetoothState: BluetoothState = .unknown
 
     /// User-selected transport routing mode (default `.auto`).
     @Published var transportMode: TransportMode {
@@ -254,7 +254,7 @@ final class AppController: ObservableObject {
         }
     }
 
-    @Published private(set) var accessibilityGranted: Bool = false
+    @Published var accessibilityGranted: Bool = false
 
     // MARK: Fixed dependencies
 
@@ -262,83 +262,85 @@ final class AppController: ObservableObject {
     let deviceName: String
     let supportDirectory: URL
 
-    private let clipboardCacheDirectory: URL
-    private let tlsIdentity: TLSIdentity?
-    private let trustStore: FileTrustStore
+    let clipboardCacheDirectory: URL
+    let tlsIdentity: TLSIdentity?
+    let trustStore: FileTrustStore
     private var browser: BonjourBrowser
-    private let clipboardMonitor: ClipboardMonitor
-    private let notificationBridge: MacNotificationBridge
-    private let callHUD: IncomingCallHUD
-    private var callHUDSilenced = false
-    private var callHUDAnswering = false
-    private var callHUDDismissed = false
-    private var callActiveSince: Date?
-    private var callAnswerTimeout: Task<Void, Never>?
+    let clipboardMonitor: ClipboardMonitor
+    let notificationBridge: MacNotificationBridge
+    let callHUD: IncomingCallHUD
+    var callHUDSilenced = false
+    var callHUDAnswering = false
+    var callHUDDismissed = false
+    var callActiveSince: Date?
+    var callAnswerTimeout: Task<Void, Never>?
     private let fetchApprovalHUD = FetchApprovalHUD()
     private var pendingFetchApprovals: [PendingFetchApproval] = []
     private var fetchApprovalTimeouts: [UUID: Task<Void, Never>] = [:]
-    private let remoteExecutor = MacRemoteExecutor()
-    private let remoteApprovalHUD = RemoteApprovalHUD()
-    private var pendingRemoteApprovals: [PendingRemoteApproval] = []
-    private var remoteApprovalTimeouts: [UUID: Task<Void, Never>] = [:]
-    private let defaults: UserDefaults
+    let remoteExecutor = MacRemoteExecutor()
+    let remoteApprovalHUD = RemoteApprovalHUD()
+    var pendingRemoteApprovals: [PendingRemoteApproval] = []
+    var remoteApprovalTimeouts: [UUID: Task<Void, Never>] = [:]
+    let defaults: UserDefaults
     private let searchResultCache = SearchResultCache()
 
     // MARK: Mutable session state
 
-    private var fileTransferService: FileTransferService
-    private let relayFileReceiver = RelayFileReceiver()
+    var fileTransferService: FileTransferService
+    let relayFileReceiver = RelayFileReceiver()
     private var listener: TLSListener?
-    private var listenerPort: UInt16?
-    private var activeControlSession: ControlSession?
+    var listenerPort: UInt16?
+    var activeControlSession: ControlSession?
     private var pairingSession: PairingSession?
     private var pendingPairConnection: TLSConnection?
     private var pendingPairToken: String?
-    private var pendingOffers: [UUID: FileOfferPayload] = [:]
-    private var transferDestinationDirectories: [UUID: URL] = [:]
-    private var outgoingResponses: [UUID: OutgoingResponse] = [:]
-    private var outgoingPendingFiles: [UUID: Set<UUID>] = [:]
-    private var relayOfferedTransfers: Set<UUID> = []
-    private var activeOutgoingRelayTransfers: Set<UUID> = []
-    private var clipboardImageTransferIds: Set<UUID> = []
-    private var outgoingClipboardImageTransfers: Set<UUID> = []
-    private var activeTransferTasks: [UUID: Task<Void, Never>] = [:]
-    private var activeTransferConnections: [UUID: [UUID: TLSConnection]] = [:]
-    private var cancelledTransferIds: Set<UUID> = []
-    private var lastProgressUpdateAt: [UUID: Date] = [:]
-    private var relayIncomingBytes: [UUID: [UUID: Int64]] = [:]
-    private var lanIncomingBytes: [UUID: [UUID: Int64]] = [:]
-    private var lanOutgoingBytes: [UUID: [UUID: Int64]] = [:]
-    private let progressThrottleInterval: TimeInterval = 0.15
+    var pendingOffers: [UUID: FileOfferPayload] = [:]
+    var transferDestinationDirectories: [UUID: URL] = [:]
+    var outgoingResponses: [UUID: OutgoingResponse] = [:]
+    var outgoingPendingFiles: [UUID: Set<UUID>] = [:]
+    var relayOfferedTransfers: Set<UUID> = []
+    var activeOutgoingRelayTransfers: Set<UUID> = []
+    var clipboardImageTransferIds: Set<UUID> = []
+    var outgoingClipboardImageTransfers: Set<UUID> = []
+    var activeTransferTasks: [UUID: Task<Void, Never>] = [:]
+    var activeTransferConnections: [UUID: [UUID: TLSConnection]] = [:]
+    var cancelledTransferIds: Set<UUID> = []
+    var lastProgressUpdateAt: [UUID: Date] = [:]
+    var relayIncomingBytes: [UUID: [UUID: Int64]] = [:]
+    var lanIncomingBytes: [UUID: [UUID: Int64]] = [:]
+    var lanOutgoingBytes: [UUID: [UUID: Int64]] = [:]
+    let progressThrottleInterval: TimeInterval = 0.15
     private var seenEnvelopeIds: Set<UUID> = []
-    private var resolvedEndpoints: [UUID: ServiceResolver.Endpoint] = [:]
+    var resolvedEndpoints: [UUID: ServiceResolver.Endpoint] = [:]
     private var keepaliveTask: Task<Void, Never>?
     private var fileSearchTask: Task<Void, Never>?
-    private var ringResetTask: Task<Void, Never>?
+    var ringResetTask: Task<Void, Never>?
     private var lastOffLanKeepalive = Date.distantPast
-    private var pendingDownloadsDirectory: URL?
+    var pendingDownloadsDirectory: URL?
     private var started = false
 
     // Off-LAN continuity transports.
-    private var bleTransport: BlePeripheralTransport?
-    private var blePeer: TrustedPeer?
-    private var relayTransport: RelayClientTransport?
-    private var relayPeer: TrustedPeer?
-    private var relayTransportURL: String?
-    private var relayTargetPeerId: UUID?
-    private var updatingOffLanTransports = false
-    private var relayBinaryContinuation: AsyncStream<(Data, TrustedPeer)>.Continuation?
-    private var relayBinaryConsumerTask: Task<Void, Never>?
-    private var pendingRelayPongs: [String: RelayPongWaiter] = [:]
-    private var relayWindowCounter: UInt64 = 0
+    var bleTransport: BlePeripheralTransport?
+    var blePeer: TrustedPeer?
+    var relayTransport: RelayClientTransport?
+    var relayPeer: TrustedPeer?
+    var relayTransportURL: String?
+    var relayTargetPeerId: UUID?
+    var updatingOffLanTransports = false
+    var relayBinaryContinuation: AsyncStream<(Data, TrustedPeer)>.Continuation?
+    var relayBinaryConsumerTask: Task<Void, Never>?
+    var pendingRelayPongs: [String: RelayPongWaiter] = [:]
+    var relayWindowCounter: UInt64 = 0
 
     // Intelligent transport switching: LAN discovery, hints and upgrades.
     private var pathMonitor: NWPathMonitor?
     private var lastLanIPv4s: [String] = []
-    private var lanHints: [UUID: LanEndpointHint] = [:]
-    private var lastLanUpgradeAttempt: [UUID: Date] = [:]
-    private var lanUpgradeInFlight: Set<UUID> = []
-    private var lanUpgradeCheckTask: Task<Void, Never>?
+    private var lastPathSatisfied = false
+    private var pathLanUpgradeTask: Task<Void, Never>?
+    var lanHints: [UUID: LanEndpointHint] = [:]
+    var lastLanUpgradeAttempt: [UUID: Date] = [:]
+    var lanUpgradeInFlight: Set<UUID> = []
+    var lanUpgradeCheckTask: Task<Void, Never>?
 
     // MARK: Init
 
@@ -466,6 +468,7 @@ final class AppController: ObservableObject {
     func quit() {
         ringResetTask?.cancel()
         lanUpgradeCheckTask?.cancel()
+        pathLanUpgradeTask?.cancel()
         pathMonitor?.cancel()
         stopRelay()
         NSApplication.shared.terminate(nil)
@@ -568,7 +571,7 @@ final class AppController: ObservableObject {
         }
     }
 
-    private func restartBrowser() {
+    func restartBrowser() {
         resolvedEndpoints.removeAll()
         browser.stop()
         browser = BonjourBrowser()
@@ -591,11 +594,16 @@ final class AppController: ObservableObject {
     private func handleNetworkPathUpdate(pathSatisfied: Bool) {
         let currentIPv4s = LocalNetworkAddress.allPrivateIPv4s()
         let previousIPv4s = lastLanIPv4s
+        let previousSatisfied = lastPathSatisfied
         let ipsChanged = currentIPv4s != previousIPv4s
         let lanAppeared = previousIPv4s.isEmpty && !currentIPv4s.isEmpty
+        let pathBecameSatisfied = !previousSatisfied && pathSatisfied
         lastLanIPv4s = currentIPv4s
+        lastPathSatisfied = pathSatisfied
 
         if let session = activeControlSession {
+            pathLanUpgradeTask?.cancel()
+            pathLanUpgradeTask = nil
             if currentIPv4s.isEmpty {
                 resolvedEndpoints.removeAll()
                 session.connection.close()
@@ -611,15 +619,33 @@ final class AppController: ObservableObject {
         }
 
         if currentIPv4s.isEmpty {
+            pathLanUpgradeTask?.cancel()
+            pathLanUpgradeTask = nil
             if ipsChanged {
                 resolvedEndpoints.removeAll()
             }
             return
         }
 
-        guard allowsLan, lanAppeared || ipsChanged else { return }
-        restartBrowser()
-        Task {
+        guard allowsLan, lanAppeared || ipsChanged || pathBecameSatisfied else { return }
+        scheduleDebouncedPathLanUpgrade()
+    }
+
+    private func scheduleDebouncedPathLanUpgrade() {
+        pathLanUpgradeTask?.cancel()
+        pathLanUpgradeTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: TransportTiming.pathChangeUpgradeDebounce)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.pathLanUpgradeTask = nil
+            guard self.allowsLan,
+                  self.activeControlSession == nil,
+                  !LocalNetworkAddress.allPrivateIPv4s().isEmpty
+            else { return }
+            self.restartBrowser()
             await self.sendLanEndpointHintToOffLanTransports()
             await self.attemptLanUpgrade(ignoreCooldown: true)
         }
@@ -646,7 +672,7 @@ final class AppController: ObservableObject {
         }
     }
 
-    private func endpoint(for deviceId: UUID) async throws -> ServiceResolver.Endpoint {
+    func endpoint(for deviceId: UUID) async throws -> ServiceResolver.Endpoint {
         if let cached = resolvedEndpoints[deviceId] {
             return cached
         }
@@ -746,7 +772,7 @@ final class AppController: ObservableObject {
 
     /// Keeps the control channel whose initiator has the smaller device UUID (PROTOCOL §5.4).
     @discardableResult
-    private func install(_ candidate: ControlSession) -> ControlSession {
+    func install(_ candidate: ControlSession) -> ControlSession {
         if let existing = activeControlSession {
             if candidate.initiatorId.uuidString < existing.initiatorId.uuidString {
                 existing.connection.close()
@@ -768,7 +794,7 @@ final class AppController: ObservableObject {
         updateOffLanTransports()
     }
 
-    private var allowsLan: Bool {
+    var allowsLan: Bool {
         transportMode == .auto || transportMode == .lan
     }
 
@@ -819,7 +845,7 @@ final class AppController: ObservableObject {
 
     /// Recomputes the preferred transport according to `transportMode`.
     /// In `.auto` mode, priority is LAN mTLS > Relay > Bluetooth.
-    private func refreshActiveTransport() {
+    func refreshActiveTransport() {
         let transport: ActiveTransport?
         let peer: TrustedPeer?
         switch transportMode {
@@ -894,7 +920,7 @@ final class AppController: ObservableObject {
         }
     }
 
-    private func runControlLoop(_ session: ControlSession) async {
+    func runControlLoop(_ session: ControlSession) async {
         do {
             while !Task.isCancelled {
                 let envelope = try await session.connection.receiveEnvelope(
@@ -915,7 +941,7 @@ final class AppController: ObservableObject {
 
     // MARK: Outgoing connections
 
-    private func ensureControlSession() async throws -> ControlSession {
+    func ensureControlSession() async throws -> ControlSession {
         guard allowsLan else { throw AppError.peerUnavailable }
         if let existing = activeControlSession {
             return existing
@@ -969,7 +995,7 @@ final class AppController: ObservableObject {
 
     /// Shared packet handling for every transport. `reply` sends on the same
     /// link the envelope arrived on (LAN socket, BLE notifications or relay).
-    private func dispatch(
+    func dispatch(
         _ envelope: ControlEnvelope,
         sourceIsLan: Bool,
         reply: (ControlEnvelope) async throws -> Void
@@ -1231,1472 +1257,6 @@ final class AppController: ObservableObject {
         fetchApprovalTimeouts.removeAll()
         pendingFetchApprovals.removeAll()
         fetchApprovalHUD.hide()
-    }
-
-    // MARK: Full Mac file storage access
-
-    func openFullDiskAccessSettings() {
-        if let url = URL(
-            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
-        ) {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-    private func makeStorageEngine() -> MacStorageEngine {
-        MacStorageEngine(
-            fullStorageAccess: fullStorageAccessEnabled,
-            homeDirectory: FileManager.default.homeDirectoryForCurrentUser,
-            customDirectories: searchableDirectories,
-            writable: storageWriteEnabled
-        )
-    }
-
-    private func handleFsListRequest(_ request: FsListRequestPayload) {
-        if !fullStorageAccessEnabled && !remoteFileSearchEnabled {
-            let response = FsListResponsePayload(
-                requestId: request.requestId,
-                path: request.path ?? "",
-                entries: [],
-                writable: false,
-                error: "Mac storage access is disabled"
-            )
-            Task { [weak self] in
-                try? await self?.send(.fsListResponse(response))
-            }
-            return
-        }
-
-        let engine = makeStorageEngine()
-        let path = request.path
-        let includeHidden = request.includeHidden ?? false
-        let requestId = request.requestId
-        Task { [weak self] in
-            let response = await Task.detached(priority: .userInitiated) {
-                do {
-                    let listing = try engine.list(path: path, includeHidden: includeHidden)
-                    return FsListResponsePayload(
-                        requestId: requestId,
-                        path: listing.path,
-                        entries: listing.entries,
-                        writable: listing.writable
-                    )
-                } catch {
-                    return FsListResponsePayload(
-                        requestId: requestId,
-                        path: path ?? "",
-                        entries: [],
-                        writable: false,
-                        error: Self.relayErrorText(error.localizedDescription)
-                    )
-                }
-            }.value
-            try? await self?.send(.fsListResponse(response))
-        }
-    }
-
-    private func handleFsReadRequest(
-        _ request: FsReadRequestPayload,
-        reply: (ControlEnvelope) async throws -> Void
-    ) async {
-        guard fullStorageAccessEnabled || remoteFileSearchEnabled else {
-            try? await reply(ControlEnvelope(payload: .fsOpResponse(FsOpResponsePayload(
-                requestId: request.requestId,
-                ok: false,
-                error: "Mac storage access is disabled"
-            ))))
-            return
-        }
-
-        let engine = makeStorageEngine()
-        let fileURL: URL
-        do {
-            fileURL = try engine.resolveReadableFile(path: request.path)
-        } catch {
-            try? await reply(ControlEnvelope(payload: .fsOpResponse(FsOpResponsePayload(
-                requestId: request.requestId,
-                ok: false,
-                error: Self.relayErrorText(error.localizedDescription)
-            ))))
-            return
-        }
-
-        sendFiles([fileURL], transferId: request.transferId, purpose: .storageFetch)
-    }
-
-    private func handleFsMkdirRequest(
-        _ request: FsMkdirRequestPayload,
-        reply: (ControlEnvelope) async throws -> Void
-    ) async {
-        guard storageWriteEnabled else {
-            try? await reply(ControlEnvelope(payload: .fsOpResponse(FsOpResponsePayload(
-                requestId: request.requestId,
-                ok: false,
-                error: "Write access is disabled on this Mac"
-            ))))
-            return
-        }
-        guard fullStorageAccessEnabled || remoteFileSearchEnabled else {
-            try? await reply(ControlEnvelope(payload: .fsOpResponse(FsOpResponsePayload(
-                requestId: request.requestId,
-                ok: false,
-                error: "Mac storage access is disabled"
-            ))))
-            return
-        }
-
-        let engine = makeStorageEngine()
-        let parentPath = request.parentPath
-        let name = request.name
-        let requestId = request.requestId
-        let response = await Task.detached(priority: .userInitiated) {
-            do {
-                let entry = try engine.createDirectory(parentPath: parentPath, name: name)
-                return FsOpResponsePayload(requestId: requestId, ok: true, entry: entry)
-            } catch {
-                return FsOpResponsePayload(
-                    requestId: requestId,
-                    ok: false,
-                    error: Self.relayErrorText(error.localizedDescription)
-                )
-            }
-        }.value
-        try? await reply(ControlEnvelope(payload: .fsOpResponse(response)))
-    }
-
-    private func moveOrCopyToDestination(
-        _ sourceURL: URL,
-        fileName: String,
-        directory: URL
-    ) -> URL {
-        let sanitized = FilenameSanitizer.sanitize(fileName)
-        let destination = FilenameSanitizer.availableURL(for: sanitized, in: directory)
-        let fm = FileManager.default
-        do {
-            try fm.moveItem(at: sourceURL, to: destination)
-            return destination
-        } catch {
-            if (try? fm.copyItem(at: sourceURL, to: destination)) != nil {
-                try? fm.removeItem(at: sourceURL)
-                return destination
-            }
-            return sourceURL
-        }
-    }
-
-    // MARK: Mac Remote
-
-    func refreshAccessibilityStatus() {
-        let granted = remoteExecutor.isAccessibilityGranted()
-        if accessibilityGranted != granted {
-            accessibilityGranted = granted
-            pushRemoteCapabilitiesIfConnected()
-        }
-    }
-
-    func requestAccessibilityPermission() {
-        remoteExecutor.promptForAccessibility()
-        refreshAccessibilityStatus()
-    }
-
-    func addRemoteAction(_ action: MacRemoteActionConfig) {
-        macRemotePolicy.actions.append(action)
-    }
-
-    func removeRemoteAction(id: UUID) {
-        macRemotePolicy.actions.removeAll { $0.id == id }
-    }
-
-    func updateRemoteAction(_ action: MacRemoteActionConfig) {
-        guard let index = macRemotePolicy.actions.firstIndex(where: { $0.id == action.id }) else {
-            return
-        }
-        macRemotePolicy.actions[index] = action
-    }
-
-    private func persistMacRemotePolicy() {
-        guard let data = try? JSONEncoder().encode(macRemotePolicy) else { return }
-        defaults.set(data, forKey: PreferenceKey.macRemotePolicy)
-    }
-
-    private func pushRemoteCapabilitiesIfConnected() {
-        guard activeControlSession != nil || relayPeer != nil || blePeer != nil else { return }
-        let payload = macRemotePolicy.capabilities(accessibilityGranted: accessibilityGranted)
-        Task { [weak self] in
-            try? await self?.send(.remoteCapabilities(payload))
-        }
-    }
-
-    private func pushRemoteCapabilities(via transport: ActiveTransport) {
-        let granted = remoteExecutor.isAccessibilityGranted()
-        if accessibilityGranted != granted {
-            accessibilityGranted = granted
-        }
-        let payload = macRemotePolicy.capabilities(accessibilityGranted: granted)
-        let envelope = ControlEnvelope(payload: .remoteCapabilities(payload))
-        Task { [weak self] in
-            guard let self else { return }
-            switch transport {
-            case .lan:
-                try? await self.activeControlSession?.connection.send(envelope)
-            case .relay:
-                if let relay = self.relayTransport, await relay.isConnected {
-                    try? await relay.send(envelope)
-                }
-            case .bluetooth:
-                if let ble = self.bleTransport, ble.isConnected {
-                    try? await ble.send(envelope)
-                }
-            }
-        }
-    }
-
-    private func handleRemoteSystemControl(
-        _ payload: RemoteSystemControlPayload,
-        sourceIsLan: Bool,
-        reply: (ControlEnvelope) async throws -> Void
-    ) async {
-        let granted = remoteExecutor.isAccessibilityGranted()
-        if accessibilityGranted != granted {
-            accessibilityGranted = granted
-            pushRemoteCapabilitiesIfConnected()
-        }
-        let decision = MacRemotePolicy.evaluateSystemControl(
-            payload.command,
-            config: macRemotePolicy,
-            isLan: sourceIsLan,
-            accessibilityGranted: granted
-        )
-        switch decision {
-        case .allow:
-            let requestId = payload.requestId
-            let command = payload.command
-            Task { [weak self] in
-                guard let self else { return }
-                let result = await self.remoteExecutor.executeSystemControl(command)
-                try? await self.send(.remoteResult(RemoteResultPayload(
-                    requestId: requestId,
-                    status: result.status,
-                    output: result.output,
-                    exitCode: result.exitCode
-                )))
-            }
-        case .reject(let status, let message):
-            try? await reply(ControlEnvelope(payload: .remoteResult(RemoteResultPayload(
-                requestId: payload.requestId,
-                status: status,
-                output: MacRemoteOutput.truncateUTF8(message)
-            ))))
-        case .requireApproval(let title, let detail):
-            await enqueueRemoteApproval(
-                requestId: payload.requestId,
-                title: title,
-                detail: detail,
-                operation: .systemControl(payload.command),
-                reply: reply
-            )
-        }
-    }
-
-    private func handleRemoteInput(_ payload: RemoteInputPayload, sourceIsLan: Bool) {
-        if let rejection = MacRemotePolicy.evaluateInput(
-            payload,
-            config: macRemotePolicy,
-            isLan: sourceIsLan,
-            accessibilityGranted: accessibilityGranted
-        ) {
-            if rejection == .permissionRequired {
-                refreshAccessibilityStatus()
-            }
-            return
-        }
-        remoteExecutor.executeInput(payload)
-    }
-
-    private func handleRemoteActionRun(
-        _ payload: RemoteActionRunPayload,
-        sourceIsLan: Bool,
-        reply: (ControlEnvelope) async throws -> Void
-    ) async {
-        let (resolved, decision) = MacRemotePolicy.evaluateActionRun(
-            payload,
-            config: macRemotePolicy,
-            isLan: sourceIsLan
-        )
-        switch decision {
-        case .allow:
-            guard let resolved else { return }
-            let requestId = payload.requestId
-            Task { [weak self] in
-                guard let self else { return }
-                let result = await self.remoteExecutor.executeAction(resolved)
-                try? await self.send(.remoteResult(RemoteResultPayload(
-                    requestId: requestId,
-                    status: result.status,
-                    output: result.output,
-                    exitCode: result.exitCode
-                )))
-            }
-        case .reject(let status, let message):
-            try? await reply(ControlEnvelope(payload: .remoteResult(RemoteResultPayload(
-                requestId: payload.requestId,
-                status: status,
-                output: MacRemoteOutput.truncateUTF8(message)
-            ))))
-        case .requireApproval(let title, let detail):
-            guard let resolved else { return }
-            await enqueueRemoteApproval(
-                requestId: payload.requestId,
-                title: title,
-                detail: detail,
-                operation: .action(resolved),
-                reply: reply
-            )
-        }
-    }
-
-    private func enqueueRemoteApproval(
-        requestId: UUID,
-        title: String,
-        detail: String,
-        operation: PendingRemoteOperation,
-        reply: (ControlEnvelope) async throws -> Void
-    ) async {
-        guard !pendingRemoteApprovals.contains(where: { $0.requestId == requestId }) else {
-            try? await reply(ControlEnvelope(payload: .remoteResult(RemoteResultPayload(
-                requestId: requestId,
-                status: .awaitingApproval
-            ))))
-            return
-        }
-
-        let entry = PendingRemoteApproval(
-            requestId: requestId,
-            title: title,
-            detail: detail,
-            operation: operation
-        )
-        pendingRemoteApprovals.append(entry)
-        try? await reply(ControlEnvelope(payload: .remoteResult(RemoteResultPayload(
-            requestId: requestId,
-            status: .awaitingApproval
-        ))))
-        guard pendingRemoteApprovals.contains(where: { $0.requestId == requestId }) else { return }
-        let timeoutTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(Self.remoteApprovalTimeout))
-            guard !Task.isCancelled, let self else { return }
-            self.remoteApprovalTimeouts[requestId] = nil
-            await self.resolveRemoteApproval(requestId, allowed: false)
-        }
-        remoteApprovalTimeouts[requestId] = timeoutTask
-        showNextRemoteApproval()
-    }
-
-    private func showNextRemoteApproval() {
-        guard let head = pendingRemoteApprovals.first else {
-            remoteApprovalHUD.hide()
-            return
-        }
-        remoteApprovalHUD.show(
-            phoneName: peerName ?? "Your phone",
-            title: head.title,
-            detail: head.detail,
-            onAllow: { [weak self] in
-                Task { await self?.resolveRemoteApproval(head.requestId, allowed: true) }
-            },
-            onDeny: { [weak self] in
-                Task { await self?.resolveRemoteApproval(head.requestId, allowed: false) }
-            }
-        )
-    }
-
-    private func resolveRemoteApproval(_ requestId: UUID, allowed: Bool) async {
-        guard let index = pendingRemoteApprovals.firstIndex(where: { $0.requestId == requestId }) else {
-            return
-        }
-        let entry = pendingRemoteApprovals.remove(at: index)
-        remoteApprovalTimeouts.removeValue(forKey: requestId)?.cancel()
-        showNextRemoteApproval()
-
-        guard allowed else {
-            try? await send(.remoteResult(RemoteResultPayload(
-                requestId: requestId,
-                status: .denied,
-                output: "Denied on Mac"
-            )))
-            return
-        }
-
-        let result: (status: RemoteResultStatus, output: String?, exitCode: Int?)
-        switch entry.operation {
-        case .systemControl(let command):
-            guard macRemotePolicy.enabled, macRemotePolicy.quickControlsEnabled else {
-                try? await send(.remoteResult(RemoteResultPayload(
-                    requestId: requestId,
-                    status: .disabled,
-                    output: "Mac Remote quick controls are disabled"
-                )))
-                return
-            }
-            result = await remoteExecutor.executeSystemControl(command)
-        case .action(let resolved):
-            guard macRemotePolicy.enabled, macRemotePolicy.actionsEnabled else {
-                try? await send(.remoteResult(RemoteResultPayload(
-                    requestId: requestId,
-                    status: .disabled,
-                    output: "Mac Remote actions are disabled"
-                )))
-                return
-            }
-            if case .rawShell = resolved, !macRemotePolicy.rawShellEnabled {
-                try? await send(.remoteResult(RemoteResultPayload(
-                    requestId: requestId,
-                    status: .disabled,
-                    output: "Raw shell commands are disabled"
-                )))
-                return
-            }
-            result = await remoteExecutor.executeAction(resolved)
-        }
-
-        try? await send(.remoteResult(RemoteResultPayload(
-            requestId: requestId,
-            status: result.status,
-            output: result.output,
-            exitCode: result.exitCode
-        )))
-    }
-
-    private func clearRemoteApprovals() {
-        for task in remoteApprovalTimeouts.values {
-            task.cancel()
-        }
-        remoteApprovalTimeouts.removeAll()
-        pendingRemoteApprovals.removeAll()
-        remoteApprovalHUD.hide()
-    }
-
-    private func send(_ payload: PacketPayload) async throws {
-        try await send(ControlEnvelope(payload: payload))
-    }
-
-    /// Routes an envelope according to `transportMode`.
-    /// In `.auto` mode, priority is LAN mTLS > Relay > Bluetooth.
-    private func send(_ envelope: ControlEnvelope) async throws {
-        switch transportMode {
-        case .auto:
-            if let session = activeControlSession {
-                try await session.connection.send(envelope)
-                return
-            }
-            try await sendOffLan(envelope)
-        case .lan:
-            guard let session = activeControlSession else {
-                throw AppError.notConnected
-            }
-            try await session.connection.send(envelope)
-        case .relay:
-            guard let relay = relayTransport, await relay.isConnected else {
-                throw AppError.notConnected
-            }
-            try await relay.send(envelope)
-        case .bluetooth:
-            guard let ble = bleTransport, ble.isConnected else {
-                throw AppError.notConnected
-            }
-            try await ble.send(envelope)
-        }
-    }
-
-    /// Sends over the blind relay or nearby Bluetooth session (no LAN), honoring `transportMode`.
-    private func sendOffLan(_ envelope: ControlEnvelope) async throws {
-        switch transportMode {
-        case .auto:
-            if let relay = relayTransport, await relay.isConnected {
-                try await relay.send(envelope)
-                return
-            }
-            if let ble = bleTransport, ble.isConnected {
-                try await ble.send(envelope)
-                return
-            }
-        case .relay:
-            if let relay = relayTransport, await relay.isConnected {
-                try await relay.send(envelope)
-                return
-            }
-        case .bluetooth:
-            if let ble = bleTransport, ble.isConnected {
-                try await ble.send(envelope)
-                return
-            }
-        case .lan:
-            break
-        }
-        throw AppError.notConnected
-    }
-
-    // MARK: Off-LAN continuity transports
-
-    private var relayURLValue: URL? {
-        let trimmed = relayURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              ["ws", "wss", "http", "https"].contains(scheme),
-              url.host != nil
-        else { return nil }
-        return url
-    }
-
-    var relayURLIsValid: Bool { relayURL.isEmpty || relayURLValue != nil }
-
-    /// Starts/stops the BLE and relay transports from `transportMode` and preferences.
-    private func updateOffLanTransports() {
-        guard !updatingOffLanTransports else { return }
-        updatingOffLanTransports = true
-        defer { updatingOffLanTransports = false }
-
-        let hasPeers = !trustedPeers.isEmpty
-        let shouldRunBle: Bool
-        let shouldRunRelay: Bool
-
-        switch transportMode {
-        case .auto:
-            shouldRunBle = bleFallbackEnabled && hasPeers
-            // Relay yields to a live LAN control session once no relay file transfer is active,
-            // and comes back when it drops.
-            let keepRelayForTransfer = activeControlSession != nil && hasActiveRelayTransfer
-            shouldRunRelay = relayEnabled && relayURLValue != nil && hasPeers &&
-                (activeControlSession == nil || keepRelayForTransfer)
-        case .lan:
-            shouldRunBle = false
-            shouldRunRelay = false
-        case .relay:
-            shouldRunBle = false
-            shouldRunRelay = relayURLValue != nil && hasPeers
-        case .bluetooth:
-            shouldRunBle = hasPeers
-            shouldRunRelay = false
-        }
-
-        if transportMode == .relay && relayURLValue == nil {
-            lastError = Self.missingRelayURLError
-        } else if lastError == Self.missingRelayURLError {
-            lastError = nil
-        }
-
-        if shouldRunBle {
-            startBleIfNeeded()
-        } else {
-            stopBle()
-        }
-
-        if shouldRunRelay {
-            startRelayIfNeeded()
-        } else {
-            stopRelay()
-        }
-
-        refreshActiveTransport()
-    }
-
-    private func startBleIfNeeded() {
-        guard bleTransport == nil else { return }
-        let transport = BlePeripheralTransport(
-            identity: identity,
-            trustStore: trustStore,
-            onStateChange: { [weak self] state in
-                Task { @MainActor in self?.bluetoothState = state }
-            },
-            onConnected: { [weak self] peer in
-                Task { @MainActor in self?.handleOffLanConnected(peer, via: .bluetooth) }
-            },
-            onDisconnected: { [weak self] in
-                Task { @MainActor in self?.handleOffLanDisconnected(via: .bluetooth) }
-            },
-            onEnvelope: { [weak self] envelope, _ in
-                Task { @MainActor in await self?.dispatchOffLan(envelope) }
-            },
-            onBinaryPayload: { [weak self] data, peer in
-                Task { @MainActor in
-                    await self?.handleBinaryPayload(data, peer: peer, via: .bluetooth)
-                }
-            }
-        )
-        bleTransport = transport
-        transport.start()
-    }
-
-    private func stopBle() {
-        guard let transport = bleTransport else { return }
-        bleTransport = nil
-        blePeer = nil
-        bluetoothState = .unknown
-        transport.stop()
-    }
-
-    private func startRelayIfNeeded() {
-        // The relay room is derived per peer pair. With more than one paired
-        // phone the first (name-sorted) peer is used; BLE still serves the rest.
-        guard let url = relayURLValue, let peer = trustedPeers.first else { return }
-        if relayTransport != nil,
-           relayTransportURL == relayURL,
-           relayTargetPeerId == peer.deviceId {
-            return
-        }
-        stopRelay()
-        let (binaryStream, binaryContinuation) = AsyncStream<(Data, TrustedPeer)>.makeStream()
-        relayBinaryContinuation = binaryContinuation
-        relayBinaryConsumerTask = Task { @MainActor [weak self] in
-            for await (data, peer) in binaryStream {
-                guard !Task.isCancelled, let self else { break }
-                await self.handleRelayBinaryPayload(data, peer: peer)
-            }
-        }
-        let transport = RelayClientTransport(
-            identity: identity,
-            trustStore: trustStore,
-            peer: peer,
-            baseURL: url,
-            onConnected: { [weak self] peer in
-                Task { @MainActor in self?.handleOffLanConnected(peer, via: .relay) }
-            },
-            onDisconnected: { [weak self] in
-                Task { @MainActor in self?.handleOffLanDisconnected(via: .relay) }
-            },
-            onEnvelope: { [weak self] envelope, _ in
-                Task { @MainActor in
-                    if case .fileOffer(let offer) = envelope.payload {
-                        self?.relayOfferedTransfers.insert(offer.transferId)
-                    }
-                    await self?.dispatchOffLan(envelope)
-                }
-            },
-            onBinaryPayload: { [weak self] data, peer in
-                if data.first == LanEndpointHint.magic {
-                    Task { @MainActor in
-                        await self?.handleLanEndpointHint(data, from: peer)
-                    }
-                } else {
-                    binaryContinuation.yield((data, peer))
-                }
-            }
-        )
-        relayTransport = transport
-        relayTransportURL = relayURL
-        relayTargetPeerId = peer.deviceId
-        Task { await transport.start() }
-    }
-
-    private func stopRelay() {
-        relayBinaryContinuation?.finish()
-        relayBinaryContinuation = nil
-        relayBinaryConsumerTask?.cancel()
-        relayBinaryConsumerTask = nil
-        failAllPendingRelayPongs(with: AppError.notConnected)
-        guard let transport = relayTransport else { return }
-        relayTransport = nil
-        relayPeer = nil
-        relayTransportURL = nil
-        relayTargetPeerId = nil
-        Task { await transport.stop() }
-    }
-
-    private func failAllPendingRelayPongs(with error: Error) {
-        let waiters = pendingRelayPongs
-        pendingRelayPongs.removeAll()
-        for waiter in waiters.values {
-            waiter.resolve(with: .failure(error))
-        }
-    }
-
-    private func handleOffLanConnected(_ peer: TrustedPeer, via transport: ActiveTransport) {
-        switch transport {
-        case .bluetooth: blePeer = peer
-        case .relay: relayPeer = peer
-        case .lan: return
-        }
-        try? trustStore.updateLastSeen(deviceId: peer.deviceId, at: Self.nowMillis())
-        refreshActiveTransport()
-        pushRemoteCapabilities(via: transport)
-        Task { await self.sendLanEndpointHint(via: transport) }
-    }
-
-    private func handleOffLanDisconnected(via transport: ActiveTransport) {
-        let removedPeerId: UUID?
-        switch transport {
-        case .bluetooth:
-            removedPeerId = blePeer?.deviceId
-            blePeer = nil
-        case .relay:
-            removedPeerId = relayPeer?.deviceId
-            relayPeer = nil
-            activeOutgoingRelayTransfers.removeAll()
-            relayFileReceiver.suspendAll()
-            failAllPendingRelayPongs(with: AppError.notConnected)
-        case .lan:
-            return
-        }
-        if let removedPeerId,
-           blePeer?.deviceId != removedPeerId,
-           relayPeer?.deviceId != removedPeerId {
-            lanHints[removedPeerId] = nil
-        }
-        refreshActiveTransport()
-    }
-
-    // MARK: Intelligent LAN upgrade
-
-    private var hasActiveRelayTransfer: Bool {
-        guard relayTransport != nil else { return false }
-        if activeOutgoingRelayTransfers.contains(where: { id in
-            transfers.first(where: { $0.id == id })?.isActive == true
-                || outgoingClipboardImageTransfers.contains(id)
-        }) {
-            return true
-        }
-        return relayOfferedTransfers.contains { id in
-            transfers.first(where: { $0.id == id })?.isActive == true
-                || clipboardImageTransferIds.contains(id)
-        }
-    }
-
-    private func yieldRelayIfIdle() {
-        if activeControlSession != nil, relayTransport != nil, !hasActiveRelayTransfer {
-            updateOffLanTransports()
-        }
-    }
-
-    private func makeLanEndpointHintData() -> Data? {
-        guard let port = listenerPort, port > 0 else { return nil }
-        let hosts = Array(LocalNetworkAddress.allPrivateIPv4s().prefix(LanEndpointHint.maxHosts))
-        guard !hosts.isEmpty else { return nil }
-        guard let hint = try? LanEndpointHint(hosts: hosts, port: port),
-              let data = try? hint.encode()
-        else { return nil }
-        return data
-    }
-
-    private func sendLanEndpointHint(via transport: ActiveTransport) async {
-        guard allowsLan, let data = makeLanEndpointHintData() else { return }
-        switch transport {
-        case .bluetooth:
-            if let ble = bleTransport, ble.isConnected {
-                try? await ble.sendRawPayload(data)
-            }
-        case .relay:
-            if let relay = relayTransport, await relay.isConnected {
-                try? await relay.sendRawPayload(data)
-            }
-        case .lan:
-            break
-        }
-    }
-
-    private func sendLanEndpointHintToOffLanTransports() async {
-        guard allowsLan, let data = makeLanEndpointHintData() else { return }
-        if let ble = bleTransport, ble.isConnected {
-            try? await ble.sendRawPayload(data)
-        }
-        if let relay = relayTransport, await relay.isConnected {
-            try? await relay.sendRawPayload(data)
-        }
-    }
-
-    private func handleBinaryPayload(
-        _ data: Data,
-        peer: TrustedPeer,
-        via transport: ActiveTransport
-    ) async {
-        if data.first == LanEndpointHint.magic {
-            await handleLanEndpointHint(data, from: peer)
-            return
-        }
-        guard transport == .relay else { return }
-        await handleRelayBinaryPayload(data, peer: peer)
-    }
-
-    private func handleLanEndpointHint(_ data: Data, from peer: TrustedPeer) async {
-        guard let hint = try? LanEndpointHint.decode(data) else { return }
-        if hint.hosts.isEmpty {
-            lanHints[peer.deviceId] = nil
-            return
-        }
-        lanHints[peer.deviceId] = hint
-        guard allowsLan, activeControlSession == nil, !hasActiveRelayTransfer else { return }
-        await attemptLanUpgrade(to: peer.deviceId, preferredHint: hint)
-    }
-
-    private func startLanUpgradeChecks() {
-        lanUpgradeCheckTask?.cancel()
-        lanUpgradeCheckTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: TransportTiming.lanUpgradeCheckInterval)
-                guard let self else { return }
-                await self.runPeriodicLanUpgradeCheck()
-            }
-        }
-    }
-
-    private func runPeriodicLanUpgradeCheck() async {
-        guard allowsLan,
-              activeControlSession == nil,
-              !hasActiveRelayTransfer,
-              !LocalNetworkAddress.allPrivateIPv4s().isEmpty
-        else { return }
-        if transportMode == .auto, blePeer == nil, relayPeer == nil {
-            return
-        }
-        await attemptLanUpgrade(ignoreCooldown: false)
-    }
-
-    func checkLanNow() {
-        guard allowsLan, activeControlSession == nil else { return }
-        restartBrowser()
-        Task {
-            await self.sendLanEndpointHintToOffLanTransports()
-            await self.attemptLanUpgrade(ignoreCooldown: true)
-        }
-    }
-
-    private func attemptLanUpgrade(ignoreCooldown: Bool = false) async {
-        guard allowsLan, activeControlSession == nil, !hasActiveRelayTransfer else { return }
-        var seen = Set<UUID>()
-        var candidateIds: [UUID] = []
-        for id in [blePeer?.deviceId, relayPeer?.deviceId].compactMap({ $0 }) {
-            if seen.insert(id).inserted { candidateIds.append(id) }
-        }
-        let trustedIds = Set(trustedPeers.map(\.deviceId))
-        for service in discoveredDevices {
-            guard let id = service.txt?.deviceId,
-                  trustedIds.contains(id),
-                  seen.insert(id).inserted
-            else { continue }
-            candidateIds.append(id)
-        }
-        for deviceId in candidateIds {
-            if activeControlSession != nil || hasActiveRelayTransfer { break }
-            await attemptLanUpgrade(to: deviceId, ignoreCooldown: ignoreCooldown)
-        }
-    }
-
-    private func attemptLanUpgrade(
-        to deviceId: UUID,
-        preferredHint: LanEndpointHint? = nil,
-        ignoreCooldown: Bool = false
-    ) async {
-        guard allowsLan,
-              activeControlSession == nil,
-              !hasActiveRelayTransfer,
-              !lanUpgradeInFlight.contains(deviceId),
-              let tlsIdentity,
-              let peer = try? trustStore.peer(deviceId: deviceId)
-        else { return }
-
-        let now = Date()
-        if !ignoreCooldown,
-           let last = lastLanUpgradeAttempt[deviceId],
-           now.timeIntervalSince(last) < TransportTiming.lanUpgradeCooldown {
-            return
-        }
-
-        let localHosts = LocalNetworkAddress.allPrivateIPv4s()
-        guard !localHosts.isEmpty else { return }
-
-        lastLanUpgradeAttempt[deviceId] = now
-        lanUpgradeInFlight.insert(deviceId)
-        defer { lanUpgradeInFlight.remove(deviceId) }
-
-        if let hint = preferredHint ?? lanHints[deviceId] {
-            let candidates = LanAddressMatcher.prioritizeCandidates(
-                remoteHosts: hint.hosts,
-                localHosts: localHosts
-            )
-            for host in candidates {
-                guard allowsLan, activeControlSession == nil, !hasActiveRelayTransfer else { return }
-                if let connection = try? await TLSClient.connect(
-                    host: host,
-                    port: hint.port,
-                    identity: tlsIdentity,
-                    verification: .trusted(trustStore),
-                    timeout: TransportTiming.lanProbeTimeout
-                ) {
-                    await installProbedControlConnection(connection, peer: peer)
-                    return
-                }
-            }
-        }
-
-        guard activeControlSession == nil,
-              !hasActiveRelayTransfer,
-              discoveredDevices.contains(where: { $0.txt?.deviceId == deviceId })
-        else { return }
-
-        do {
-            let resolved = try await endpoint(for: deviceId)
-            guard allowsLan, activeControlSession == nil, !hasActiveRelayTransfer else { return }
-            let connection = try await TLSClient.connect(
-                host: resolved.host,
-                port: resolved.port,
-                identity: tlsIdentity,
-                verification: .trusted(trustStore),
-                timeout: TransportTiming.lanProbeTimeout
-            )
-            await installProbedControlConnection(connection, peer: peer)
-        } catch {
-            resolvedEndpoints[deviceId] = nil
-        }
-    }
-
-    private func installProbedControlConnection(
-        _ connection: TLSConnection,
-        peer: TrustedPeer
-    ) async {
-        guard allowsLan, !hasActiveRelayTransfer else {
-            connection.close()
-            return
-        }
-        do {
-            try await connection.sendChannel(.control)
-        } catch {
-            connection.close()
-            return
-        }
-
-        let candidate = ControlSession(
-            connection: connection,
-            peer: peer,
-            initiatorId: identity.deviceId
-        )
-        let session = install(candidate)
-        guard session === candidate else { return }
-        Task { await self.runControlLoop(candidate) }
-        do {
-            try await connection.send(ControlEnvelope(
-                payload: .ping(PingPayload(nonce: SecureRandom.hexToken(byteCount: 4)))
-            ))
-        } catch {
-            connection.close()
-        }
-    }
-
-    /// Handles a Continuity envelope that arrived over BLE or the relay.
-    private func dispatchOffLan(_ envelope: ControlEnvelope) async {
-        do {
-            try await dispatch(envelope, sourceIsLan: false) { [weak self] reply in
-                guard let self else { throw AppError.notConnected }
-                try await self.sendOffLan(reply)
-            }
-        } catch {
-            // A failed reply must not tear down the continuity link.
-        }
-    }
-
-    // MARK: Clipboard
-
-    private func configureCallbacks() {
-        clipboardMonitor.onChange = { [weak self] text in
-            guard let self, self.clipboardSyncEnabled else { return }
-            self.recordClipboardText(text, direction: .outgoing)
-            Task { try? await self.send(.clipboardSet(ClipboardSetPayload(text: text))) }
-        }
-
-        clipboardMonitor.onImageChange = { [weak self] data in
-            guard let self, self.clipboardSyncEnabled else { return }
-            self.sendClipboardImageData(data, cachedURL: nil, recordInHistory: true)
-        }
-
-        notificationBridge.onReply = { [weak self] key, text in
-            guard let self else { return }
-            Task {
-                try? await self.send(.notificationReply(NotificationReplyPayload(key: key, text: text)))
-            }
-        }
-
-        notificationBridge.onDismiss = { [weak self] key in
-            guard let self else { return }
-            self.notifications.dismiss(key: key)
-            self.forwardDismiss(key: key)
-        }
-
-        notificationBridge.onOpenFile = { [weak self] url in
-            _ = self
-            NSWorkspace.shared.open(url)
-        }
-
-        notificationBridge.onRevealFile = { [weak self] url in
-            _ = self
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-        }
-    }
-
-    private func handleRemoteClipboard(_ payload: ClipboardSetPayload) {
-        guard clipboardSyncEnabled, payload.hasValidHash() else { return }
-        clipboardMonitor.applyRemote(payload.text)
-        recordClipboardText(payload.text, direction: .incoming)
-
-        if autoCopyOtp, let otp = OtpExtractor.extract(from: payload.text) {
-            let pasteboard = SystemClipboardPasteboard()
-            pasteboard.writeString(otp)
-            clipboardMonitor.echoGuard.record(otp)
-        }
-    }
-
-    /// Sends whatever is on the clipboard now. Unlike automatic sync this includes private content,
-    /// because the user asked for it, but private content stays out of the history.
-    func sendClipboard() {
-        let pasteboard = SystemClipboardPasteboard()
-        let isPrivate = pasteboard.isPrivate
-        if let text = pasteboard.readString(), !text.isEmpty {
-            clipboardMonitor.echoGuard.record(text)
-            if !isPrivate {
-                recordClipboardText(text, direction: .outgoing)
-            }
-            Task { try? await self.send(.clipboardSet(ClipboardSetPayload(text: text))) }
-            return
-        }
-        if let imageData = pasteboard.readImagePNG(), !imageData.isEmpty {
-            guard imageData.count <= ClipboardMonitor.maxClipboardImageBytes else {
-                lastError = "Clipboard image exceeds 10 MiB limit"
-                return
-            }
-            clipboardMonitor.echoGuard.record(hash: SHA256Hash.hex(imageData))
-            sendClipboardImageData(imageData, cachedURL: nil, recordInHistory: !isPrivate)
-            return
-        }
-        lastError = "The clipboard is empty"
-    }
-
-    // MARK: Clipboard history & images
-
-    func copyHistoryEntry(_ entry: ClipboardHistoryEntry) {
-        pruneClipboardHistory()
-        guard let current = clipboardHistory.first(where: { $0.id == entry.id }),
-              !current.isExpired()
-        else { return }
-        switch current.kind {
-        case .text, .otp:
-            guard let text = current.text, !text.isEmpty else { return }
-            clipboardMonitor.echoGuard.record(text)
-            SystemClipboardPasteboard().writeString(text)
-        case .image:
-            guard let url = current.imageURL,
-                  let data = try? Data(contentsOf: url),
-                  !data.isEmpty
-            else { return }
-            clipboardMonitor.echoGuard.record(hash: SHA256Hash.hex(data))
-            SystemClipboardPasteboard().writeImagePNG(data)
-        }
-    }
-
-    func sendHistoryEntry(_ entry: ClipboardHistoryEntry) {
-        pruneClipboardHistory()
-        guard let current = clipboardHistory.first(where: { $0.id == entry.id }),
-              !current.isExpired()
-        else { return }
-        switch current.kind {
-        case .text, .otp:
-            guard let text = current.text, !text.isEmpty else { return }
-            clipboardMonitor.echoGuard.record(text)
-            Task { try? await self.send(.clipboardSet(ClipboardSetPayload(text: text))) }
-        case .image:
-            guard let url = current.imageURL,
-                  let data = try? Data(contentsOf: url),
-                  !data.isEmpty
-            else { return }
-            sendClipboardImageData(data, cachedURL: url, recordInHistory: false)
-        }
-    }
-
-    func togglePinHistoryEntry(_ entry: ClipboardHistoryEntry) {
-        pruneClipboardHistory()
-        guard let index = clipboardHistory.firstIndex(where: { $0.id == entry.id }) else { return }
-        clipboardHistory[index].pinned.toggle()
-    }
-
-    func clearClipboardHistory() {
-        clipboardHistory.removeAll()
-        pruneClipboardCache()
-    }
-
-    private func pruneClipboardHistory(now: Date = Date()) {
-        let before = clipboardHistory.count
-        clipboardHistory.removeAll { $0.isExpired(now: now) }
-        if clipboardHistory.count != before {
-            pruneClipboardCache()
-        }
-    }
-
-    private func recordClipboardText(_ text: String, direction: ClipboardHistoryEntry.Direction) {
-        let now = Date()
-        pruneClipboardHistory(now: now)
-        let otp = OtpExtractor.extract(from: text)
-        let kind: ClipboardHistoryEntry.Kind = otp != nil ? .otp : .text
-        let storedText = otp ?? text
-        let expiresAt = otp != nil ? now.addingTimeInterval(Self.otpExpirySeconds) : nil
-
-        var preservedPin = false
-        if let existingIndex = clipboardHistory.firstIndex(where: {
-            $0.kind == kind && $0.text == storedText
-        }) {
-            preservedPin = clipboardHistory[existingIndex].pinned
-            clipboardHistory.remove(at: existingIndex)
-        }
-
-        let entry = ClipboardHistoryEntry(
-            kind: kind,
-            direction: direction,
-            text: storedText,
-            createdAt: now,
-            expiresAt: expiresAt,
-            pinned: preservedPin
-        )
-        insertClipboardHistoryEntry(entry)
-    }
-
-    private func recordClipboardImage(url: URL, direction: ClipboardHistoryEntry.Direction) {
-        let now = Date()
-        pruneClipboardHistory(now: now)
-        let entry = ClipboardHistoryEntry(
-            kind: .image,
-            direction: direction,
-            imageURL: url,
-            createdAt: now
-        )
-        insertClipboardHistoryEntry(entry)
-        pruneClipboardCache()
-    }
-
-    private func insertClipboardHistoryEntry(_ entry: ClipboardHistoryEntry) {
-        clipboardHistory.insert(entry, at: 0)
-        while clipboardHistory.count > Self.maxClipboardHistoryItems {
-            if let evictIndex = clipboardHistory.lastIndex(where: { !$0.pinned }) {
-                clipboardHistory.remove(at: evictIndex)
-            } else {
-                clipboardHistory.removeLast()
-            }
-        }
-    }
-
-    private func writeClipboardImageToCache(_ data: Data, prefix: String = "clip") -> URL? {
-        try? FileManager.default.createDirectory(
-            at: clipboardCacheDirectory,
-            withIntermediateDirectories: true
-        )
-        let filename = "\(prefix)-\(Self.nowMillis())-\(UUID().uuidString.prefix(8).lowercased()).png"
-        let url = clipboardCacheDirectory.appendingPathComponent(filename)
-        do {
-            try data.write(to: url, options: .atomic)
-            return url
-        } catch {
-            return nil
-        }
-    }
-
-    private func moveOrCopyToClipboardCache(_ sourceURL: URL, transferId: UUID) -> URL {
-        try? FileManager.default.createDirectory(
-            at: clipboardCacheDirectory,
-            withIntermediateDirectories: true
-        )
-        let destination = clipboardCacheDirectory
-            .appendingPathComponent("clip-\(transferId.uuidString.lowercased()).png")
-        let fm = FileManager.default
-        if fm.fileExists(atPath: destination.path) {
-            try? fm.removeItem(at: destination)
-        }
-        do {
-            try fm.moveItem(at: sourceURL, to: destination)
-            return destination
-        } catch {
-            if (try? fm.copyItem(at: sourceURL, to: destination)) != nil {
-                try? fm.removeItem(at: sourceURL)
-                return destination
-            }
-            return sourceURL
-        }
-    }
-
-    private func pruneClipboardCache() {
-        let fm = FileManager.default
-        let referenced = Set(clipboardHistory.compactMap { $0.imageURL?.standardizedFileURL.path })
-        guard let urls = try? fm.contentsOfDirectory(
-            at: clipboardCacheDirectory,
-            includingPropertiesForKeys: [.contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else { return }
-
-        let unreferenced = urls
-            .filter { !referenced.contains($0.standardizedFileURL.path) }
-            .sorted { lhs, rhs in
-                let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                return lDate > rDate
-            }
-
-        let allowedUnreferenced = max(0, Self.maxClipboardCacheImages - referenced.count)
-        if unreferenced.count > allowedUnreferenced {
-            for url in unreferenced.dropFirst(allowedUnreferenced) {
-                try? fm.removeItem(at: url)
-            }
-        }
-    }
-
-    private func sendClipboardImageData(
-        _ data: Data,
-        cachedURL: URL?,
-        recordInHistory: Bool
-    ) {
-        guard !data.isEmpty, data.count <= ClipboardMonitor.maxClipboardImageBytes else { return }
-        Task { [weak self] in
-            guard let self else { return }
-            let lanSession: ControlSession?
-            let relaySession: RelayClientTransport?
-            switch self.transportMode {
-            case .auto:
-                lanSession = self.activeControlSession
-                if lanSession == nil, let relay = self.relayTransport, await relay.isConnected {
-                    relaySession = relay
-                } else {
-                    relaySession = nil
-                }
-            case .lan:
-                lanSession = self.activeControlSession
-                relaySession = nil
-            case .relay:
-                lanSession = nil
-                if let relay = self.relayTransport, await relay.isConnected {
-                    relaySession = relay
-                } else {
-                    relaySession = nil
-                }
-            case .bluetooth:
-                lanSession = nil
-                relaySession = nil
-            }
-
-            // Image clipboard is LAN/Relay only; skip silently on BLE-only or offline.
-            guard lanSession != nil || relaySession != nil else { return }
-
-            let fileURL: URL
-            if let cachedURL, FileManager.default.fileExists(atPath: cachedURL.path) {
-                fileURL = cachedURL
-            } else if let written = self.writeClipboardImageToCache(data, prefix: "clip-out") {
-                fileURL = written
-            } else {
-                return
-            }
-
-            if recordInHistory {
-                self.recordClipboardImage(url: fileURL, direction: .outgoing)
-            }
-
-            let sha256 = SHA256Hash.hex(data)
-            let transferId = UUID()
-            let fileId = UUID()
-            let offered = OfferedFile(
-                fileId: fileId,
-                name: fileURL.lastPathComponent,
-                size: Int64(data.count),
-                sha256: sha256
-            )
-            let urlByFileId = [fileId: fileURL]
-            self.clipboardImageTransferIds.insert(transferId)
-            self.outgoingClipboardImageTransfers.insert(transferId)
-
-            do {
-                if let lanSession {
-                    try await self.sendFilesOverLAN(
-                        lanSession,
-                        transferId: transferId,
-                        files: [offered],
-                        urlByFileId: urlByFileId,
-                        totalBytes: offered.size,
-                        purpose: .clipboardImage
-                    )
-                } else if let relaySession {
-                    try await self.sendFilesOverRelay(
-                        relaySession,
-                        transferId: transferId,
-                        files: [offered],
-                        urlByFileId: urlByFileId,
-                        totalBytes: offered.size,
-                        purpose: .clipboardImage
-                    )
-                }
-            } catch {
-                self.outgoingPendingFiles[transferId] = nil
-                self.activeOutgoingRelayTransfers.remove(transferId)
-                self.clipboardImageTransferIds.remove(transferId)
-                self.outgoingClipboardImageTransfers.remove(transferId)
-                self.yieldRelayIfIdle()
-            }
-        }
-    }
-
-    // MARK: Notifications
-
-    private func handleRemoteDismiss(key: String) {
-        notifications.dismiss(key: key)
-        notificationBridge.removeDelivered(key: key)
-    }
-
-    func dismissNotification(_ notification: MirroredNotification) {
-        notifications.dismiss(key: notification.key)
-        notificationBridge.removeDelivered(key: notification.key)
-        forwardDismiss(key: notification.key)
-    }
-
-    private func forwardDismiss(key: String) {
-        Task { try? await self.send(.notificationDismiss(NotificationDismissPayload(key: key))) }
-    }
-
-    func reply(to notification: MirroredNotification, text: String) {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, notification.replyable else { return }
-        Task {
-            try? await self.send(
-                .notificationReply(NotificationReplyPayload(key: notification.key, text: trimmed))
-            )
-        }
-    }
-
-    // MARK: Calls
-
-    private func handleCallState(_ payload: CallStatePayload) {
-        callState.apply(payload)
-        switch callState.state {
-        case .ringing:
-            renderCallHUD()
-        case .active:
-            callAnswerTimeout?.cancel()
-            callAnswerTimeout = nil
-            if callActiveSince == nil {
-                callActiveSince = Date()
-            }
-            callHUDSilenced = false
-            callHUDAnswering = false
-            renderCallHUD()
-        case .ended, .none:
-            callAnswerTimeout?.cancel()
-            callAnswerTimeout = nil
-            callHUD.hide()
-            callHUDSilenced = false
-            callHUDAnswering = false
-            callHUDDismissed = false
-            callActiveSince = nil
-        }
-    }
-
-    private func renderCallHUD() {
-        let onAction: @MainActor (CallAction) -> Void = { [weak self] action in
-            self?.sendCallAction(action)
-        }
-        let onDismiss: @MainActor () -> Void = { [weak self] in
-            self?.callHUDDismissed = true
-            self?.callHUD.hide()
-        }
-        switch callState.state {
-        case .ringing:
-            callHUD.show(
-                callerName: callState.displayName ?? "Unknown caller",
-                number: callState.number,
-                mode: .ringing(silenced: callHUDSilenced, answering: callHUDAnswering),
-                onAction: onAction,
-                onDismiss: onDismiss
-            )
-        case .active:
-            guard !callHUDDismissed else {
-                callHUD.hide()
-                return
-            }
-            if callActiveSince == nil {
-                callActiveSince = Date()
-            }
-            guard let since = callActiveSince else { return }
-            callHUD.show(
-                callerName: callState.displayName ?? "Unknown caller",
-                number: callState.number,
-                mode: .active(since: since),
-                onAction: onAction,
-                onDismiss: onDismiss
-            )
-        case .ended, .none:
-            callHUD.hide()
-        }
-    }
-
-    func sendCallAction(_ action: CallAction) {
-        guard let payload = callState.action(action) else {
-            renderCallHUD()
-            return
-        }
-        switch action {
-        case .silence:
-            callHUDSilenced = true
-            renderCallHUD()
-        case .answer:
-            callHUDAnswering = true
-            renderCallHUD()
-            callAnswerTimeout?.cancel()
-            callAnswerTimeout = Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(8))
-                guard !Task.isCancelled, let self else { return }
-                guard callState.state == .ringing, callHUDAnswering else { return }
-                callHUDAnswering = false
-                renderCallHUD()
-            }
-        case .reject, .hangUp:
-            callHUD.hide()
-        }
-        Task { try? await self.send(.callAction(payload)) }
-    }
-
-    // MARK: Quick actions
-
-    var clipboardHttpUrl: String? {
-        guard let raw = NSPasteboard.general.string(forType: .string)?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-            OpenUrlPayload.isValidHttpUrl(raw)
-        else { return nil }
-        return raw
-    }
-
-    func toggleRingPhone() {
-        if isRingingPeer {
-            stopRingingPeerState()
-            Task { try? await self.send(.ringDevice(RingDevicePayload(action: .stop))) }
-            return
-        }
-        guard status.isConnected else { return }
-        isRingingPeer = true
-        ringResetTask?.cancel()
-        ringResetTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(60))
-            guard !Task.isCancelled else { return }
-            self?.isRingingPeer = false
-            self?.ringResetTask = nil
-        }
-        Task { [weak self] in
-            do {
-                try await self?.send(.ringDevice(RingDevicePayload(action: .start)))
-            } catch {
-                self?.stopRingingPeerState()
-                self?.lastError = error.localizedDescription
-            }
-        }
-    }
-
-    private func stopRingingPeerState() {
-        ringResetTask?.cancel()
-        ringResetTask = nil
-        if isRingingPeer {
-            isRingingPeer = false
-        }
-    }
-
-    func dismissLastError() {
-        lastError = nil
     }
 
     // MARK: Launch at Login
@@ -3011,1438 +1571,6 @@ final class AppController: ObservableObject {
         }
     }
 
-    // MARK: Files
-
-    func pickFilesToSend() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = true
-        panel.message = "Choose files to send to your phone"
-        panel.prompt = "Send"
-        if panel.runModal() == .OK {
-            sendFiles(panel.urls)
-        }
-    }
-
-    func handleDroppedFiles(_ providers: [NSItemProvider]) -> Bool {
-        let fileProviders = providers.filter {
-            $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
-        }
-        guard !fileProviders.isEmpty else { return false }
-
-        let collector = DroppedURLCollector(expected: fileProviders.count) { [weak self] urls in
-            Task { @MainActor in self?.sendFiles(urls) }
-        }
-        for provider in fileProviders {
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) {
-                item, _ in
-                collector.append(Self.fileURL(from: item))
-            }
-        }
-        return true
-    }
-
-    nonisolated private static func fileURL(from item: NSSecureCoding?) -> URL? {
-        if let url = item as? URL { return url }
-        if let url = item as? NSURL { return url as URL }
-        if let data = item as? Data {
-            if let url = URL(dataRepresentation: data, relativeTo: nil) { return url }
-            if let string = String(data: data, encoding: .utf8) { return URL(string: string) }
-        }
-        if let string = item as? String { return URL(string: string) }
-        return nil
-    }
-
-    func sendFiles(
-        _ urls: [URL],
-        transferId: UUID = UUID(),
-        purpose: FileTransferPurpose = .file
-    ) {
-        guard !urls.isEmpty else { return }
-        Task { await self.sendFilesTask(urls, transferId: transferId, purpose: purpose) }
-    }
-
-    private func sendFilesTask(
-        _ urls: [URL],
-        transferId: UUID = UUID(),
-        purpose: FileTransferPurpose = .file
-    ) async {
-        var files: [OfferedFile] = []
-        var urlByFileId: [UUID: URL] = [:]
-
-        for url in urls {
-            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                  values.isRegularFile == true
-            else { continue }
-            let size = Int64(values.fileSize ?? 0)
-            let hash = await Task.detached(priority: .userInitiated) {
-                FileTransferService.hashFile(at: url)
-            }.value
-            guard !hash.isEmpty else { continue }
-            let fileId = UUID()
-            files.append(
-                OfferedFile(fileId: fileId, name: url.lastPathComponent, size: size, sha256: hash)
-            )
-            urlByFileId[fileId] = url
-        }
-
-        guard !files.isEmpty else {
-            lastError = "No readable files were selected"
-            return
-        }
-
-        let title = files.count == 1 ? files[0].name : "\(files.count) files"
-        let totalBytes = files.reduce(Int64(0)) { $0 + $1.size }
-        upsertTransfer(
-            TransferItem(
-                id: transferId,
-                direction: .outgoing,
-                title: title,
-                state: .accepted,
-                filesTotal: files.count,
-                totalBytes: totalBytes,
-                startedAt: Date()
-            )
-        )
-
-        let task = Task { [weak self] in
-            guard let self else { return }
-            defer {
-                self.activeTransferTasks[transferId] = nil
-                self.activeTransferConnections[transferId] = nil
-                self.lastProgressUpdateAt[transferId] = nil
-            }
-            let maxRetries = Self.transferRetryDelays.count
-            var attempt = 0
-            while true {
-                do {
-                    try Task.checkCancellation()
-                    if self.cancelledTransferIds.contains(transferId) {
-                        throw CancellationError()
-                    }
-                    try await self.sendFilesAttempt(
-                        transferId: transferId,
-                        files: files,
-                        urlByFileId: urlByFileId,
-                        totalBytes: totalBytes,
-                        purpose: purpose
-                    )
-                    return
-                } catch is CancellationError {
-                    self.cleanupCancelledOutgoing(transferId)
-                    return
-                } catch {
-                    if self.cancelledTransferIds.contains(transferId) {
-                        self.cleanupCancelledOutgoing(transferId)
-                        return
-                    }
-                    self.outgoingResponses.removeValue(forKey: transferId)
-                    self.outgoingPendingFiles[transferId] = nil
-                    self.activeOutgoingRelayTransfers.remove(transferId)
-                    self.activeTransferConnections.removeValue(forKey: transferId)?.values.forEach { $0.close() }
-
-                    if self.isRetryableTransferError(error), attempt < maxRetries {
-                        let delay = Self.transferRetryDelays[attempt]
-                        attempt += 1
-                        self.updateTransfer(transferId) {
-                            $0.state = .reconnecting(attempt: attempt, maxAttempts: maxRetries)
-                            $0.bytesPerSecond = 0
-                        }
-                        do {
-                            try await Task.sleep(for: delay)
-                            try Task.checkCancellation()
-                            if self.cancelledTransferIds.contains(transferId) {
-                                throw CancellationError()
-                            }
-                            continue
-                        } catch is CancellationError {
-                            self.cleanupCancelledOutgoing(transferId)
-                            return
-                        } catch {
-                            self.cleanupCancelledOutgoing(transferId)
-                            return
-                        }
-                    }
-
-                    self.updateTransfer(transferId) {
-                        $0.state = .failed(error.localizedDescription)
-                        $0.bytesPerSecond = 0
-                    }
-                    self.lastError = error.localizedDescription
-                    self.yieldRelayIfIdle()
-                    return
-                }
-            }
-        }
-        activeTransferTasks[transferId] = task
-    }
-
-    private func sendFilesAttempt(
-        transferId: UUID,
-        files: [OfferedFile],
-        urlByFileId: [UUID: URL],
-        totalBytes: Int64,
-        purpose: FileTransferPurpose = .file
-    ) async throws {
-        switch transportMode {
-        case .auto:
-            if let session = await preferredControlSession() {
-                try await sendFilesOverLAN(
-                    session,
-                    transferId: transferId,
-                    files: files,
-                    urlByFileId: urlByFileId,
-                    totalBytes: totalBytes,
-                    purpose: purpose
-                )
-            } else if let relay = relayTransport, await relay.isConnected {
-                try await sendFilesOverRelay(
-                    relay,
-                    transferId: transferId,
-                    files: files,
-                    urlByFileId: urlByFileId,
-                    totalBytes: totalBytes,
-                    purpose: purpose
-                )
-            } else if bleTransport?.isConnected == true {
-                throw AppError.transferRejected("File transfer requires Wi-Fi or Relay")
-            } else {
-                throw AppError.notConnected
-            }
-        case .lan:
-            guard let session = await preferredControlSession() else {
-                throw AppError.notConnected
-            }
-            try await sendFilesOverLAN(
-                session,
-                transferId: transferId,
-                files: files,
-                urlByFileId: urlByFileId,
-                totalBytes: totalBytes,
-                purpose: purpose
-            )
-        case .relay:
-            guard let relay = relayTransport, await relay.isConnected else {
-                throw AppError.notConnected
-            }
-            try await sendFilesOverRelay(
-                relay,
-                transferId: transferId,
-                files: files,
-                urlByFileId: urlByFileId,
-                totalBytes: totalBytes,
-                purpose: purpose
-            )
-        case .bluetooth:
-            if bleTransport?.isConnected == true {
-                throw AppError.transferRejected("File transfer requires Wi-Fi or Relay")
-            } else {
-                throw AppError.notConnected
-            }
-        }
-    }
-
-    private func isRetryableTransferError(_ error: Error) -> Bool {
-        if error is CancellationError { return false }
-        if let appError = error as? AppError {
-            switch appError {
-            case .transferRejected, .untrustedPeer:
-                return false
-            case .notConnected, .peerUnavailable, .listenerUnavailable, .timeout, .notificationUnavailable:
-                return true
-            }
-        }
-        if let transferError = error as? FileTransferError {
-            switch transferError {
-            case .hashMismatch:
-                return false
-            case .peerRejected(let code):
-                return code != BulkTransferErrorCode.hashMismatch.rawValue
-            case .badToken, .expiredToken, .unknownTransfer, .unknownFile,
-                 .invalidHeaderLength, .invalidAckLength, .noSpace:
-                return false
-            case .sizeMismatch, .ioFailure:
-                return true
-            }
-        }
-        return true
-    }
-
-    private func cleanupCancelledOutgoing(_ transferId: UUID) {
-        outgoingResponses.removeValue(forKey: transferId)
-        outgoingPendingFiles[transferId] = nil
-        activeOutgoingRelayTransfers.remove(transferId)
-        updateTransfer(transferId) {
-            if $0.state != .completed {
-                $0.state = .cancelled
-                $0.bytesPerSecond = 0
-            }
-        }
-        yieldRelayIfIdle()
-    }
-
-    /// The live LAN control session, opening one when a paired phone is discoverable.
-    private func preferredControlSession() async -> ControlSession? {
-        guard allowsLan else { return nil }
-        if let existing = activeControlSession {
-            return existing
-        }
-        return try? await ensureControlSession()
-    }
-
-    /// The direct LAN path: control offer/accept, then the bulk 0x02 mTLS channel.
-    private func sendFilesOverLAN(
-        _ session: ControlSession,
-        transferId: UUID,
-        files: [OfferedFile],
-        urlByFileId: [UUID: URL],
-        totalBytes: Int64,
-        purpose: FileTransferPurpose = .file
-    ) async throws {
-        let bulkEndpoint = try await endpoint(for: session.peer.deviceId)
-        try Task.checkCancellation()
-        try await session.connection.send(
-            ControlEnvelope(payload: .fileOffer(FileOfferPayload(
-                transferId: transferId,
-                files: files,
-                purpose: purpose
-            )))
-        )
-        updateTransfer(transferId) { $0.state = .awaitingConfirmation }
-
-        let response = try await waitForOutgoingResponse(transferId)
-        try Task.checkCancellation()
-        let accepted: FileAcceptPayload
-        switch response {
-        case .accepted(let payload):
-            accepted = payload
-        case .rejected(let payload):
-            throw AppError.transferRejected(payload.reason.rawValue)
-        }
-
-        let offeredByFileId = Dictionary(uniqueKeysWithValues: files.map { ($0.fileId, $0) })
-        let acceptedTotalBytes = accepted.files.reduce(Int64(0)) {
-            $0 + (offeredByFileId[$1.fileId]?.size ?? 0)
-        }
-        let effectiveTotal = acceptedTotalBytes > 0 ? acceptedTotalBytes : totalBytes
-        var initialPerFile: [UUID: Int64] = [:]
-        for acceptedFile in accepted.files {
-            let fileSize = offeredByFileId[acceptedFile.fileId]?.size ?? 0
-            let resume = min(max(0, acceptedFile.resumeOffset ?? 0), fileSize)
-            initialPerFile[acceptedFile.fileId] = resume
-        }
-        lanOutgoingBytes[transferId] = initialPerFile
-        defer { lanOutgoingBytes[transferId] = nil }
-        let initialBytes = initialPerFile.values.reduce(Int64(0), +)
-        let startedAt = Date()
-
-        updateTransfer(transferId) {
-            $0.state = .transferring
-            $0.filesTotal = accepted.files.count
-            $0.filesDone = 0
-            $0.bytesTransferred = initialBytes
-            $0.totalBytes = effectiveTotal
-            $0.bytesPerSecond = 0
-            $0.startedAt = startedAt
-        }
-        outgoingPendingFiles[transferId] = Set(accepted.files.map(\.fileId))
-
-        guard let tlsIdentity else { throw AppError.untrustedPeer }
-        let service = fileTransferService
-        let trustStore = self.trustStore
-        let maxConcurrency = min(Self.maxConcurrentLanFiles, accepted.files.count)
-        var nextIndex = 0
-
-        try await withThrowingTaskGroup(of: (UUID, Int64).self) { group in
-            func enqueueNext() -> Bool {
-                while nextIndex < accepted.files.count {
-                    let acceptedFile = accepted.files[nextIndex]
-                    nextIndex += 1
-                    guard let url = urlByFileId[acceptedFile.fileId],
-                          let offered = offeredByFileId[acceptedFile.fileId]
-                    else { continue }
-                    let fileSize = offered.size
-                    let resumeOffset = min(max(0, acceptedFile.resumeOffset ?? 0), fileSize)
-                    let fileId = acceptedFile.fileId
-                    let token = acceptedFile.transferToken
-                    group.addTask { [weak self] in
-                        try Task.checkCancellation()
-                        let connection = try await TLSClient.connect(
-                            host: bulkEndpoint.host,
-                            port: bulkEndpoint.port,
-                            identity: tlsIdentity,
-                            verification: .trusted(trustStore)
-                        )
-                        let connId = UUID()
-                        await MainActor.run { [weak self] in
-                            var conns = self?.activeTransferConnections[transferId] ?? [:]
-                            conns[connId] = connection
-                            self?.activeTransferConnections[transferId] = conns
-                        }
-                        defer {
-                            connection.close()
-                            Task { @MainActor [weak self] in
-                                self?.activeTransferConnections[transferId]?[connId] = nil
-                            }
-                        }
-                        try await connection.sendChannel(.bulkFile)
-                        let onProgress: @Sendable (Int64) -> Void = { [weak self] fileBytes in
-                            Task { @MainActor [weak self] in
-                                guard let self else { return }
-                                var perFile = self.lanOutgoingBytes[transferId] ?? [:]
-                                perFile[fileId] = fileBytes
-                                self.lanOutgoingBytes[transferId] = perFile
-                                let totalDone = perFile.values.reduce(Int64(0), +)
-                                self.reportTransferProgress(
-                                    transferId,
-                                    bytesTransferred: totalDone,
-                                    totalBytes: effectiveTotal
-                                )
-                            }
-                        }
-                        _ = try await service.sendFile(
-                            at: url,
-                            transferId: transferId,
-                            fileId: fileId,
-                            transferToken: token,
-                            sha256: offered.sha256,
-                            resumeOffset: resumeOffset,
-                            over: connection,
-                            onProgress: onProgress
-                        )
-                        return (fileId, fileSize)
-                    }
-                    return true
-                }
-                return false
-            }
-
-            for _ in 0..<maxConcurrency {
-                if !enqueueNext() { break }
-            }
-
-            while let (finishedFileId, fileSize) = try await group.next() {
-                try Task.checkCancellation()
-                var perFile = lanOutgoingBytes[transferId] ?? [:]
-                perFile[finishedFileId] = fileSize
-                lanOutgoingBytes[transferId] = perFile
-                let cumulativeBytes = perFile.values.reduce(Int64(0), +)
-                reportTransferProgress(
-                    transferId,
-                    bytesTransferred: cumulativeBytes,
-                    totalBytes: effectiveTotal,
-                    force: true
-                )
-                updateTransfer(transferId) {
-                    $0.filesDone += 1
-                    if $0.filesDone >= $0.filesTotal, $0.state != .completed {
-                        $0.state = .awaitingConfirmation
-                        $0.bytesPerSecond = 0
-                    }
-                }
-                _ = enqueueNext()
-            }
-        }
-    }
-
-    /// The relay path: offer/accept as control envelopes, then binary file chunks
-    /// sealed into the same E2EE record stream.
-    private func sendFilesOverRelay(
-        _ relay: RelayClientTransport,
-        transferId: UUID,
-        files: [OfferedFile],
-        urlByFileId: [UUID: URL],
-        totalBytes: Int64,
-        purpose: FileTransferPurpose = .file
-    ) async throws {
-        activeOutgoingRelayTransfers.insert(transferId)
-        try Task.checkCancellation()
-        try await relay.send(
-            ControlEnvelope(payload: .fileOffer(FileOfferPayload(
-                transferId: transferId,
-                files: files,
-                purpose: purpose
-            )))
-        )
-        updateTransfer(transferId) { $0.state = .awaitingConfirmation }
-
-        let response = try await waitForOutgoingResponse(transferId)
-        try Task.checkCancellation()
-        let accepted: FileAcceptPayload
-        switch response {
-        case .accepted(let payload):
-            accepted = payload
-        case .rejected(let payload):
-            throw AppError.transferRejected(payload.reason.rawValue)
-        }
-
-        let sizeByFileId = Dictionary(uniqueKeysWithValues: files.map { ($0.fileId, $0.size) })
-        let acceptedTotalBytes = accepted.files.reduce(Int64(0)) {
-            $0 + (sizeByFileId[$1.fileId] ?? 0)
-        }
-        let effectiveTotal = acceptedTotalBytes > 0 ? acceptedTotalBytes : totalBytes
-        let initialResumedBytes = accepted.files.reduce(Int64(0)) { total, file in
-            let fileSize = sizeByFileId[file.fileId] ?? 0
-            let resume = min(max(0, file.resumeOffset ?? 0), fileSize)
-            return total + resume
-        }
-        let startedAt = Date()
-
-        updateTransfer(transferId) {
-            $0.state = .transferring
-            $0.filesTotal = accepted.files.count
-            $0.filesDone = 0
-            $0.bytesTransferred = initialResumedBytes
-            $0.totalBytes = effectiveTotal
-            $0.bytesPerSecond = 0
-            $0.startedAt = startedAt
-        }
-        outgoingPendingFiles[transferId] = Set(accepted.files.map(\.fileId))
-
-        var completedBytes: Int64 = 0
-        for acceptedFile in accepted.files {
-            try Task.checkCancellation()
-            guard let url = urlByFileId[acceptedFile.fileId] else { continue }
-            let fileSize = sizeByFileId[acceptedFile.fileId] ?? 0
-            let resumeOffset = (acceptedFile.resumeOffset ?? 0)
-            let safeResume = (resumeOffset > 0 && resumeOffset < fileSize) ? resumeOffset : 0
-            try await sendRelayFile(
-                at: url,
-                transferId: transferId,
-                fileId: acceptedFile.fileId,
-                resumeOffset: safeResume,
-                over: relay,
-                baseBytes: completedBytes,
-                totalBytes: effectiveTotal
-            )
-            completedBytes += fileSize
-            updateTransfer(transferId) {
-                $0.filesDone += 1
-                if $0.filesDone >= $0.filesTotal, $0.state != .completed {
-                    $0.state = .awaitingConfirmation
-                    $0.bytesPerSecond = 0
-                }
-            }
-        }
-    }
-
-    private func sendRelayFile(
-        at url: URL,
-        transferId: UUID,
-        fileId: UUID,
-        resumeOffset: Int64 = 0,
-        over relay: RelayClientTransport,
-        baseBytes: Int64,
-        totalBytes: Int64
-    ) async throws {
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-
-        var offset: UInt64 = 0
-        if resumeOffset > 0, UInt64(resumeOffset) < size {
-            try handle.seek(toOffset: UInt64(resumeOffset))
-            offset = UInt64(resumeOffset)
-        }
-
-        var inFlightWindows: [(nonce: String, waiter: RelayPongWaiter)] = []
-        var chunksSincePing = 0
-        defer {
-            for (nonce, waiter) in inFlightWindows {
-                pendingRelayPongs.removeValue(forKey: nonce)
-                waiter.resolve(with: .failure(CancellationError()))
-            }
-        }
-
-        while true {
-            try Task.checkCancellation()
-            let data = try handle.read(upToCount: RelayFileChunk.sendChunkBytes) ?? Data()
-            if data.isEmpty, offset < size {
-                throw FileTransferError.sizeMismatch(
-                    expected: Int64(size),
-                    actual: Int64(offset)
-                )
-            }
-            let isLast = offset + UInt64(data.count) >= size
-            let chunk = try RelayFileChunk(
-                transferId: transferId,
-                fileId: fileId,
-                offset: offset,
-                isLastChunk: isLast,
-                data: data
-            )
-            try await relay.sendRawPayload(chunk.encode())
-            offset += UInt64(data.count)
-            reportTransferProgress(
-                transferId,
-                bytesTransferred: baseBytes + Int64(offset),
-                totalBytes: totalBytes,
-                force: isLast
-            )
-            chunksSincePing += 1
-            if !isLast, chunksSincePing >= Self.relayWindowChunks {
-                chunksSincePing = 0
-                relayWindowCounter &+= 1
-                let nonce = "rw-\(relayWindowCounter)"
-                let waiter = RelayPongWaiter()
-                pendingRelayPongs[nonce] = waiter
-                do {
-                    try await relay.send(
-                        ControlEnvelope(payload: .ping(PingPayload(nonce: nonce)))
-                    )
-                } catch {
-                    pendingRelayPongs.removeValue(forKey: nonce)
-                    waiter.resolve(with: .failure(error))
-                    throw error
-                }
-                inFlightWindows.append((nonce: nonce, waiter: waiter))
-                while inFlightWindows.count >= Self.relayMaxInFlightWindows {
-                    try Task.checkCancellation()
-                    let oldest = inFlightWindows.removeFirst()
-                    try await awaitRelayPong(nonce: oldest.nonce, waiter: oldest.waiter)
-                }
-            }
-            if isLast { break }
-        }
-        while !inFlightWindows.isEmpty {
-            try Task.checkCancellation()
-            let oldest = inFlightWindows.removeFirst()
-            try await awaitRelayPong(nonce: oldest.nonce, waiter: oldest.waiter)
-        }
-    }
-
-    private func awaitRelayPong(nonce: String, waiter: RelayPongWaiter) async throws {
-        try Task.checkCancellation()
-        if waiter.resolved {
-            if let error = waiter.error { throw error }
-            return
-        }
-        waiter.timeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.relayPongTimeout)
-            guard !Task.isCancelled else { return }
-            self?.pendingRelayPongs.removeValue(forKey: nonce)?.resolve(with: .failure(AppError.timeout))
-        }
-        defer {
-            waiter.timeoutTask?.cancel()
-            waiter.timeoutTask = nil
-            pendingRelayPongs.removeValue(forKey: nonce)
-        }
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                if waiter.resolved {
-                    if let error = waiter.error {
-                        continuation.resume(throwing: error)
-                    } else {
-                        continuation.resume()
-                    }
-                } else if Task.isCancelled {
-                    waiter.resolve(with: .failure(CancellationError()))
-                    continuation.resume(throwing: CancellationError())
-                } else {
-                    waiter.continuation = continuation
-                }
-            }
-        } onCancel: {
-            Task { @MainActor [weak self] in
-                self?.pendingRelayPongs.removeValue(forKey: nonce)?.resolve(with: .failure(CancellationError()))
-            }
-        }
-    }
-
-    private func handleRelayBinaryPayload(_ data: Data, peer: TrustedPeer) async {
-        let chunk: RelayFileChunk
-        do {
-            chunk = try RelayFileChunk.decode(data)
-        } catch {
-            lastError = error.localizedDescription
-            return
-        }
-        if cancelledTransferIds.contains(chunk.transferId) {
-            return
-        }
-
-        let isClipboardImage = clipboardImageTransferIds.contains(chunk.transferId)
-        let targetDirectory = isClipboardImage ? clipboardCacheDirectory : downloadsDirectory
-
-        do {
-            let completed = try relayFileReceiver.ingest(
-                chunk,
-                destinationDirectory: targetDirectory
-            )
-
-            if isClipboardImage {
-                guard let completed else { return }
-                if let data = try? Data(contentsOf: completed.url), !data.isEmpty {
-                    clipboardMonitor.applyRemoteImage(data)
-                    recordClipboardImage(url: completed.url, direction: .incoming)
-                }
-                if let relay = relayTransport {
-                    try await relay.send(
-                        ControlEnvelope(payload: .fileComplete(FileCompletePayload(
-                            transferId: completed.transferId,
-                            fileId: completed.fileId,
-                            ok: true,
-                            sha256: completed.sha256
-                        )))
-                    )
-                }
-                pendingOffers[completed.transferId] = nil
-                relayIncomingBytes[completed.transferId] = nil
-                lastProgressUpdateAt[completed.transferId] = nil
-                fileTransferService.unregisterOffer(transferId: completed.transferId)
-                relayFileReceiver.unregisterOffer(transferId: completed.transferId)
-                relayOfferedTransfers.remove(completed.transferId)
-                clipboardImageTransferIds.remove(completed.transferId)
-                yieldRelayIfIdle()
-                return
-            }
-
-            var perFile = relayIncomingBytes[chunk.transferId] ?? [:]
-            perFile[chunk.fileId] = Int64(chunk.offset) + Int64(chunk.data.count)
-            relayIncomingBytes[chunk.transferId] = perFile
-            let cumulativeBytes = perFile.values.reduce(Int64(0), +)
-            let totalBytes = pendingOffers[chunk.transferId]?.files.reduce(Int64(0)) { $0 + $1.size }
-                ?? transfers.first(where: { $0.id == chunk.transferId })?.totalBytes
-                ?? 0
-            updateTransfer(chunk.transferId) { item in
-                if item.state == .accepted {
-                    item.state = .transferring
-                    item.startedAt = Date()
-                }
-            }
-            reportTransferProgress(
-                chunk.transferId,
-                bytesTransferred: cumulativeBytes,
-                totalBytes: totalBytes,
-                force: chunk.isLastChunk
-            )
-
-            guard let completed else { return }
-
-            let finalURL: URL
-            if let destinationDirectory = transferDestinationDirectories[completed.transferId] {
-                let offeredName = pendingOffers[completed.transferId]?.files
-                    .first(where: { $0.fileId == completed.fileId })?.name
-                    ?? completed.url.lastPathComponent
-                finalURL = moveOrCopyToDestination(
-                    completed.url,
-                    fileName: offeredName,
-                    directory: destinationDirectory
-                )
-            } else {
-                finalURL = completed.url
-            }
-
-            var didComplete = false
-            var completedTitle = ""
-            updateTransfer(completed.transferId) { item in
-                item.filesDone += 1
-                item.localURL = finalURL
-                if item.filesDone >= item.filesTotal {
-                    item.state = .completed
-                    item.bytesTransferred = item.totalBytes > 0 ? item.totalBytes : cumulativeBytes
-                    item.bytesPerSecond = 0
-                    didComplete = true
-                    completedTitle = item.title
-                } else {
-                    item.state = .transferring
-                }
-            }
-            if didComplete {
-                notificationBridge.postFileReceived(
-                    transferId: completed.transferId,
-                    title: completedTitle,
-                    fileURL: finalURL
-                )
-            }
-            if let relay = relayTransport {
-                try await relay.send(
-                    ControlEnvelope(payload: .fileComplete(FileCompletePayload(
-                        transferId: completed.transferId,
-                        fileId: completed.fileId,
-                        ok: true,
-                        sha256: completed.sha256
-                    )))
-                )
-            }
-            finishRelayTransferIfComplete(completed.transferId)
-        } catch {
-            let message = error.localizedDescription
-            lastError = message
-            updateTransfer(chunk.transferId) {
-                $0.state = .failed(message)
-                $0.bytesPerSecond = 0
-            }
-            if let relay = relayTransport {
-                try? await relay.send(
-                    ControlEnvelope(payload: .fileComplete(FileCompletePayload(
-                        transferId: chunk.transferId,
-                        fileId: chunk.fileId,
-                        ok: false,
-                        error: Self.relayErrorText(message)
-                    )))
-                )
-            }
-            pendingOffers[chunk.transferId] = nil
-            transferDestinationDirectories[chunk.transferId] = nil
-            relayIncomingBytes[chunk.transferId] = nil
-            lastProgressUpdateAt[chunk.transferId] = nil
-            relayFileReceiver.unregisterOffer(transferId: chunk.transferId)
-            relayOfferedTransfers.remove(chunk.transferId)
-            clipboardImageTransferIds.remove(chunk.transferId)
-            yieldRelayIfIdle()
-        }
-    }
-
-    private func finishRelayTransferIfComplete(_ transferId: UUID) {
-        guard let offer = pendingOffers[transferId],
-              let item = transfers.first(where: { $0.id == transferId }),
-              item.filesDone >= offer.files.count
-        else { return }
-        pendingOffers[transferId] = nil
-        transferDestinationDirectories[transferId] = nil
-        relayIncomingBytes[transferId] = nil
-        lastProgressUpdateAt[transferId] = nil
-        fileTransferService.unregisterOffer(transferId: transferId)
-        relayFileReceiver.unregisterOffer(transferId: transferId)
-        relayOfferedTransfers.remove(transferId)
-        yieldRelayIfIdle()
-    }
-
-    /// `file_complete.error` is capped at 256 UTF-8 bytes by the protocol.
-    nonisolated private static func relayErrorText(_ text: String) -> String {
-        let maxBytes = 256
-        var result = ""
-        var used = 0
-        for scalar in text.unicodeScalars {
-            let width = String(scalar).utf8.count
-            if used + width > maxBytes { break }
-            result.unicodeScalars.append(scalar)
-            used += width
-        }
-        return result.isEmpty ? "error" : result
-    }
-
-    private func waitForOutgoingResponse(_ id: UUID) async throws -> OutgoingResponse {
-        let deadline = Date().addingTimeInterval(30)
-        while Date() < deadline {
-            if let response = outgoingResponses.removeValue(forKey: id) {
-                return response
-            }
-            try await Task.sleep(for: .milliseconds(150))
-        }
-        throw AppError.timeout
-    }
-
-    private func handleFileOffer(_ offer: FileOfferPayload) async throws {
-        if offer.purpose == .clipboardImage {
-            guard clipboardSyncEnabled, offer.files.count == 1 else {
-                try? await sendFileResponse(
-                    ControlEnvelope(payload: .fileReject(FileRejectPayload(
-                        transferId: offer.transferId,
-                        reason: .declined
-                    ))),
-                    transferId: offer.transferId
-                )
-                relayOfferedTransfers.remove(offer.transferId)
-                return
-            }
-            let imageSize = offer.files[0].size
-            guard imageSize <= Int64(ClipboardMonitor.maxClipboardImageBytes) else {
-                try? await sendFileResponse(
-                    ControlEnvelope(payload: .fileReject(FileRejectPayload(
-                        transferId: offer.transferId,
-                        reason: .tooLarge
-                    ))),
-                    transferId: offer.transferId
-                )
-                relayOfferedTransfers.remove(offer.transferId)
-                return
-            }
-            clipboardImageTransferIds.insert(offer.transferId)
-            pendingOffers[offer.transferId] = offer
-            fileTransferService.registerOffer(offer)
-            relayFileReceiver.registerOffer(offer)
-            let isRelayOffer = relayOfferedTransfers.contains(offer.transferId)
-            let accepted = offer.files.map { file in
-                let token = fileTransferService.tokenStore.issue(transferId: offer.transferId, fileId: file.fileId)
-                let offset: Int64 = isRelayOffer
-                    ? relayFileReceiver.partialOffset(
-                        transferId: offer.transferId,
-                        fileId: file.fileId,
-                        expectedSize: file.size,
-                        in: clipboardCacheDirectory
-                    )
-                    : fileTransferService.partialOffset(
-                        transferId: offer.transferId,
-                        fileId: file.fileId,
-                        expectedSize: file.size
-                    )
-                return AcceptedFile(
-                    fileId: file.fileId,
-                    transferToken: token.token,
-                    resumeOffset: offset > 0 ? offset : nil
-                )
-            }
-            do {
-                try await sendFileResponse(
-                    ControlEnvelope(payload: .fileAccept(FileAcceptPayload(
-                        transferId: offer.transferId,
-                        files: accepted
-                    ))),
-                    transferId: offer.transferId
-                )
-            } catch {
-                clipboardImageTransferIds.remove(offer.transferId)
-                pendingOffers[offer.transferId] = nil
-                fileTransferService.tokenStore.revokeTransfer(offer.transferId)
-                fileTransferService.unregisterOffer(transferId: offer.transferId)
-                relayFileReceiver.unregisterOffer(transferId: offer.transferId)
-                relayOfferedTransfers.remove(offer.transferId)
-                throw error
-            }
-            return
-        }
-
-        if let destinationPath = offer.destinationPath {
-            guard storageWriteEnabled,
-                  let resolvedDir = try? makeStorageEngine().resolveWritableDirectory(
-                      path: destinationPath
-                  )
-            else {
-                try? await sendFileResponse(
-                    ControlEnvelope(payload: .fileReject(FileRejectPayload(
-                        transferId: offer.transferId,
-                        reason: .declined
-                    ))),
-                    transferId: offer.transferId
-                )
-                relayOfferedTransfers.remove(offer.transferId)
-                return
-            }
-            transferDestinationDirectories[offer.transferId] = resolvedDir
-        }
-
-        pendingOffers[offer.transferId] = offer
-        fileTransferService.registerOffer(offer)
-        relayFileReceiver.registerOffer(offer)
-
-        let title = offer.files.count == 1 ? offer.files[0].name : "\(offer.files.count) files"
-        let totalBytes = offer.files.reduce(Int64(0)) { $0 + $1.size }
-        upsertTransfer(
-            TransferItem(
-                id: offer.transferId,
-                direction: .incoming,
-                title: title,
-                state: .offered,
-                filesTotal: offer.files.count,
-                totalBytes: totalBytes,
-                startedAt: Date()
-            )
-        )
-
-        if autoAcceptTrustedFiles {
-            try await acceptTransferTask(offer.transferId)
-        }
-    }
-
-    func acceptTransfer(_ id: UUID) {
-        Task {
-            do {
-                try await self.acceptTransferTask(id)
-            } catch {
-                self.updateTransfer(id) { $0.state = .failed(error.localizedDescription) }
-                self.lastError = error.localizedDescription
-            }
-        }
-    }
-
-    private func acceptTransferTask(_ id: UUID) async throws {
-        guard let offer = pendingOffers[id] else { return }
-        let isRelay = relayOfferedTransfers.contains(id)
-        lanIncomingBytes[id] = nil
-        let accepted = offer.files.map { file in
-            let token = fileTransferService.tokenStore.issue(transferId: id, fileId: file.fileId)
-            let offset: Int64
-            if isRelay {
-                offset = relayFileReceiver.partialOffset(
-                    transferId: id,
-                    fileId: file.fileId,
-                    expectedSize: file.size,
-                    in: downloadsDirectory
-                )
-            } else {
-                offset = fileTransferService.partialOffset(
-                    transferId: id,
-                    fileId: file.fileId,
-                    expectedSize: file.size
-                )
-            }
-            return AcceptedFile(
-                fileId: file.fileId,
-                transferToken: token.token,
-                resumeOffset: offset > 0 ? offset : nil
-            )
-        }
-        try await sendFileResponse(
-            ControlEnvelope(payload: .fileAccept(FileAcceptPayload(transferId: id, files: accepted))),
-            transferId: id
-        )
-        updateTransfer(id) {
-            $0.state = .accepted
-            $0.filesTotal = accepted.count
-        }
-    }
-
-    /// Replies on the relay when the offer arrived there, otherwise on the preferred link.
-    private func sendFileResponse(_ envelope: ControlEnvelope, transferId: UUID) async throws {
-        if relayOfferedTransfers.contains(transferId),
-           let relay = relayTransport,
-           await relay.isConnected {
-            try await relay.send(envelope)
-        } else {
-            try await send(envelope)
-        }
-    }
-
-    func declineTransfer(_ id: UUID) {
-        Task {
-            try? await self.sendFileResponse(
-                ControlEnvelope(payload: .fileReject(FileRejectPayload(
-                    transferId: id,
-                    reason: .declined
-                ))),
-                transferId: id
-            )
-            self.fileTransferService.tokenStore.revokeTransfer(id)
-            if let offer = self.pendingOffers[id] {
-                for file in offer.files {
-                    self.fileTransferService.cleanupPartial(transferId: id, fileId: file.fileId)
-                }
-            }
-            self.fileTransferService.unregisterOffer(transferId: id)
-            self.relayFileReceiver.abort(transferId: id)
-            self.relayOfferedTransfers.remove(id)
-            self.pendingOffers[id] = nil
-            self.transferDestinationDirectories[id] = nil
-            self.relayIncomingBytes[id] = nil
-            self.lanIncomingBytes[id] = nil
-            self.lastProgressUpdateAt[id] = nil
-            self.updateTransfer(id) {
-                $0.state = .failed("Declined")
-                $0.bytesPerSecond = 0
-            }
-            self.yieldRelayIfIdle()
-        }
-    }
-
-    func cancelTransfer(_ id: UUID) {
-        let wasRelayOffer = relayOfferedTransfers.contains(id)
-        abortTransferLocally(id)
-        let envelope = ControlEnvelope(
-            payload: .fileCancel(FileCancelPayload(transferId: id, reason: "user_cancelled"))
-        )
-        Task {
-            if wasRelayOffer, let relay = self.relayTransport, await relay.isConnected {
-                try? await relay.send(envelope)
-            } else {
-                try? await self.send(envelope)
-            }
-        }
-    }
-
-    private func handleRemoteFileCancel(_ payload: FileCancelPayload) {
-        abortTransferLocally(payload.transferId)
-    }
-
-    private func abortTransferLocally(_ id: UUID) {
-        cancelledTransferIds.insert(id)
-        activeTransferTasks.removeValue(forKey: id)?.cancel()
-        if let connections = activeTransferConnections.removeValue(forKey: id) {
-            for connection in connections.values {
-                connection.close()
-            }
-        }
-        outgoingResponses.removeValue(forKey: id)
-        outgoingPendingFiles[id] = nil
-        activeOutgoingRelayTransfers.remove(id)
-        clipboardImageTransferIds.remove(id)
-        outgoingClipboardImageTransfers.remove(id)
-        relayOfferedTransfers.remove(id)
-        if let offer = pendingOffers[id] {
-            for file in offer.files {
-                fileTransferService.cleanupPartial(transferId: id, fileId: file.fileId)
-            }
-        }
-        pendingOffers[id] = nil
-        transferDestinationDirectories[id] = nil
-        relayIncomingBytes[id] = nil
-        lanIncomingBytes[id] = nil
-        lanOutgoingBytes[id] = nil
-        lastProgressUpdateAt[id] = nil
-        fileTransferService.tokenStore.revokeTransfer(id)
-        fileTransferService.unregisterOffer(transferId: id)
-        relayFileReceiver.abort(transferId: id)
-        updateTransfer(id) {
-            if $0.state != .completed {
-                $0.state = .cancelled
-                $0.bytesPerSecond = 0
-            }
-        }
-        yieldRelayIfIdle()
-    }
-
-    private func handleBulkConnection(_ connection: TLSConnection) async {
-        guard let presented = connection.peerCertificateFingerprint,
-              (try? trustStore.isTrusted(certificateSha256: presented)) == true
-        else {
-            connection.close()
-            return
-        }
-        let service = fileTransferService
-        let connId = UUID()
-        let trackedId = transfers.first(where: { $0.direction == .incoming && $0.isActive })?.id
-        let trackedTotalBytes = trackedId.flatMap { id in
-            transfers.first(where: { $0.id == id })?.totalBytes
-        } ?? 0
-        if let trackedId {
-            var conns = activeTransferConnections[trackedId] ?? [:]
-            conns[connId] = connection
-            activeTransferConnections[trackedId] = conns
-            updateTransfer(trackedId) { item in
-                if item.state == .accepted {
-                    item.state = .transferring
-                    item.startedAt = Date()
-                }
-            }
-        }
-        let onProgress: (@Sendable (Int64) -> Void)?
-        if let trackedId {
-            onProgress = { [weak self] fileBytes in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    var perConn = self.lanIncomingBytes[trackedId] ?? [:]
-                    perConn[connId] = fileBytes
-                    self.lanIncomingBytes[trackedId] = perConn
-                    let totalDone = perConn.values.reduce(Int64(0), +)
-                    self.reportTransferProgress(
-                        trackedId,
-                        bytesTransferred: totalDone,
-                        totalBytes: trackedTotalBytes
-                    )
-                }
-            }
-        } else {
-            onProgress = nil
-        }
-        let receiveTask = Task.detached(priority: .userInitiated) {
-            try await service.receiveFile(
-                from: connection,
-                preservePartialOnInterrupt: true,
-                onProgress: onProgress
-            )
-        }
-        defer {
-            if let trackedId {
-                activeTransferConnections[trackedId]?[connId] = nil
-                if activeTransferConnections[trackedId]?.isEmpty == true {
-                    activeTransferConnections[trackedId] = nil
-                }
-                activeTransferTasks[trackedId] = nil
-                lastProgressUpdateAt[trackedId] = nil
-            }
-        }
-        if let trackedId {
-            activeTransferTasks[trackedId] = Task<Void, Never> {
-                await withTaskCancellationHandler {
-                    _ = try? await receiveTask.value
-                } onCancel: {
-                    receiveTask.cancel()
-                }
-            }
-        }
-        do {
-            let received = try await receiveTask.value
-            connection.close()
-
-            guard !cancelledTransferIds.contains(received.transferId) else {
-                return
-            }
-
-            if clipboardImageTransferIds.contains(received.transferId) {
-                let cachedURL = moveOrCopyToClipboardCache(received.url, transferId: received.transferId)
-                if let data = try? Data(contentsOf: cachedURL), !data.isEmpty {
-                    clipboardMonitor.applyRemoteImage(data)
-                    recordClipboardImage(url: cachedURL, direction: .incoming)
-                }
-                try? await send(.fileComplete(FileCompletePayload(
-                    transferId: received.transferId,
-                    fileId: received.fileId,
-                    ok: true,
-                    sha256: received.sha256
-                )))
-                pendingOffers[received.transferId] = nil
-                fileTransferService.unregisterOffer(transferId: received.transferId)
-                relayFileReceiver.unregisterOffer(transferId: received.transferId)
-                relayOfferedTransfers.remove(received.transferId)
-                clipboardImageTransferIds.remove(received.transferId)
-                return
-            }
-
-            let offerTotalBytes = pendingOffers[received.transferId]?.files.reduce(Int64(0)) {
-                $0 + $1.size
-            } ?? trackedTotalBytes
-            var perConn = lanIncomingBytes[received.transferId] ?? [:]
-            perConn[connId] = received.size
-            lanIncomingBytes[received.transferId] = perConn
-            let cumulativeBytes = perConn.values.reduce(Int64(0), +)
-            reportTransferProgress(
-                received.transferId,
-                bytesTransferred: cumulativeBytes,
-                totalBytes: offerTotalBytes,
-                force: true
-            )
-
-            let finalURL: URL
-            if let destinationDirectory = transferDestinationDirectories[received.transferId] {
-                let offeredName = pendingOffers[received.transferId]?.files
-                    .first(where: { $0.fileId == received.fileId })?.name
-                    ?? received.url.lastPathComponent
-                finalURL = moveOrCopyToDestination(
-                    received.url,
-                    fileName: offeredName,
-                    directory: destinationDirectory
-                )
-            } else {
-                finalURL = received.url
-            }
-
-            var didComplete = false
-            var completedTitle = ""
-            updateTransfer(received.transferId) { item in
-                item.filesDone += 1
-                item.localURL = finalURL
-                if item.filesDone >= item.filesTotal {
-                    item.state = .completed
-                    item.bytesTransferred = item.totalBytes > 0 ? item.totalBytes : cumulativeBytes
-                    item.bytesPerSecond = 0
-                    didComplete = true
-                    completedTitle = item.title
-                } else {
-                    item.state = .transferring
-                }
-            }
-            if didComplete {
-                notificationBridge.postFileReceived(
-                    transferId: received.transferId,
-                    title: completedTitle,
-                    fileURL: finalURL
-                )
-            }
-            try? await send(.fileComplete(FileCompletePayload(
-                transferId: received.transferId,
-                fileId: received.fileId,
-                ok: true,
-                sha256: received.sha256
-            )))
-
-            if let offer = pendingOffers[received.transferId],
-               (transfers.first(where: { $0.id == received.transferId })?.filesDone ?? 0)
-                   >= offer.files.count {
-                pendingOffers[received.transferId] = nil
-                transferDestinationDirectories[received.transferId] = nil
-                lanIncomingBytes[received.transferId] = nil
-                fileTransferService.unregisterOffer(transferId: received.transferId)
-                relayFileReceiver.unregisterOffer(transferId: received.transferId)
-                relayOfferedTransfers.remove(received.transferId)
-            }
-        } catch is CancellationError {
-            connection.close()
-        } catch {
-            connection.close()
-            if let trackedId {
-                lanIncomingBytes[trackedId]?[connId] = nil
-                if cancelledTransferIds.contains(trackedId) {
-                    return
-                }
-            }
-            lastError = error.localizedDescription
-            if let index = transfers.firstIndex(where: { $0.direction == .incoming && $0.isActive }) {
-                transfers[index].state = .failed(error.localizedDescription)
-                transfers[index].bytesPerSecond = 0
-            }
-        }
-    }
-
-    private func handleFileComplete(_ complete: FileCompletePayload) {
-        if cancelledTransferIds.contains(complete.transferId) {
-            return
-        }
-        if !complete.ok {
-            outgoingPendingFiles[complete.transferId] = nil
-            activeOutgoingRelayTransfers.remove(complete.transferId)
-            if outgoingClipboardImageTransfers.remove(complete.transferId) != nil {
-                clipboardImageTransferIds.remove(complete.transferId)
-                yieldRelayIfIdle()
-                return
-            }
-            updateTransfer(complete.transferId) {
-                $0.state = .failed(complete.error ?? "Transfer failed")
-                $0.bytesPerSecond = 0
-            }
-            yieldRelayIfIdle()
-            return
-        }
-
-        guard var pending = outgoingPendingFiles[complete.transferId] else { return }
-        pending.remove(complete.fileId)
-        outgoingPendingFiles[complete.transferId] = pending
-        if pending.isEmpty {
-            activeOutgoingRelayTransfers.remove(complete.transferId)
-            if outgoingClipboardImageTransfers.remove(complete.transferId) != nil {
-                clipboardImageTransferIds.remove(complete.transferId)
-                yieldRelayIfIdle()
-                return
-            }
-            updateTransfer(complete.transferId) {
-                $0.state = .completed
-                if $0.totalBytes > 0 {
-                    $0.bytesTransferred = $0.totalBytes
-                }
-                $0.bytesPerSecond = 0
-            }
-            yieldRelayIfIdle()
-        }
-    }
-
-    func openTransfer(_ item: TransferItem) {
-        guard let url = item.localURL else { return }
-        NSWorkspace.shared.open(url)
-    }
-
-    func revealTransferInFinder(_ item: TransferItem) {
-        guard let url = item.localURL else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([url])
-    }
-
-    func revealTransfer(_ item: TransferItem) {
-        revealTransferInFinder(item)
-    }
-
-    private func reportTransferProgress(
-        _ transferId: UUID,
-        bytesTransferred: Int64,
-        totalBytes: Int64,
-        force: Bool = false
-    ) {
-        let now = Date()
-        if !force,
-           let last = lastProgressUpdateAt[transferId],
-           now.timeIntervalSince(last) < progressThrottleInterval {
-            return
-        }
-        lastProgressUpdateAt[transferId] = now
-        updateTransfer(transferId) { item in
-            guard item.state != .cancelled, item.state != .completed else { return }
-            let clamped = totalBytes > 0 ? min(bytesTransferred, totalBytes) : max(0, bytesTransferred)
-            item.bytesTransferred = clamped
-            if totalBytes > 0 {
-                item.totalBytes = totalBytes
-            }
-            let elapsed = now.timeIntervalSince(item.startedAt)
-            if elapsed > 0.05 && clamped > 0 {
-                item.bytesPerSecond = Int64(Double(clamped) / elapsed)
-            }
-        }
-    }
-
-    private func upsertTransfer(_ item: TransferItem) {
-        if let index = transfers.firstIndex(where: { $0.id == item.id }) {
-            transfers[index] = item
-        } else {
-            transfers.insert(item, at: 0)
-            if transfers.count > 20 {
-                transfers.removeLast(transfers.count - 20)
-            }
-        }
-    }
-
-    private func updateTransfer(_ id: UUID, _ mutate: (inout TransferItem) -> Void) {
-        guard let index = transfers.firstIndex(where: { $0.id == id }) else { return }
-        var item = transfers[index]
-        mutate(&item)
-        item.updatedAt = Date()
-        transfers[index] = item
-        maybeApplyPendingDownloadsDirectory()
-    }
-
-    private func applyDownloadsDirectory() {
-        guard !transfers.contains(where: { $0.isActive }) else {
-            pendingDownloadsDirectory = downloadsDirectory
-            return
-        }
-        fileTransferService = FileTransferService(
-            destinationDirectory: downloadsDirectory,
-            tokenStore: fileTransferService.tokenStore
-        )
-        for offer in pendingOffers.values {
-            fileTransferService.registerOffer(offer)
-        }
-        pendingDownloadsDirectory = nil
-    }
-
-    private func maybeApplyPendingDownloadsDirectory() {
-        guard pendingDownloadsDirectory != nil,
-              !transfers.contains(where: { $0.isActive })
-        else { return }
-        applyDownloadsDirectory()
-    }
-
-    func chooseDownloadsDirectory() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.directoryURL = downloadsDirectory
-        panel.message = "Choose where received files are saved"
-        panel.prompt = "Choose"
-        if panel.runModal() == .OK, let url = panel.url {
-            downloadsDirectory = url
-        }
-    }
-
-    func addSearchableDirectory() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = false
-        panel.allowsMultipleSelection = true
-        panel.message = "Choose folders your phone can search"
-        panel.prompt = "Add"
-        if panel.runModal() == .OK {
-            var seenPaths = Set(searchableDirectories.map { $0.standardizedFileURL.path })
-            for url in panel.urls {
-                let standardized = url.standardizedFileURL
-                if seenPaths.insert(standardized.path).inserted {
-                    searchableDirectories.append(standardized)
-                }
-            }
-        }
-    }
-
-    func removeSearchableDirectory(_ url: URL) {
-        let standardizedPath = url.standardizedFileURL.path
-        searchableDirectories.removeAll {
-            $0.standardizedFileURL.path == standardizedPath
-        }
-    }
-
-    func resetSearchableDirectories() {
-        searchableDirectories = Self.defaultSearchableDirectories()
-    }
-
     // MARK: Keepalive
 
     private func startKeepalive() {
@@ -4483,11 +1611,11 @@ final class AppController: ObservableObject {
 
     // MARK: Helpers
 
-    private static func nowMillis() -> Int64 {
+    static func nowMillis() -> Int64 {
         Int64((Date().timeIntervalSince1970 * 1000).rounded(.down))
     }
 
-    private static func defaultSearchableDirectories() -> [URL] {
+    static func defaultSearchableDirectories() -> [URL] {
         let fileManager = FileManager.default
         let home = fileManager.homeDirectoryForCurrentUser
         return [
