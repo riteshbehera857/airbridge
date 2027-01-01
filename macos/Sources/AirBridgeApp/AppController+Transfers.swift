@@ -240,7 +240,7 @@ extension AppController {
         if error is CancellationError { return false }
         if let appError = error as? AppError {
             switch appError {
-            case .transferRejected, .untrustedPeer:
+            case .transferRejected, .untrustedPeer, .identityUnreachable, .identityDamaged:
                 return false
             case .notConnected, .peerUnavailable, .listenerUnavailable, .timeout, .notificationUnavailable:
                 return true

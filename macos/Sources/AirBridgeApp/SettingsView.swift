@@ -237,20 +237,25 @@ struct SettingsView: View {
 
             Section("This Mac") {
                 LabeledContent("Name", value: controller.deviceName)
-                LabeledContent("Device ID") {
-                    HStack(spacing: 6) {
-                        Text(controller.identity.deviceId.uuidString)
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                        copyButton(value: controller.identity.deviceId.uuidString, field: "deviceId", help: "Copy Device ID")
+                if controller.identityProblem != nil {
+                    LabeledContent("Device ID", value: "Unavailable")
+                    LabeledContent("Certificate", value: "Unavailable")
+                } else {
+                    LabeledContent("Device ID") {
+                        HStack(spacing: 6) {
+                            Text(controller.identity.deviceId.uuidString)
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                            copyButton(value: controller.identity.deviceId.uuidString, field: "deviceId", help: "Copy Device ID")
+                        }
                     }
-                }
-                LabeledContent("Certificate") {
-                    HStack(spacing: 6) {
-                        Text(String(controller.identity.fingerprint.prefix(16)) + "…")
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                        copyButton(value: controller.identity.fingerprint, field: "fingerprint", help: "Copy full certificate fingerprint")
+                    LabeledContent("Certificate") {
+                        HStack(spacing: 6) {
+                            Text(String(controller.identity.fingerprint.prefix(16)) + "…")
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                            copyButton(value: controller.identity.fingerprint, field: "fingerprint", help: "Copy full certificate fingerprint")
+                        }
                     }
                 }
             }
@@ -514,6 +519,16 @@ private struct AddRemoteActionSheet: View {
 
     private var canAdd: Bool {
         !trimmedName.isEmpty && !nameIsTooLong && !trimmedTarget.isEmpty
+    }
+
+    // Explicit init: Swift 6.3 and older make the memberwise init private because of the
+    // private wrappers above, so the settings view could not create this sheet.
+    init(
+        onCancel: @escaping () -> Void,
+        onAdd: @escaping (MacRemoteActionConfig) -> Void
+    ) {
+        self.onCancel = onCancel
+        self.onAdd = onAdd
     }
 
     var body: some View {

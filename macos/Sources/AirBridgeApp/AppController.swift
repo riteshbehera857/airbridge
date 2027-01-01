@@ -259,6 +259,9 @@ final class AppController: ObservableObject {
     // MARK: Fixed dependencies
 
     let identity: DeviceIdentity
+    /// Set when the stored identity could not be loaded. `identity` is then a placeholder that
+    /// is never saved, and AirBridge stays offline instead of connecting or pairing with it.
+    let identityProblem: AppError?
     let deviceName: String
     let supportDirectory: URL
 
@@ -349,9 +352,10 @@ final class AppController: ObservableObject {
         let deviceName = DeviceName.current()
         self.deviceName = deviceName
 
-        let identity = Self.loadOrCreateIdentity(deviceName: deviceName)
+        let (identity, identityProblem) = Self.loadOrCreateIdentity(deviceName: deviceName)
         self.identity = identity
-        self.tlsIdentity = try? identity.tlsIdentity()
+        self.identityProblem = identityProblem
+        self.tlsIdentity = identityProblem == nil ? try? identity.tlsIdentity() : nil
 
         let support = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)
@@ -477,7 +481,8 @@ final class AppController: ObservableObject {
     private func startListener() async {
         guard let tlsIdentity else {
             status = .stopped
-            lastError = "The device TLS identity is unavailable"
+            lastError = identityProblem?.localizedDescription
+                ?? "The device TLS identity is unavailable"
             return
         }
         do {
@@ -909,7 +914,7 @@ final class AppController: ObservableObject {
         } else {
             clearFetchApprovals()
             clearRemoteApprovals()
-            if started {
+            if started, identityProblem == nil {
                 stopRingingPeerState()
                 status = .searching
                 peerName = nil
@@ -957,7 +962,7 @@ final class AppController: ObservableObject {
     }
 
     private func openControlSession(to deviceId: UUID) async throws -> ControlSession {
-        guard let tlsIdentity else { throw AppError.untrustedPeer }
+        guard let tlsIdentity else { throw identityProblem ?? AppError.untrustedPeer }
         guard let peer = try trustStore.peer(deviceId: deviceId) else {
             throw AppError.peerUnavailable
         }
@@ -1337,6 +1342,10 @@ final class AppController: ObservableObject {
     // MARK: Pairing
 
     func beginPairing() {
+        if let identityProblem {
+            lastError = identityProblem.localizedDescription
+            return
+        }
         if pairingSession?.isActive != true {
             refreshPairing()
         }
@@ -1627,18 +1636,15 @@ final class AppController: ObservableObject {
         ]
     }
 
-    private static func loadOrCreateIdentity(deviceName: String) -> DeviceIdentity {
-        let store = IdentityStore()
-        if let existing = try? store.load() {
-            return existing
-        }
+    private static func loadOrCreateIdentity(
+        deviceName: String
+    ) -> (identity: DeviceIdentity, problem: AppError?) {
         do {
-            let created = try DeviceIdentity(commonName: deviceName)
-            try? store.save(created)
-            return created
+            return (try IdentityStore().loadOrCreate(commonName: deviceName), nil)
         } catch {
+            let isDamaged = error as? DeviceIdentityError == .storedIdentityCorrupt
             do {
-                return try DeviceIdentity()
+                return (try DeviceIdentity(), isDamaged ? .identityDamaged : .identityUnreachable)
             } catch {
                 fatalError("AirBridge could not create a device identity: \(error)")
             }

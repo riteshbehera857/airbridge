@@ -23,7 +23,7 @@ extension AppController {
         updatingOffLanTransports = true
         defer { updatingOffLanTransports = false }
 
-        let hasPeers = !trustedPeers.isEmpty
+        let hasPeers = !trustedPeers.isEmpty && identityProblem == nil
         let shouldRunBle: Bool
         let shouldRunRelay: Bool
 
