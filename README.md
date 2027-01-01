@@ -55,7 +55,7 @@ The `protocol/` schemas and vectors are the language-neutral contract both platf
 ## Platforms
 
 - **macOS** 14 (Sonoma) or newer.
-- **Android** 8.0 (API 26) or newer.
+- **Android** 10 (API 29) or newer.
 
 Direct LAN discovery and transfer require both devices on the same local network, but AirBridge
 still works off-LAN over Bluetooth LE or a blind relay. AirBridge is designed to work without any
@@ -168,7 +168,7 @@ The packets are defined in [PROTOCOL.md](PROTOCOL.md) §6.24–6.29.
 **Android**
 
 - JDK 17
-- Android SDK 35 (compileSdk/targetSdk 35, minSdk 26) and an Android Studio installation
+- Android SDK 35 (compileSdk/targetSdk 35, minSdk 29) and an Android Studio installation
   recent enough to support it
 
 No third-party runtime services are required.
