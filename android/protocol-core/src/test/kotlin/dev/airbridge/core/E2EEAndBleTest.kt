@@ -519,6 +519,48 @@ class RelayFileChunkTest {
     }
 
     @Test
+    fun `zero-copy encode overload matches instance encode and validates inputs`() {
+        val transferId = UUID.fromString("0f8fad5b-d9cb-469f-a165-70867728950e")
+        val fileId = UUID.fromString("9f2c4a71-b8e3-4d65-9f2c-4a71b8e3d650")
+        val source = ByteArray(128) { (it * 3 + 7).toByte() }
+
+        // Full slice (default length parameter).
+        assertArrayEquals(
+            RelayFileChunk(transferId, fileId, 42L, false, source.copyOf(source.size)).encode(),
+            RelayFileChunk.encode(transferId, fileId, 42L, false, source)
+        )
+        // Partial slice.
+        assertArrayEquals(
+            RelayFileChunk(transferId, fileId, 1024L, true, source.copyOf(37)).encode(),
+            RelayFileChunk.encode(transferId, fileId, 1024L, true, source, 37)
+        )
+        // Zero-length slice.
+        assertArrayEquals(
+            RelayFileChunk(transferId, fileId, 0L, true, ByteArray(0)).encode(),
+            RelayFileChunk.encode(transferId, fileId, 0L, true, source, 0)
+        )
+
+        assertThrows<RelayFileChunkException.InvalidOffset> {
+            RelayFileChunk.encode(transferId, fileId, -1L, false, source, 10)
+        }
+        assertThrows<RelayFileChunkException.ChunkTooLarge> {
+            RelayFileChunk.encode(
+                transferId,
+                fileId,
+                0L,
+                false,
+                ByteArray(RelayFileChunk.MAX_CHUNK_BYTES + 1)
+            )
+        }
+        assertThrows<IllegalArgumentException> {
+            RelayFileChunk.encode(transferId, fileId, 0L, false, source, -1)
+        }
+        assertThrows<IllegalArgumentException> {
+            RelayFileChunk.encode(transferId, fileId, 0L, false, source, source.size + 1)
+        }
+    }
+
+    @Test
     fun `multi-chunk file streams in order and completes`() {
         val contents = ByteArray(RelayFileChunk.MAX_CHUNK_BYTES + 1_000) { (it and 0xff).toByte() }
         val offer = makeOffer(name = "payload.bin", data = contents)

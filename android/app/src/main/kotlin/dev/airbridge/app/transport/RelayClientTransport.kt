@@ -3,8 +3,10 @@ package dev.airbridge.app.transport
 import dev.airbridge.core.ControlEnvelope
 import dev.airbridge.core.DeviceIdentity
 import dev.airbridge.core.LanEndpointHint
+import dev.airbridge.core.RelayException
 import dev.airbridge.core.RelayFileChunk
 import dev.airbridge.core.RelayFrame
+import dev.airbridge.core.RelayFrameType
 import dev.airbridge.core.RelayRole
 import dev.airbridge.core.RelayRoom
 import dev.airbridge.core.TrustStore
@@ -25,6 +27,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.Buffer
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.net.URI
@@ -348,6 +351,8 @@ class RelayClientTransport(
      */
     suspend fun sendRawPayload(data: ByteArray) {
         sendMutex.withLock {
+            var backoffMillis = SEND_BACKPRESSURE_INITIAL_MILLIS
+            var lastQueueSize = Long.MAX_VALUE
             while (true) {
                 if (!currentCoroutineContext().isActive) {
                     throw CancellationException()
@@ -356,16 +361,30 @@ class RelayClientTransport(
                 if (stopped || liveSocket == null || liveSession == null) {
                     throw RelayTransportException("not connected")
                 }
-                if (liveSocket.queueSize() < MAX_BUFFERED_BYTES) break
-                delay(5L)
+                val queueSize = liveSocket.queueSize()
+                if (queueSize < MAX_BUFFERED_BYTES) break
+                if (queueSize < lastQueueSize) {
+                    backoffMillis = SEND_BACKPRESSURE_INITIAL_MILLIS
+                }
+                lastQueueSize = queueSize
+                delay(backoffMillis)
+                backoffMillis = minOf(backoffMillis * 2, SEND_BACKPRESSURE_MAX_MILLIS)
             }
             val (current, frame) = synchronized(stateLock) {
                 val currentSession = session ?: throw RelayTransportException("not connected")
                 val liveSocket = socket ?: throw RelayTransportException("not connected")
                 if (stopped) throw RelayTransportException("not connected")
-                liveSocket to RelayFrame.DataPayload(currentSession.seal(data)).encode()
+                val sealed = currentSession.seal(data)
+                if (sealed.isEmpty() || sealed.size > RelayFrame.MAX_DATA_BYTES) {
+                    throw RelayException("invalid DATA payload length ${sealed.size}")
+                }
+                val encoded = Buffer()
+                    .writeByte(RelayFrameType.DATA.value.toInt())
+                    .write(sealed)
+                    .readByteString()
+                liveSocket to encoded
             }
-            if (!current.send(frame.toByteString())) {
+            if (!current.send(frame)) {
                 throw RelayTransportException("relay write failed")
             }
         }
@@ -373,16 +392,26 @@ class RelayClientTransport(
 
     suspend fun flushQueue(timeoutMillis: Long = 120_000L) {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        var backoffMillis = SEND_BACKPRESSURE_INITIAL_MILLIS
+        var lastQueueSize = Long.MAX_VALUE
         while (true) {
             currentCoroutineContext().ensureActive()
             val liveSocket = synchronized(stateLock) {
                 if (stopped || session == null) null else socket
             } ?: throw RelayTransportException("not connected")
-            if (liveSocket.queueSize() == 0L) return
-            if (System.nanoTime() >= deadline) {
+            val queueSize = liveSocket.queueSize()
+            if (queueSize == 0L) return
+            val remainingNanos = deadline - System.nanoTime()
+            if (remainingNanos <= 0L) {
                 throw RelayTransportException("relay flush timed out")
             }
-            delay(25L)
+            if (queueSize < lastQueueSize) {
+                backoffMillis = SEND_BACKPRESSURE_INITIAL_MILLIS
+            }
+            lastQueueSize = queueSize
+            val remainingMillis = TimeUnit.NANOSECONDS.toMillis(remainingNanos).coerceAtLeast(1L)
+            delay(minOf(backoffMillis, remainingMillis))
+            backoffMillis = minOf(backoffMillis * 2, SEND_BACKPRESSURE_MAX_MILLIS)
         }
     }
 
@@ -411,6 +440,8 @@ class RelayClientTransport(
         const val INITIAL_BACKOFF_MILLIS = 2_000L
         const val MAXIMUM_BACKOFF_MILLIS = 30_000L
         const val MAX_BUFFERED_BYTES = 6L * 1024 * 1024
+        private const val SEND_BACKPRESSURE_INITIAL_MILLIS = 5L
+        private const val SEND_BACKPRESSURE_MAX_MILLIS = 40L
         private const val CLOSE_NORMAL = 1000
         private const val CLOSE_UNSUPPORTED = 1003
 

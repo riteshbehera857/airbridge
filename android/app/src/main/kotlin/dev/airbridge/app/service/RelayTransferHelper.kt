@@ -130,13 +130,14 @@ internal class RelayTransferHelper(
                     if (read <= 0) throw IllegalStateException("Could not read ${prepared.name}")
                     val isLast = offset + read >= size
                     relay.sendRawPayload(
-                        RelayFileChunk(
+                        RelayFileChunk.encode(
                             transferId = transferUuid,
                             fileId = fileUuid,
                             offset = offset,
                             isLastChunk = isLast,
-                            data = buffer.copyOf(read)
-                        ).encode()
+                            source = buffer,
+                            length = read
+                        )
                     )
                     offset += read
                     onProgress(offset)
@@ -190,7 +191,7 @@ internal class RelayTransferHelper(
 
     companion object {
         private const val RELAY_FILE_COMPLETE_TIMEOUT_MILLIS = 120_000L
-        // 960 KiB relay chunks: 4 chunks = 3.75 MiB per window, 3 windows = 11.25 MiB in flight.
+        // 768 KiB default send chunks: 4 chunks = 3 MiB per window, 3 windows = 9 MiB in flight.
         private const val RELAY_WINDOW_CHUNKS = 4
         private const val RELAY_MAX_IN_FLIGHT_WINDOWS = 3
         private const val RELAY_PONG_TIMEOUT_MILLIS = 45_000L

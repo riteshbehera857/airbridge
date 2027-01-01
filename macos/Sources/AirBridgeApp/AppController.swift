@@ -51,7 +51,7 @@ final class AppController: ObservableObject {
     static let maxClipboardHistoryItems = 15
     static let otpExpirySeconds: TimeInterval = 180
     static let maxClipboardCacheImages = 25
-    // With 960 KiB relay chunks: 4 chunks per window (3.75 MiB), 3 windows in flight (11.25 MiB).
+    // With 768 KiB default send chunks: 4 chunks per window (3 MiB), 3 windows in flight (9 MiB).
     static let relayWindowChunks = 4
     static let relayMaxInFlightWindows = 3
     static let transferRetryDelays: [Duration] = [
@@ -94,6 +94,7 @@ final class AppController: ObservableObject {
         static let lanUpgradeCooldown: TimeInterval = 8
         static let lanProbeTimeout: TimeInterval = 2.0
         static let pathChangePingTimeout: Duration = .seconds(3)
+        static let pathChangeUpgradeDebounce: Duration = .seconds(1)
     }
 
     enum OutgoingResponse {
@@ -334,6 +335,8 @@ final class AppController: ObservableObject {
     // Intelligent transport switching: LAN discovery, hints and upgrades.
     private var pathMonitor: NWPathMonitor?
     private var lastLanIPv4s: [String] = []
+    private var lastPathSatisfied = false
+    private var pathLanUpgradeTask: Task<Void, Never>?
     var lanHints: [UUID: LanEndpointHint] = [:]
     var lastLanUpgradeAttempt: [UUID: Date] = [:]
     var lanUpgradeInFlight: Set<UUID> = []
@@ -465,6 +468,7 @@ final class AppController: ObservableObject {
     func quit() {
         ringResetTask?.cancel()
         lanUpgradeCheckTask?.cancel()
+        pathLanUpgradeTask?.cancel()
         pathMonitor?.cancel()
         stopRelay()
         NSApplication.shared.terminate(nil)
@@ -590,11 +594,16 @@ final class AppController: ObservableObject {
     private func handleNetworkPathUpdate(pathSatisfied: Bool) {
         let currentIPv4s = LocalNetworkAddress.allPrivateIPv4s()
         let previousIPv4s = lastLanIPv4s
+        let previousSatisfied = lastPathSatisfied
         let ipsChanged = currentIPv4s != previousIPv4s
         let lanAppeared = previousIPv4s.isEmpty && !currentIPv4s.isEmpty
+        let pathBecameSatisfied = !previousSatisfied && pathSatisfied
         lastLanIPv4s = currentIPv4s
+        lastPathSatisfied = pathSatisfied
 
         if let session = activeControlSession {
+            pathLanUpgradeTask?.cancel()
+            pathLanUpgradeTask = nil
             if currentIPv4s.isEmpty {
                 resolvedEndpoints.removeAll()
                 session.connection.close()
@@ -610,15 +619,33 @@ final class AppController: ObservableObject {
         }
 
         if currentIPv4s.isEmpty {
+            pathLanUpgradeTask?.cancel()
+            pathLanUpgradeTask = nil
             if ipsChanged {
                 resolvedEndpoints.removeAll()
             }
             return
         }
 
-        guard allowsLan, lanAppeared || ipsChanged else { return }
-        restartBrowser()
-        Task {
+        guard allowsLan, lanAppeared || ipsChanged || pathBecameSatisfied else { return }
+        scheduleDebouncedPathLanUpgrade()
+    }
+
+    private func scheduleDebouncedPathLanUpgrade() {
+        pathLanUpgradeTask?.cancel()
+        pathLanUpgradeTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: TransportTiming.pathChangeUpgradeDebounce)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.pathLanUpgradeTask = nil
+            guard self.allowsLan,
+                  self.activeControlSession == nil,
+                  !LocalNetworkAddress.allPrivateIPv4s().isEmpty
+            else { return }
+            self.restartBrowser()
             await self.sendLanEndpointHintToOffLanTransports()
             await self.attemptLanUpgrade(ignoreCooldown: true)
         }

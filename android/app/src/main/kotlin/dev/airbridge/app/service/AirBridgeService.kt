@@ -174,6 +174,8 @@ class AirBridgeService : Service() {
     private var batteryReceiver: BroadcastReceiver? = null
     private var connectivityManager: ConnectivityManager? = null
     private var wifiNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private val wifiDebounceLock = Any()
+    private var wifiUpgradeDebounceJob: Job? = null
     @Volatile
     private var lastLanIPv4s: List<String> = emptyList()
     @Volatile
@@ -1251,15 +1253,17 @@ class AirBridgeService : Service() {
             .build()
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                handleWifiNetworkChanged()
+                handleWifiNetworkChanged(forceRefresh = true)
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                handleWifiNetworkChanged()
+                handleWifiNetworkChanged(forceRefresh = false)
             }
 
             override fun onLost(network: Network) {
-                lastLanIPv4s = localPrivateIPv4s()
+                val current = localPrivateIPv4s()
+                lastLanIPv4s = current
+                if (current.isEmpty()) cancelDebouncedWifiLanUpgrade()
                 val lan = activeSession()
                 if (lan != null) {
                     Log.i(TAG, "Wi-Fi lost; closing LAN session for immediate failover")
@@ -1278,6 +1282,7 @@ class AirBridgeService : Service() {
     }
 
     private fun unregisterWifiNetworkCallback() {
+        cancelDebouncedWifiLanUpgrade()
         wifiNetworkCallback?.let { callback ->
             runCatching { connectivityManager?.unregisterNetworkCallback(callback) }
         }
@@ -1285,16 +1290,34 @@ class AirBridgeService : Service() {
         connectivityManager = null
     }
 
-    private fun handleWifiNetworkChanged() {
+    private fun cancelDebouncedWifiLanUpgrade() {
+        synchronized(wifiDebounceLock) {
+            wifiUpgradeDebounceJob?.cancel()
+            wifiUpgradeDebounceJob = null
+        }
+    }
+
+    private fun handleWifiNetworkChanged(forceRefresh: Boolean) {
         val current = localPrivateIPv4s()
         val changed = current != lastLanIPv4s
         lastLanIPv4s = current
-        if (!changed || current.isEmpty()) return
         if (!allowsLan() || activeSession() != null) return
-        scope.launch {
-            restartMdnsDiscovery()
-            sendLanEndpointHintToOffLanTransports()
-            attemptLanUpgrade(ignoreCooldown = true)
+        if (!forceRefresh && !changed) return
+        if (current.isEmpty() && !forceRefresh) return
+        scheduleDebouncedWifiLanUpgrade()
+    }
+
+    private fun scheduleDebouncedWifiLanUpgrade() {
+        synchronized(wifiDebounceLock) {
+            wifiUpgradeDebounceJob?.cancel()
+            wifiUpgradeDebounceJob = scope.launch {
+                delay(WIFI_UPGRADE_DEBOUNCE_MILLIS)
+                if (!allowsLan() || activeSession() != null) return@launch
+                if (localPrivateIPv4s().isEmpty()) return@launch
+                restartMdnsDiscovery()
+                sendLanEndpointHintToOffLanTransports()
+                attemptLanUpgrade(ignoreCooldown = true)
+            }
         }
     }
 
@@ -3608,6 +3631,7 @@ class AirBridgeService : Service() {
         private const val OFF_LAN_KEEPALIVE_INTERVAL_MILLIS = 30_000L
         private const val LAN_UPGRADE_CHECK_INTERVAL_MILLIS = 15_000L
         private const val LAN_UPGRADE_COOLDOWN_MILLIS = 8_000L
+        private const val WIFI_UPGRADE_DEBOUNCE_MILLIS = 1_000L
         private const val LAN_PROBE_TIMEOUT_MILLIS = 2_000
         internal const val SEARCH_TIMEOUT_MILLIS = 15_000L
         internal const val FETCH_WATCHDOG_MILLIS = 20_000L
