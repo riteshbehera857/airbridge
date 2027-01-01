@@ -75,18 +75,7 @@ class RelayFileChunk(
         if (data.size > MAX_CHUNK_BYTES) throw RelayFileChunkException.ChunkTooLarge(data.size)
     }
 
-    fun encode(): ByteArray {
-        val buffer = ByteBuffer.allocate(HEADER_LENGTH + data.size)
-        buffer.put(MAGIC)
-        buffer.putLong(transferId.mostSignificantBits)
-        buffer.putLong(transferId.leastSignificantBits)
-        buffer.putLong(fileId.mostSignificantBits)
-        buffer.putLong(fileId.leastSignificantBits)
-        buffer.putLong(offset)
-        buffer.put(if (isLastChunk) LAST_CHUNK_FLAG else 0)
-        buffer.put(data)
-        return buffer.array()
-    }
+    fun encode(): ByteArray = encode(transferId, fileId, offset, isLastChunk, data, data.size)
 
     override fun equals(other: Any?): Boolean =
         other is RelayFileChunk &&
@@ -119,6 +108,31 @@ class RelayFileChunk(
          */
         const val SEND_CHUNK_BYTES = 786_432
         const val LAST_CHUNK_FLAG: Byte = 0x01
+
+        fun encode(
+            transferId: UUID,
+            fileId: UUID,
+            offset: Long,
+            isLastChunk: Boolean,
+            source: ByteArray,
+            length: Int = source.size
+        ): ByteArray {
+            if (offset < 0) throw RelayFileChunkException.InvalidOffset(offset)
+            require(length in 0..source.size) {
+                "relay file chunk length $length is out of range 0..${source.size}"
+            }
+            if (length > MAX_CHUNK_BYTES) throw RelayFileChunkException.ChunkTooLarge(length)
+            val buffer = ByteBuffer.allocate(HEADER_LENGTH + length)
+            buffer.put(MAGIC)
+            buffer.putLong(transferId.mostSignificantBits)
+            buffer.putLong(transferId.leastSignificantBits)
+            buffer.putLong(fileId.mostSignificantBits)
+            buffer.putLong(fileId.leastSignificantBits)
+            buffer.putLong(offset)
+            buffer.put(if (isLastChunk) LAST_CHUNK_FLAG else 0)
+            if (length > 0) buffer.put(source, 0, length)
+            return buffer.array()
+        }
 
         fun decode(bytes: ByteArray): RelayFileChunk {
             if (bytes.size < HEADER_LENGTH) throw RelayFileChunkException.TooShort(bytes.size)

@@ -6,6 +6,7 @@ MACOS_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 BUILD_DIR="${MACOS_DIR}/build"
 APP_BUNDLE="${BUILD_DIR}/AirBridge.app"
 CONFIG="release"
+INSTALL=false
 
 for arg in "$@"; do
     case "$arg" in
@@ -15,13 +16,16 @@ for arg in "$@"; do
         --release)
             CONFIG="release"
             ;;
+        --install)
+            INSTALL=true
+            ;;
         -h|--help)
-            echo "Usage: $(basename "$0") [--debug|--release]"
+            echo "Usage: $(basename "$0") [--debug|--release] [--install]"
             exit 0
             ;;
         *)
             echo "Unknown option: $arg" >&2
-            echo "Usage: $(basename "$0") [--debug|--release]" >&2
+            echo "Usage: $(basename "$0") [--debug|--release] [--install]" >&2
             exit 1
             ;;
     esac
@@ -59,9 +63,18 @@ codesign --force --deep --sign "${IDENTITY}" "${APP_BUNDLE}"
 echo ""
 echo "Successfully built AirBridge.app (${CONFIG})"
 echo "  Bundle: ${APP_BUNDLE}"
-echo ""
-echo "Next steps:"
-echo "  Run now:  open \"${APP_BUNDLE}\""
-echo "  Install:  rm -rf /Applications/AirBridge.app && cp -R \"${APP_BUNDLE}\" /Applications/AirBridge.app"
-echo ""
-echo "Note: Launch at Login and Finder Services work best once AirBridge.app is moved to /Applications and launched once."
+
+if [[ "${INSTALL}" == "true" ]]; then
+    echo ""
+    echo "Installing to /Applications/AirBridge.app..."
+    rm -rf /Applications/AirBridge.app
+    cp -R "${APP_BUNDLE}" /Applications/AirBridge.app
+    echo "Successfully installed /Applications/AirBridge.app"
+else
+    echo ""
+    echo "Next steps:"
+    echo "  Run now:  open \"${APP_BUNDLE}\""
+    echo "  Install:  rm -rf /Applications/AirBridge.app && cp -R \"${APP_BUNDLE}\" /Applications/AirBridge.app"
+    echo ""
+    echo "Note: Launch at Login and Finder Services work best once AirBridge.app is moved to /Applications and launched once."
+fi
