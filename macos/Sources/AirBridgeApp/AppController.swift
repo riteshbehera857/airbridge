@@ -45,6 +45,7 @@ final class AppController: ObservableObject {
         static let searchableDirectories = "searchableDirectories"
         static let fullStorageAccessEnabled = "fullStorageAccessEnabled"
         static let storageWriteEnabled = "storageWriteEnabled"
+        static let macRemotePolicy = "macRemotePolicy"
     }
 
     private static let missingRelayURLError = "Set a Relay URL in Settings first"
@@ -62,6 +63,7 @@ final class AppController: ObservableObject {
     private static let maxConcurrentLanFiles = 2
     private static let relayPongTimeout: Duration = .seconds(45)
     private static let fetchApprovalTimeout: TimeInterval = 60
+    private static let remoteApprovalTimeout: TimeInterval = 60
 
     private final class RelayPongWaiter {
         var resolved = false
@@ -105,6 +107,18 @@ final class AppController: ObservableObject {
         let url: URL
         let fileName: String
         let detail: String
+    }
+
+    private enum PendingRemoteOperation {
+        case systemControl(RemoteSystemCommand)
+        case action(ResolvedRemoteAction)
+    }
+
+    private struct PendingRemoteApproval {
+        let requestId: UUID
+        let title: String
+        let detail: String
+        let operation: PendingRemoteOperation
     }
 
     // MARK: Published state
@@ -232,6 +246,16 @@ final class AppController: ObservableObject {
         didSet { defaults.set(storageWriteEnabled, forKey: PreferenceKey.storageWriteEnabled) }
     }
 
+    @Published var macRemotePolicy: MacRemotePolicyConfig {
+        didSet {
+            guard macRemotePolicy != oldValue else { return }
+            persistMacRemotePolicy()
+            pushRemoteCapabilitiesIfConnected()
+        }
+    }
+
+    @Published private(set) var accessibilityGranted: Bool = false
+
     // MARK: Fixed dependencies
 
     let identity: DeviceIdentity
@@ -248,6 +272,10 @@ final class AppController: ObservableObject {
     private let fetchApprovalHUD = FetchApprovalHUD()
     private var pendingFetchApprovals: [PendingFetchApproval] = []
     private var fetchApprovalTimeouts: [UUID: Task<Void, Never>] = [:]
+    private let remoteExecutor = MacRemoteExecutor()
+    private let remoteApprovalHUD = RemoteApprovalHUD()
+    private var pendingRemoteApprovals: [PendingRemoteApproval] = []
+    private var remoteApprovalTimeouts: [UUID: Task<Void, Never>] = [:]
     private let defaults: UserDefaults
     private let searchResultCache = SearchResultCache()
 
@@ -386,6 +414,13 @@ final class AppController: ObservableObject {
             self.searchableDirectories = Self.defaultSearchableDirectories()
         }
         self.relayURL = defaults.string(forKey: PreferenceKey.relayURL) ?? ""
+        if let rawPolicy = defaults.data(forKey: PreferenceKey.macRemotePolicy),
+           let decodedPolicy = try? JSONDecoder().decode(MacRemotePolicyConfig.self, from: rawPolicy) {
+            self.macRemotePolicy = decodedPolicy
+        } else {
+            self.macRemotePolicy = MacRemotePolicyConfig()
+        }
+        self.accessibilityGranted = remoteExecutor.isAccessibilityGranted()
         if let rawMode = defaults.string(forKey: PreferenceKey.transportMode),
            let mode = TransportMode(rawValue: rawMode) {
             self.transportMode = mode
@@ -719,6 +754,7 @@ final class AppController: ObservableObject {
             activeControlSession = candidate
         }
         connectionDidChange()
+        pushRemoteCapabilities(via: .lan)
         return candidate
     }
 
@@ -835,6 +871,7 @@ final class AppController: ObservableObject {
             peerName = peer.name
         } else {
             clearFetchApprovals()
+            clearRemoteApprovals()
             if started {
                 stopRingingPeerState()
                 status = .searching
@@ -914,7 +951,7 @@ final class AppController: ObservableObject {
     // MARK: Dispatch
 
     private func dispatch(_ envelope: ControlEnvelope, on session: ControlSession) async throws {
-        try await dispatch(envelope) { reply in
+        try await dispatch(envelope, sourceIsLan: true) { reply in
             try await session.connection.send(reply)
         }
     }
@@ -923,6 +960,7 @@ final class AppController: ObservableObject {
     /// link the envelope arrived on (LAN socket, BLE notifications or relay).
     private func dispatch(
         _ envelope: ControlEnvelope,
+        sourceIsLan: Bool,
         reply: (ControlEnvelope) async throws -> Void
     ) async throws {
         guard seenEnvelopeIds.insert(envelope.id).inserted else { return }
@@ -1000,6 +1038,24 @@ final class AppController: ObservableObject {
                     NSSound.beep()
                 }
             }
+        case .remoteCapabilitiesRequest:
+            let granted = remoteExecutor.isAccessibilityGranted()
+            if accessibilityGranted != granted {
+                accessibilityGranted = granted
+            }
+            try await reply(ControlEnvelope(
+                payload: .remoteCapabilities(
+                    macRemotePolicy.capabilities(accessibilityGranted: granted)
+                )
+            ))
+        case .remoteCapabilities, .remoteResult:
+            break
+        case .remoteSystemControl(let payload):
+            await handleRemoteSystemControl(payload, sourceIsLan: sourceIsLan, reply: reply)
+        case .remoteInput(let payload):
+            handleRemoteInput(payload, sourceIsLan: sourceIsLan)
+        case .remoteActionRun(let payload):
+            await handleRemoteActionRun(payload, sourceIsLan: sourceIsLan, reply: reply)
         }
     }
 
@@ -1316,6 +1372,298 @@ final class AppController: ObservableObject {
         }
     }
 
+    // MARK: Mac Remote
+
+    func refreshAccessibilityStatus() {
+        let granted = remoteExecutor.isAccessibilityGranted()
+        if accessibilityGranted != granted {
+            accessibilityGranted = granted
+            pushRemoteCapabilitiesIfConnected()
+        }
+    }
+
+    func requestAccessibilityPermission() {
+        remoteExecutor.promptForAccessibility()
+        refreshAccessibilityStatus()
+    }
+
+    func addRemoteAction(_ action: MacRemoteActionConfig) {
+        macRemotePolicy.actions.append(action)
+    }
+
+    func removeRemoteAction(id: UUID) {
+        macRemotePolicy.actions.removeAll { $0.id == id }
+    }
+
+    func updateRemoteAction(_ action: MacRemoteActionConfig) {
+        guard let index = macRemotePolicy.actions.firstIndex(where: { $0.id == action.id }) else {
+            return
+        }
+        macRemotePolicy.actions[index] = action
+    }
+
+    private func persistMacRemotePolicy() {
+        guard let data = try? JSONEncoder().encode(macRemotePolicy) else { return }
+        defaults.set(data, forKey: PreferenceKey.macRemotePolicy)
+    }
+
+    private func pushRemoteCapabilitiesIfConnected() {
+        guard activeControlSession != nil || relayPeer != nil || blePeer != nil else { return }
+        let payload = macRemotePolicy.capabilities(accessibilityGranted: accessibilityGranted)
+        Task { [weak self] in
+            try? await self?.send(.remoteCapabilities(payload))
+        }
+    }
+
+    private func pushRemoteCapabilities(via transport: ActiveTransport) {
+        let granted = remoteExecutor.isAccessibilityGranted()
+        if accessibilityGranted != granted {
+            accessibilityGranted = granted
+        }
+        let payload = macRemotePolicy.capabilities(accessibilityGranted: granted)
+        let envelope = ControlEnvelope(payload: .remoteCapabilities(payload))
+        Task { [weak self] in
+            guard let self else { return }
+            switch transport {
+            case .lan:
+                try? await self.activeControlSession?.connection.send(envelope)
+            case .relay:
+                if let relay = self.relayTransport, await relay.isConnected {
+                    try? await relay.send(envelope)
+                }
+            case .bluetooth:
+                if let ble = self.bleTransport, ble.isConnected {
+                    try? await ble.send(envelope)
+                }
+            }
+        }
+    }
+
+    private func handleRemoteSystemControl(
+        _ payload: RemoteSystemControlPayload,
+        sourceIsLan: Bool,
+        reply: (ControlEnvelope) async throws -> Void
+    ) async {
+        let granted = remoteExecutor.isAccessibilityGranted()
+        if accessibilityGranted != granted {
+            accessibilityGranted = granted
+            pushRemoteCapabilitiesIfConnected()
+        }
+        let decision = MacRemotePolicy.evaluateSystemControl(
+            payload.command,
+            config: macRemotePolicy,
+            isLan: sourceIsLan,
+            accessibilityGranted: granted
+        )
+        switch decision {
+        case .allow:
+            let requestId = payload.requestId
+            let command = payload.command
+            Task { [weak self] in
+                guard let self else { return }
+                let result = await self.remoteExecutor.executeSystemControl(command)
+                try? await self.send(.remoteResult(RemoteResultPayload(
+                    requestId: requestId,
+                    status: result.status,
+                    output: result.output,
+                    exitCode: result.exitCode
+                )))
+            }
+        case .reject(let status, let message):
+            try? await reply(ControlEnvelope(payload: .remoteResult(RemoteResultPayload(
+                requestId: payload.requestId,
+                status: status,
+                output: MacRemoteOutput.truncateUTF8(message)
+            ))))
+        case .requireApproval(let title, let detail):
+            await enqueueRemoteApproval(
+                requestId: payload.requestId,
+                title: title,
+                detail: detail,
+                operation: .systemControl(payload.command),
+                reply: reply
+            )
+        }
+    }
+
+    private func handleRemoteInput(_ payload: RemoteInputPayload, sourceIsLan: Bool) {
+        if let rejection = MacRemotePolicy.evaluateInput(
+            payload,
+            config: macRemotePolicy,
+            isLan: sourceIsLan,
+            accessibilityGranted: accessibilityGranted
+        ) {
+            if rejection == .permissionRequired {
+                refreshAccessibilityStatus()
+            }
+            return
+        }
+        remoteExecutor.executeInput(payload)
+    }
+
+    private func handleRemoteActionRun(
+        _ payload: RemoteActionRunPayload,
+        sourceIsLan: Bool,
+        reply: (ControlEnvelope) async throws -> Void
+    ) async {
+        let (resolved, decision) = MacRemotePolicy.evaluateActionRun(
+            payload,
+            config: macRemotePolicy,
+            isLan: sourceIsLan
+        )
+        switch decision {
+        case .allow:
+            guard let resolved else { return }
+            let requestId = payload.requestId
+            Task { [weak self] in
+                guard let self else { return }
+                let result = await self.remoteExecutor.executeAction(resolved)
+                try? await self.send(.remoteResult(RemoteResultPayload(
+                    requestId: requestId,
+                    status: result.status,
+                    output: result.output,
+                    exitCode: result.exitCode
+                )))
+            }
+        case .reject(let status, let message):
+            try? await reply(ControlEnvelope(payload: .remoteResult(RemoteResultPayload(
+                requestId: payload.requestId,
+                status: status,
+                output: MacRemoteOutput.truncateUTF8(message)
+            ))))
+        case .requireApproval(let title, let detail):
+            guard let resolved else { return }
+            await enqueueRemoteApproval(
+                requestId: payload.requestId,
+                title: title,
+                detail: detail,
+                operation: .action(resolved),
+                reply: reply
+            )
+        }
+    }
+
+    private func enqueueRemoteApproval(
+        requestId: UUID,
+        title: String,
+        detail: String,
+        operation: PendingRemoteOperation,
+        reply: (ControlEnvelope) async throws -> Void
+    ) async {
+        guard !pendingRemoteApprovals.contains(where: { $0.requestId == requestId }) else {
+            try? await reply(ControlEnvelope(payload: .remoteResult(RemoteResultPayload(
+                requestId: requestId,
+                status: .awaitingApproval
+            ))))
+            return
+        }
+
+        let entry = PendingRemoteApproval(
+            requestId: requestId,
+            title: title,
+            detail: detail,
+            operation: operation
+        )
+        pendingRemoteApprovals.append(entry)
+        try? await reply(ControlEnvelope(payload: .remoteResult(RemoteResultPayload(
+            requestId: requestId,
+            status: .awaitingApproval
+        ))))
+        guard pendingRemoteApprovals.contains(where: { $0.requestId == requestId }) else { return }
+        let timeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.remoteApprovalTimeout))
+            guard !Task.isCancelled, let self else { return }
+            self.remoteApprovalTimeouts[requestId] = nil
+            await self.resolveRemoteApproval(requestId, allowed: false)
+        }
+        remoteApprovalTimeouts[requestId] = timeoutTask
+        showNextRemoteApproval()
+    }
+
+    private func showNextRemoteApproval() {
+        guard let head = pendingRemoteApprovals.first else {
+            remoteApprovalHUD.hide()
+            return
+        }
+        remoteApprovalHUD.show(
+            phoneName: peerName ?? "Your phone",
+            title: head.title,
+            detail: head.detail,
+            onAllow: { [weak self] in
+                Task { await self?.resolveRemoteApproval(head.requestId, allowed: true) }
+            },
+            onDeny: { [weak self] in
+                Task { await self?.resolveRemoteApproval(head.requestId, allowed: false) }
+            }
+        )
+    }
+
+    private func resolveRemoteApproval(_ requestId: UUID, allowed: Bool) async {
+        guard let index = pendingRemoteApprovals.firstIndex(where: { $0.requestId == requestId }) else {
+            return
+        }
+        let entry = pendingRemoteApprovals.remove(at: index)
+        remoteApprovalTimeouts.removeValue(forKey: requestId)?.cancel()
+        showNextRemoteApproval()
+
+        guard allowed else {
+            try? await send(.remoteResult(RemoteResultPayload(
+                requestId: requestId,
+                status: .denied,
+                output: "Denied on Mac"
+            )))
+            return
+        }
+
+        let result: (status: RemoteResultStatus, output: String?, exitCode: Int?)
+        switch entry.operation {
+        case .systemControl(let command):
+            guard macRemotePolicy.enabled, macRemotePolicy.quickControlsEnabled else {
+                try? await send(.remoteResult(RemoteResultPayload(
+                    requestId: requestId,
+                    status: .disabled,
+                    output: "Mac Remote quick controls are disabled"
+                )))
+                return
+            }
+            result = await remoteExecutor.executeSystemControl(command)
+        case .action(let resolved):
+            guard macRemotePolicy.enabled, macRemotePolicy.actionsEnabled else {
+                try? await send(.remoteResult(RemoteResultPayload(
+                    requestId: requestId,
+                    status: .disabled,
+                    output: "Mac Remote actions are disabled"
+                )))
+                return
+            }
+            if case .rawShell = resolved, !macRemotePolicy.rawShellEnabled {
+                try? await send(.remoteResult(RemoteResultPayload(
+                    requestId: requestId,
+                    status: .disabled,
+                    output: "Raw shell commands are disabled"
+                )))
+                return
+            }
+            result = await remoteExecutor.executeAction(resolved)
+        }
+
+        try? await send(.remoteResult(RemoteResultPayload(
+            requestId: requestId,
+            status: result.status,
+            output: result.output,
+            exitCode: result.exitCode
+        )))
+    }
+
+    private func clearRemoteApprovals() {
+        for task in remoteApprovalTimeouts.values {
+            task.cancel()
+        }
+        remoteApprovalTimeouts.removeAll()
+        pendingRemoteApprovals.removeAll()
+        remoteApprovalHUD.hide()
+    }
+
     private func send(_ payload: PacketPayload) async throws {
         try await send(ControlEnvelope(payload: payload))
     }
@@ -1559,6 +1907,7 @@ final class AppController: ObservableObject {
         }
         try? trustStore.updateLastSeen(deviceId: peer.deviceId, at: Self.nowMillis())
         refreshActiveTransport()
+        pushRemoteCapabilities(via: transport)
         Task { await self.sendLanEndpointHint(via: transport) }
     }
 
@@ -1823,7 +2172,7 @@ final class AppController: ObservableObject {
     /// Handles a Continuity envelope that arrived over BLE or the relay.
     private func dispatchOffLan(_ envelope: ControlEnvelope) async {
         do {
-            try await dispatch(envelope) { [weak self] reply in
+            try await dispatch(envelope, sourceIsLan: false) { [weak self] reply in
                 guard let self else { throw AppError.notConnected }
                 try await self.sendOffLan(reply)
             }

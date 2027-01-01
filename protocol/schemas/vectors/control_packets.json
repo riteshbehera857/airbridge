@@ -472,6 +472,112 @@
         }
       },
       "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000028\",\"payload\":{\"entry\":{\"isDirectory\":true,\"modifiedAt\":1797400000000,\"name\":\"Receipts\",\"path\":\"home/Documents/Receipts\",\"size\":0},\"ok\":true,\"requestId\":\"22222222-aaaa-4bbb-8ccc-666666666666\"},\"ts\":1797465600028,\"type\":\"fs_op_response\",\"v\":1}"
+    },
+    {
+      "name": "remote_capabilities_request",
+      "type": "remote_capabilities_request",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000029",
+        "ts": 1797465600029,
+        "type": "remote_capabilities_request",
+        "payload": {}
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000029\",\"payload\":{},\"ts\":1797465600029,\"type\":\"remote_capabilities_request\",\"v\":1}"
+    },
+    {
+      "name": "remote_capabilities",
+      "type": "remote_capabilities",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000030",
+        "ts": 1797465600030,
+        "type": "remote_capabilities",
+        "payload": {
+          "accessibilityGranted": true,
+          "actions": [
+            {
+              "actionId": "22222222-3333-4444-8555-666666666666",
+              "kind": "shortcut",
+              "lanOnly": false,
+              "name": "Focus Mode",
+              "requiresApproval": false
+            }
+          ],
+          "actionsEnabled": true,
+          "enabled": true,
+          "inputEnabled": true,
+          "inputLanOnly": false,
+          "quickControlsEnabled": true,
+          "rawShellEnabled": false
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000030\",\"payload\":{\"accessibilityGranted\":true,\"actions\":[{\"actionId\":\"22222222-3333-4444-8555-666666666666\",\"kind\":\"shortcut\",\"lanOnly\":false,\"name\":\"Focus Mode\",\"requiresApproval\":false}],\"actionsEnabled\":true,\"enabled\":true,\"inputEnabled\":true,\"inputLanOnly\":false,\"quickControlsEnabled\":true,\"rawShellEnabled\":false},\"ts\":1797465600030,\"type\":\"remote_capabilities\",\"v\":1}"
+    },
+    {
+      "name": "remote_system_control",
+      "type": "remote_system_control",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000031",
+        "ts": 1797465600031,
+        "type": "remote_system_control",
+        "payload": {
+          "command": "play_pause",
+          "requestId": "33333333-4444-4555-8666-777777777777"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000031\",\"payload\":{\"command\":\"play_pause\",\"requestId\":\"33333333-4444-4555-8666-777777777777\"},\"ts\":1797465600031,\"type\":\"remote_system_control\",\"v\":1}"
+    },
+    {
+      "name": "remote_input",
+      "type": "remote_input",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000032",
+        "ts": 1797465600032,
+        "type": "remote_input",
+        "payload": {
+          "key": "c",
+          "kind": "key",
+          "modifiers": [
+            "cmd"
+          ]
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000032\",\"payload\":{\"key\":\"c\",\"kind\":\"key\",\"modifiers\":[\"cmd\"]},\"ts\":1797465600032,\"type\":\"remote_input\",\"v\":1}"
+    },
+    {
+      "name": "remote_action_run",
+      "type": "remote_action_run",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000033",
+        "ts": 1797465600033,
+        "type": "remote_action_run",
+        "payload": {
+          "actionId": "22222222-3333-4444-8555-666666666666",
+          "requestId": "44444444-5555-4666-8777-888888888888"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000033\",\"payload\":{\"actionId\":\"22222222-3333-4444-8555-666666666666\",\"requestId\":\"44444444-5555-4666-8777-888888888888\"},\"ts\":1797465600033,\"type\":\"remote_action_run\",\"v\":1}"
+    },
+    {
+      "name": "remote_result",
+      "type": "remote_result",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000034",
+        "ts": 1797465600034,
+        "type": "remote_result",
+        "payload": {
+          "exitCode": 0,
+          "output": "done",
+          "requestId": "44444444-5555-4666-8777-888888888888",
+          "status": "ok"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000034\",\"payload\":{\"exitCode\":0,\"output\":\"done\",\"requestId\":\"44444444-5555-4666-8777-888888888888\",\"status\":\"ok\"},\"ts\":1797465600034,\"type\":\"remote_result\",\"v\":1}"
     }
   ]
 }

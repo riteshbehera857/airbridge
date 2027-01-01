@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://airbridge.dev/protocol/v1/envelope.schema.json",
   "title": "AirBridge Control Envelope v1",
-  "description": "Schema for the AirBridge Wire Protocol v1 control envelope and all 28 payload types. See PROTOCOL.md.",
+  "description": "Schema for the AirBridge Wire Protocol v1 control envelope and all 34 payload types. See PROTOCOL.md.",
   "type": "object",
   "required": ["v", "id", "ts", "type", "payload"],
   "additionalProperties": false,
@@ -48,7 +48,13 @@
         "fs_list_response",
         "fs_read_request",
         "fs_mkdir_request",
-        "fs_op_response"
+        "fs_op_response",
+        "remote_capabilities_request",
+        "remote_capabilities",
+        "remote_system_control",
+        "remote_input",
+        "remote_action_run",
+        "remote_result"
       ]
     },
     "payload": {
@@ -224,6 +230,42 @@
           "properties": {
             "type": { "const": "fs_op_response" },
             "payload": { "$ref": "#/$defs/fs_op_response" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "remote_capabilities_request" },
+            "payload": { "$ref": "#/$defs/remote_capabilities_request" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "remote_capabilities" },
+            "payload": { "$ref": "#/$defs/remote_capabilities" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "remote_system_control" },
+            "payload": { "$ref": "#/$defs/remote_system_control" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "remote_input" },
+            "payload": { "$ref": "#/$defs/remote_input" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "remote_action_run" },
+            "payload": { "$ref": "#/$defs/remote_action_run" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "remote_result" },
+            "payload": { "$ref": "#/$defs/remote_result" }
           }
         }
       ]
@@ -791,6 +833,247 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256
+        }
+      }
+    },
+    "remote_capabilities_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "remote_action_summary": {
+      "type": "object",
+      "required": ["actionId", "name", "kind", "requiresApproval", "lanOnly"],
+      "additionalProperties": false,
+      "properties": {
+        "actionId": { "$ref": "#/$defs/uuid" },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "UTF-8 display name, 1-64 bytes."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["shortcut", "app", "script"]
+        },
+        "requiresApproval": { "type": "boolean" },
+        "lanOnly": { "type": "boolean" }
+      }
+    },
+    "remote_capabilities": {
+      "type": "object",
+      "required": [
+        "enabled",
+        "accessibilityGranted",
+        "quickControlsEnabled",
+        "inputEnabled",
+        "inputLanOnly",
+        "actionsEnabled",
+        "rawShellEnabled",
+        "actions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "accessibilityGranted": { "type": "boolean" },
+        "quickControlsEnabled": { "type": "boolean" },
+        "inputEnabled": { "type": "boolean" },
+        "inputLanOnly": { "type": "boolean" },
+        "actionsEnabled": { "type": "boolean" },
+        "rawShellEnabled": { "type": "boolean" },
+        "actions": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 50,
+          "items": { "$ref": "#/$defs/remote_action_summary" }
+        }
+      }
+    },
+    "remote_system_control": {
+      "type": "object",
+      "required": ["requestId", "command"],
+      "additionalProperties": false,
+      "properties": {
+        "requestId": { "$ref": "#/$defs/uuid" },
+        "command": {
+          "type": "string",
+          "enum": [
+            "play_pause",
+            "next_track",
+            "prev_track",
+            "volume_up",
+            "volume_down",
+            "mute_toggle",
+            "brightness_up",
+            "brightness_down",
+            "lock_screen",
+            "sleep_mac"
+          ]
+        }
+      }
+    },
+    "remote_input": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "dx", "dy"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["move", "scroll"] },
+            "dx": { "type": "integer", "minimum": -4096, "maximum": 4096 },
+            "dy": { "type": "integer", "minimum": -4096, "maximum": 4096 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "click" },
+            "button": { "type": "string", "enum": ["left", "right"] },
+            "count": { "type": "integer", "minimum": 1, "maximum": 3 }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["mouse_down", "mouse_up"] },
+            "button": { "type": "string", "enum": ["left", "right"] }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "text"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "text" },
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "description": "UTF-8 text, 1-512 bytes."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "key"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "key" },
+            "key": {
+              "type": "string",
+              "enum": [
+                "return",
+                "escape",
+                "tab",
+                "delete",
+                "space",
+                "up",
+                "down",
+                "left",
+                "right",
+                "a",
+                "c",
+                "f",
+                "l",
+                "q",
+                "r",
+                "s",
+                "t",
+                "v",
+                "w",
+                "x",
+                "z"
+              ]
+            },
+            "modifiers": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 4,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "enum": ["cmd", "shift", "opt", "ctrl"]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "remote_action_run": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["requestId", "actionId"],
+          "additionalProperties": false,
+          "properties": {
+            "requestId": { "$ref": "#/$defs/uuid" },
+            "actionId": { "$ref": "#/$defs/uuid" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["requestId", "voiceQuery"],
+          "additionalProperties": false,
+          "properties": {
+            "requestId": { "$ref": "#/$defs/uuid" },
+            "voiceQuery": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256,
+              "description": "UTF-8 voice query, 1-256 bytes."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["requestId", "rawCommand"],
+          "additionalProperties": false,
+          "properties": {
+            "requestId": { "$ref": "#/$defs/uuid" },
+            "rawCommand": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "description": "UTF-8 raw shell command, 1-512 bytes."
+            }
+          }
+        }
+      ]
+    },
+    "remote_result": {
+      "type": "object",
+      "required": ["requestId", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "requestId": { "$ref": "#/$defs/uuid" },
+        "status": {
+          "type": "string",
+          "enum": [
+            "awaiting_approval",
+            "ok",
+            "failed",
+            "denied",
+            "disabled",
+            "lan_required",
+            "permission_required",
+            "not_found"
+          ]
+        },
+        "output": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "UTF-8 command output, 1-4096 bytes."
+        },
+        "exitCode": {
+          "type": "integer",
+          "minimum": -255,
+          "maximum": 255
         }
       }
     }

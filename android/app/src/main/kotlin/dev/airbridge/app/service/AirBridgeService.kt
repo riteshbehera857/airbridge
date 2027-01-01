@@ -45,6 +45,7 @@ import dev.airbridge.app.ConnectionState
 import dev.airbridge.app.DiscoveredDevice
 import dev.airbridge.app.MacFileSearchState
 import dev.airbridge.app.MacStorageState
+import dev.airbridge.app.RemoteFeedback
 import dev.airbridge.app.ServiceCommand
 import dev.airbridge.app.TransferDirection
 import dev.airbridge.app.TransferItem
@@ -107,6 +108,13 @@ import dev.airbridge.core.PingPayload
 import dev.airbridge.core.PongPayload
 import dev.airbridge.core.RelayFileChunk
 import dev.airbridge.core.RelayFileReceiver
+import dev.airbridge.core.RemoteActionRunPayload
+import dev.airbridge.core.RemoteCapabilitiesPayload
+import dev.airbridge.core.RemoteCapabilitiesRequestPayload
+import dev.airbridge.core.RemoteResultPayload
+import dev.airbridge.core.RemoteResultStatus
+import dev.airbridge.core.RemoteSystemCommand
+import dev.airbridge.core.RemoteSystemControlPayload
 import dev.airbridge.core.RingAction
 import dev.airbridge.core.RingDevicePayload
 import dev.airbridge.core.SecureRandomHex
@@ -208,6 +216,7 @@ class AirBridgeService : Service() {
     private val pendingResponses = ConcurrentHashMap<String, CompletableDeferred<PacketPayload>>()
     private val fetchWatches = ConcurrentHashMap<String, FetchWatch>()
     private val fetchWatchTokenCounter = AtomicLong(0L)
+    private val remoteTimeouts = ConcurrentHashMap<String, Job>()
     private val pendingOffers = ConcurrentHashMap<String, FileOfferPayload>()
     private val offerPurposes = ConcurrentHashMap<String, FileTransferPurpose>()
     private val cacheStorageFetchTransfers = ConcurrentHashMap.newKeySet<String>()
@@ -386,6 +395,8 @@ class AirBridgeService : Service() {
             mdns = null
         }
         callMonitor?.stop()
+        remoteTimeouts.values.forEach { it.cancel() }
+        remoteTimeouts.clear()
         runCatching { if (reconnectWakeLock.isHeld) reconnectWakeLock.release() }
         releaseAllTransferLocks()
         phoneRinger.stop()
@@ -920,6 +931,7 @@ class AirBridgeService : Service() {
         )
         updateOffLanTransports()
         flushOutboxSoon()
+        scope.launch { sendPayload(RemoteCapabilitiesRequestPayload, candidate) }
         return true
     }
 
@@ -1106,7 +1118,13 @@ class AirBridgeService : Service() {
                 }
                 refreshConnectionState()
                 flushOutboxSoon()
-                scope.launch { sendLanEndpointHint(ActiveTransport.BLUETOOTH) }
+                scope.launch {
+                    sendLanEndpointHint(ActiveTransport.BLUETOOTH)
+                    runCatching {
+                        bleTransport?.takeIf { it.isConnected }
+                            ?.send(ControlEnvelope.create(RemoteCapabilitiesRequestPayload))
+                    }
+                }
             },
             onDisconnected = {
                 val removedId = blePeer?.deviceId
@@ -1158,7 +1176,13 @@ class AirBridgeService : Service() {
                 }
                 refreshConnectionState()
                 flushOutboxSoon()
-                scope.launch { sendLanEndpointHint(ActiveTransport.RELAY) }
+                scope.launch {
+                    sendLanEndpointHint(ActiveTransport.RELAY)
+                    runCatching {
+                        relayTransport?.takeIf { it.isConnected }
+                            ?.send(ControlEnvelope.create(RemoteCapabilitiesRequestPayload))
+                    }
+                }
             },
             onDisconnected = {
                 val removedId = relayPeer?.deviceId
@@ -1583,6 +1607,8 @@ class AirBridgeService : Service() {
             is FsListResponsePayload -> handleFsListResponse(payload)
             is FsOpResponsePayload -> handleFsOpResponse(payload)
             is FsListRequestPayload, is FsReadRequestPayload, is FsMkdirRequestPayload -> Unit
+            is RemoteCapabilitiesPayload -> container.state.setMacRemoteCapabilities(payload)
+            is RemoteResultPayload -> handleRemoteResult(payload)
 
             else -> Unit
         }
@@ -3586,6 +3612,13 @@ class AirBridgeService : Service() {
                     uploadStagedFile(command.file, command.displayName, command.destinationPath)
                 }.onFailure { container.state.setError(it.message ?: "File upload failed") }
             }
+            ServiceCommand.RequestMacRemoteCapabilities -> sendRemoteCapabilitiesRequest()
+            is ServiceCommand.SendRemoteSystemControl ->
+                sendRemoteSystemControl(command.command, command.label)
+            is ServiceCommand.SendRemoteInput ->
+                runCatching { sendPayload(command.payload) }
+            is ServiceCommand.RunRemoteAction -> runRemoteAction(command)
+            ServiceCommand.ClearRemoteFeedback -> container.state.clearMacRemoteFeedback()
         }
     }
 
@@ -3927,6 +3960,158 @@ class AirBridgeService : Service() {
                 item.title == fileName &&
                 item.updatedAt >= requestedAt
         }
+    }
+
+    private suspend fun sendRemoteCapabilitiesRequest() {
+        if (container.state.connection.value !is ConnectionState.Connected) return
+        runCatching { sendPayload(RemoteCapabilitiesRequestPayload) }
+    }
+
+    private suspend fun sendRemoteSystemControl(command: RemoteSystemCommand, label: String) {
+        val requestId = UUID.randomUUID().toString()
+        if (container.state.connection.value !is ConnectionState.Connected) {
+            container.state.updateMacRemote { current ->
+                current.copy(
+                    lastFeedback = RemoteFeedback(
+                        requestId = requestId,
+                        label = label,
+                        status = RemoteResultStatus.FAILED,
+                        output = "Connect to your Mac first"
+                    )
+                )
+            }
+            return
+        }
+        val payload = RemoteSystemControlPayload(requestId = requestId, command = command)
+        sendTrackedRemoteRequest(requestId = requestId, label = label, payload = payload)
+    }
+
+    private suspend fun runRemoteAction(command: ServiceCommand.RunRemoteAction) {
+        val requestId = UUID.randomUUID().toString()
+        if (container.state.connection.value !is ConnectionState.Connected) {
+            container.state.updateMacRemote { current ->
+                current.copy(
+                    lastFeedback = RemoteFeedback(
+                        requestId = requestId,
+                        label = command.label,
+                        status = RemoteResultStatus.FAILED,
+                        output = "Connect to your Mac first"
+                    )
+                )
+            }
+            return
+        }
+        val trimmedVoice = command.voiceQuery?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { truncateUtf8(it, 256) }
+        val trimmedRaw = command.rawCommand?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { truncateUtf8(it, 512) }
+        val payload = runCatching {
+            RemoteActionRunPayload(
+                requestId = requestId,
+                actionId = command.actionId,
+                voiceQuery = trimmedVoice,
+                rawCommand = trimmedRaw
+            )
+        }.getOrElse { error ->
+            container.state.updateMacRemote { current ->
+                current.copy(
+                    lastFeedback = RemoteFeedback(
+                        requestId = requestId,
+                        label = command.label,
+                        status = RemoteResultStatus.FAILED,
+                        output = error.message ?: "Invalid action request"
+                    )
+                )
+            }
+            return
+        }
+        sendTrackedRemoteRequest(requestId = requestId, label = command.label, payload = payload)
+    }
+
+    private suspend fun sendTrackedRemoteRequest(
+        requestId: String,
+        label: String,
+        payload: dev.airbridge.core.PacketPayload
+    ) {
+        container.state.updateMacRemote { current ->
+            current.copy(pendingLabels = current.pendingLabels + (requestId to label))
+        }
+        scheduleRemoteTimeout(requestId, REMOTE_INITIAL_TIMEOUT_MILLIS)
+        try {
+            sendPayload(payload)
+        } catch (error: Exception) {
+            remoteTimeouts.remove(requestId)?.cancel()
+            if (error is CancellationException) throw error
+            container.state.updateMacRemote { current ->
+                current.copy(
+                    pendingLabels = current.pendingLabels - requestId,
+                    awaitingApprovalIds = current.awaitingApprovalIds - requestId,
+                    lastFeedback = RemoteFeedback(
+                        requestId = requestId,
+                        label = label,
+                        status = RemoteResultStatus.FAILED,
+                        output = error.message ?: "Couldn't reach your Mac"
+                    )
+                )
+            }
+        }
+    }
+
+    private fun handleRemoteResult(payload: RemoteResultPayload) {
+        val requestId = payload.requestId
+        if (payload.status == RemoteResultStatus.AWAITING_APPROVAL) {
+            container.state.updateMacRemote { current ->
+                current.copy(awaitingApprovalIds = current.awaitingApprovalIds + requestId)
+            }
+            scheduleRemoteTimeout(requestId, REMOTE_APPROVAL_TIMEOUT_MILLIS)
+        } else {
+            remoteTimeouts.remove(requestId)?.cancel()
+            container.state.updateMacRemote { current ->
+                val label = current.pendingLabels[requestId] ?: "Remote command"
+                current.copy(
+                    pendingLabels = current.pendingLabels - requestId,
+                    awaitingApprovalIds = current.awaitingApprovalIds - requestId,
+                    lastFeedback = RemoteFeedback(
+                        requestId = requestId,
+                        label = label,
+                        status = payload.status,
+                        output = payload.output,
+                        exitCode = payload.exitCode
+                    )
+                )
+            }
+        }
+    }
+
+    private fun scheduleRemoteTimeout(requestId: String, delayMillis: Long) {
+        val job = scope.launch {
+            delay(delayMillis)
+            currentCoroutineContext().ensureActive()
+            val self = currentCoroutineContext()[Job]
+            if (self != null && !remoteTimeouts.remove(requestId, self)) {
+                return@launch
+            }
+            container.state.updateMacRemote { current ->
+                if (requestId !in current.pendingLabels &&
+                    requestId !in current.awaitingApprovalIds
+                ) {
+                    current
+                } else {
+                    val label = current.pendingLabels[requestId] ?: "Remote command"
+                    current.copy(
+                        pendingLabels = current.pendingLabels - requestId,
+                        awaitingApprovalIds = current.awaitingApprovalIds - requestId,
+                        lastFeedback = RemoteFeedback(
+                            requestId = requestId,
+                            label = label,
+                            status = RemoteResultStatus.FAILED,
+                            output = "Your Mac didn't answer"
+                        )
+                    )
+                }
+            }
+        }
+        remoteTimeouts.put(requestId, job)?.cancel()
     }
 
     private fun handleOpenUrl(payload: OpenUrlPayload) {
@@ -4286,6 +4471,8 @@ class AirBridgeService : Service() {
         private const val FETCH_WATCHDOG_MILLIS = 20_000L
         private const val FETCH_WATCHDOG_POLL_MILLIS = 500L
         private const val FETCH_APPROVAL_WAIT_MILLIS = 90_000L
+        private const val REMOTE_INITIAL_TIMEOUT_MILLIS = 20_000L
+        private const val REMOTE_APPROVAL_TIMEOUT_MILLIS = 90_000L
         private const val OUTBOX_LIMIT = 64
         private const val OUTBOX_CLIPBOARD_TTL_MILLIS = 2 * 60_000L
         private const val OUTBOX_NOTIFICATION_TTL_MILLIS = 10 * 60_000L

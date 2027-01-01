@@ -2,6 +2,8 @@ package dev.airbridge.app
 
 import android.net.Uri
 import dev.airbridge.core.PacketPayload
+import dev.airbridge.core.RemoteInputPayload
+import dev.airbridge.core.RemoteSystemCommand
 import java.io.File
 
 /** Work submitted by the UI, relays or share sheet and executed by [service.AirBridgeService]. */
@@ -68,4 +70,27 @@ sealed interface ServiceCommand {
         val displayName: String,
         val destinationPath: String
     ) : ServiceCommand
+
+    /** Requests the Mac's current Mac Remote capabilities and action list. */
+    data object RequestMacRemoteCapabilities : ServiceCommand
+
+    /** Sends a media, volume, brightness, lock, or sleep command to the Mac. */
+    data class SendRemoteSystemControl(
+        val command: RemoteSystemCommand,
+        val label: String
+    ) : ServiceCommand
+
+    /** Sends a trackpad, mouse, text, or key event to the Mac. */
+    data class SendRemoteInput(val payload: RemoteInputPayload) : ServiceCommand
+
+    /** Runs a configured Mac action, voice query, or raw shell command. */
+    data class RunRemoteAction(
+        val label: String,
+        val actionId: String? = null,
+        val voiceQuery: String? = null,
+        val rawCommand: String? = null
+    ) : ServiceCommand
+
+    /** Clears the most recent Mac Remote feedback card. */
+    data object ClearRemoteFeedback : ServiceCommand
 }

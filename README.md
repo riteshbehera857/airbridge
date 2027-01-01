@@ -20,6 +20,8 @@ that only ever sees encrypted traffic, or to Bluetooth LE (see
 - **AirDrop-style file transfer** between Android and macOS, with per-file verification.
 - **Ask Mac for a file**: type or say what you need on the phone, and the Mac finds it in the
   folders you allowed and sends it over (see [Ask Mac for a file](#ask-mac-for-a-file)).
+- **Mac Remote**: control media, volume, brightness, lock/sleep, trackpad & keyboard, and
+  configured Mac actions from your phone (see [Mac Remote](#mac-remote)).
 - **Notification mirroring** with quick reply and synced dismiss.
 - **Smart clipboard**: text sync, OTP detection with auto-copy, and optional background Android
   clipboard access via Shizuku or ADB.
@@ -127,6 +129,32 @@ What the phone can and can't reach:
 Searching works over any connection, including Bluetooth LE; the file itself is sent over the LAN
 or the relay. Voice input uses the phone's own speech recognizer; if none is installed, the mic
 button is hidden. The packets are defined in [PROTOCOL.md](PROTOCOL.md) §6.20–6.23.
+
+## Mac Remote
+
+Turn your Android phone into a quiet remote for your Mac from the **Remote** tab.
+
+- **Quick Controls**: play/pause, previous/next track, mute, volume, brightness, lock screen, and
+  sleep Mac.
+- **Trackpad & Keyboard**: single-finger cursor movement, tap/double-tap to click, two-finger
+  scroll and right-click, drag lock, sensitivity toggle, common macOS shortcut chips (`⌘C`, `⌘V`,
+  `⌘Tab`, `⌘Space`, `Esc`, arrows, return, delete), and text typing.
+- **Run Actions**: trigger allowlisted Shortcuts, apps, or scripts by tap or voice query, with
+  optional exit code and monospace output feedback.
+
+On macOS, **Trackpad**, **Keyboard**, and **Media/Brightness** keys require Accessibility
+permission (System Settings → Privacy & Security → Accessibility); **Volume** and **Actions** work
+without it.
+
+Safety defaults:
+
+- Mac Remote is **off by default** until enabled in AirBridge Settings on your Mac.
+- Destructive or sensitive operations (and raw shell commands, which are also off by default) can
+  require **approval on the Mac** before running.
+- Input and selected actions can be restricted to **LAN-only** so they never traverse a relay or
+  Bluetooth LE link.
+
+The packets are defined in [PROTOCOL.md](PROTOCOL.md) §6.24–6.29.
 
 ## Prerequisites
 
