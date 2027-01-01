@@ -43,6 +43,8 @@ final class AppController: ObservableObject {
         static let remoteFileSearchEnabled = "remoteFileSearchEnabled"
         static let remoteFetchRequiresApproval = "remoteFetchRequiresApproval"
         static let searchableDirectories = "searchableDirectories"
+        static let fullStorageAccessEnabled = "fullStorageAccessEnabled"
+        static let storageWriteEnabled = "storageWriteEnabled"
     }
 
     private static let missingRelayURLError = "Set a Relay URL in Settings first"
@@ -222,6 +224,14 @@ final class AppController: ObservableObject {
         }
     }
 
+    @Published var fullStorageAccessEnabled: Bool {
+        didSet { defaults.set(fullStorageAccessEnabled, forKey: PreferenceKey.fullStorageAccessEnabled) }
+    }
+
+    @Published var storageWriteEnabled: Bool {
+        didSet { defaults.set(storageWriteEnabled, forKey: PreferenceKey.storageWriteEnabled) }
+    }
+
     // MARK: Fixed dependencies
 
     let identity: DeviceIdentity
@@ -252,6 +262,7 @@ final class AppController: ObservableObject {
     private var pendingPairConnection: TLSConnection?
     private var pendingPairToken: String?
     private var pendingOffers: [UUID: FileOfferPayload] = [:]
+    private var transferDestinationDirectories: [UUID: URL] = [:]
     private var outgoingResponses: [UUID: OutgoingResponse] = [:]
     private var outgoingPendingFiles: [UUID: Set<UUID>] = [:]
     private var relayOfferedTransfers: Set<UUID> = []
@@ -355,6 +366,10 @@ final class AppController: ObservableObject {
             defaults.object(forKey: PreferenceKey.remoteFileSearchEnabled) as? Bool ?? true
         self.remoteFetchRequiresApproval =
             defaults.object(forKey: PreferenceKey.remoteFetchRequiresApproval) as? Bool ?? false
+        self.fullStorageAccessEnabled =
+            defaults.object(forKey: PreferenceKey.fullStorageAccessEnabled) as? Bool ?? true
+        self.storageWriteEnabled =
+            defaults.object(forKey: PreferenceKey.storageWriteEnabled) as? Bool ?? true
         if let storedSearchableDirectories = defaults.stringArray(
             forKey: PreferenceKey.searchableDirectories
         ) {
@@ -955,6 +970,16 @@ final class AppController: ObservableObject {
             break
         case .fileFetchRequest(let request):
             await handleFileFetchRequest(request)
+        case .fsListRequest(let request):
+            handleFsListRequest(request)
+        case .fsListResponse:
+            break
+        case .fsReadRequest(let request):
+            await handleFsReadRequest(request, reply: reply)
+        case .fsMkdirRequest(let request):
+            await handleFsMkdirRequest(request, reply: reply)
+        case .fsOpResponse:
+            break
         case .pairRequest:
             try await reply(
                 ControlEnvelope(payload: .pairReject(PairRejectPayload(reason: .busy)))
@@ -1138,6 +1163,157 @@ final class AppController: ObservableObject {
         fetchApprovalTimeouts.removeAll()
         pendingFetchApprovals.removeAll()
         fetchApprovalHUD.hide()
+    }
+
+    // MARK: Full Mac file storage access
+
+    func openFullDiskAccessSettings() {
+        if let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+        ) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func makeStorageEngine() -> MacStorageEngine {
+        MacStorageEngine(
+            fullStorageAccess: fullStorageAccessEnabled,
+            homeDirectory: FileManager.default.homeDirectoryForCurrentUser,
+            customDirectories: searchableDirectories,
+            writable: storageWriteEnabled
+        )
+    }
+
+    private func handleFsListRequest(_ request: FsListRequestPayload) {
+        if !fullStorageAccessEnabled && !remoteFileSearchEnabled {
+            let response = FsListResponsePayload(
+                requestId: request.requestId,
+                path: request.path ?? "",
+                entries: [],
+                writable: false,
+                error: "Mac storage access is disabled"
+            )
+            Task { [weak self] in
+                try? await self?.send(.fsListResponse(response))
+            }
+            return
+        }
+
+        let engine = makeStorageEngine()
+        let path = request.path
+        let includeHidden = request.includeHidden ?? false
+        let requestId = request.requestId
+        Task { [weak self] in
+            let response = await Task.detached(priority: .userInitiated) {
+                do {
+                    let listing = try engine.list(path: path, includeHidden: includeHidden)
+                    return FsListResponsePayload(
+                        requestId: requestId,
+                        path: listing.path,
+                        entries: listing.entries,
+                        writable: listing.writable
+                    )
+                } catch {
+                    return FsListResponsePayload(
+                        requestId: requestId,
+                        path: path ?? "",
+                        entries: [],
+                        writable: false,
+                        error: Self.relayErrorText(error.localizedDescription)
+                    )
+                }
+            }.value
+            try? await self?.send(.fsListResponse(response))
+        }
+    }
+
+    private func handleFsReadRequest(
+        _ request: FsReadRequestPayload,
+        reply: (ControlEnvelope) async throws -> Void
+    ) async {
+        guard fullStorageAccessEnabled || remoteFileSearchEnabled else {
+            try? await reply(ControlEnvelope(payload: .fsOpResponse(FsOpResponsePayload(
+                requestId: request.requestId,
+                ok: false,
+                error: "Mac storage access is disabled"
+            ))))
+            return
+        }
+
+        let engine = makeStorageEngine()
+        let fileURL: URL
+        do {
+            fileURL = try engine.resolveReadableFile(path: request.path)
+        } catch {
+            try? await reply(ControlEnvelope(payload: .fsOpResponse(FsOpResponsePayload(
+                requestId: request.requestId,
+                ok: false,
+                error: Self.relayErrorText(error.localizedDescription)
+            ))))
+            return
+        }
+
+        sendFiles([fileURL], transferId: request.transferId, purpose: .storageFetch)
+    }
+
+    private func handleFsMkdirRequest(
+        _ request: FsMkdirRequestPayload,
+        reply: (ControlEnvelope) async throws -> Void
+    ) async {
+        guard storageWriteEnabled else {
+            try? await reply(ControlEnvelope(payload: .fsOpResponse(FsOpResponsePayload(
+                requestId: request.requestId,
+                ok: false,
+                error: "Write access is disabled on this Mac"
+            ))))
+            return
+        }
+        guard fullStorageAccessEnabled || remoteFileSearchEnabled else {
+            try? await reply(ControlEnvelope(payload: .fsOpResponse(FsOpResponsePayload(
+                requestId: request.requestId,
+                ok: false,
+                error: "Mac storage access is disabled"
+            ))))
+            return
+        }
+
+        let engine = makeStorageEngine()
+        let parentPath = request.parentPath
+        let name = request.name
+        let requestId = request.requestId
+        let response = await Task.detached(priority: .userInitiated) {
+            do {
+                let entry = try engine.createDirectory(parentPath: parentPath, name: name)
+                return FsOpResponsePayload(requestId: requestId, ok: true, entry: entry)
+            } catch {
+                return FsOpResponsePayload(
+                    requestId: requestId,
+                    ok: false,
+                    error: Self.relayErrorText(error.localizedDescription)
+                )
+            }
+        }.value
+        try? await reply(ControlEnvelope(payload: .fsOpResponse(response)))
+    }
+
+    private func moveOrCopyToDestination(
+        _ sourceURL: URL,
+        fileName: String,
+        directory: URL
+    ) -> URL {
+        let sanitized = FilenameSanitizer.sanitize(fileName)
+        let destination = FilenameSanitizer.availableURL(for: sanitized, in: directory)
+        let fm = FileManager.default
+        do {
+            try fm.moveItem(at: sourceURL, to: destination)
+            return destination
+        } catch {
+            if (try? fm.copyItem(at: sourceURL, to: destination)) != nil {
+                try? fm.removeItem(at: sourceURL)
+                return destination
+            }
+            return sourceURL
+        }
     }
 
     private func send(_ payload: PacketPayload) async throws {
@@ -2441,12 +2617,20 @@ final class AppController: ObservableObject {
         return nil
     }
 
-    func sendFiles(_ urls: [URL]) {
+    func sendFiles(
+        _ urls: [URL],
+        transferId: UUID = UUID(),
+        purpose: FileTransferPurpose = .file
+    ) {
         guard !urls.isEmpty else { return }
-        Task { await self.sendFilesTask(urls) }
+        Task { await self.sendFilesTask(urls, transferId: transferId, purpose: purpose) }
     }
 
-    private func sendFilesTask(_ urls: [URL]) async {
+    private func sendFilesTask(
+        _ urls: [URL],
+        transferId: UUID = UUID(),
+        purpose: FileTransferPurpose = .file
+    ) async {
         var files: [OfferedFile] = []
         var urlByFileId: [UUID: URL] = [:]
 
@@ -2471,7 +2655,6 @@ final class AppController: ObservableObject {
             return
         }
 
-        let transferId = UUID()
         let title = files.count == 1 ? files[0].name : "\(files.count) files"
         let totalBytes = files.reduce(Int64(0)) { $0 + $1.size }
         upsertTransfer(
@@ -2505,7 +2688,8 @@ final class AppController: ObservableObject {
                         transferId: transferId,
                         files: files,
                         urlByFileId: urlByFileId,
-                        totalBytes: totalBytes
+                        totalBytes: totalBytes,
+                        purpose: purpose
                     )
                     return
                 } catch is CancellationError {
@@ -2561,7 +2745,8 @@ final class AppController: ObservableObject {
         transferId: UUID,
         files: [OfferedFile],
         urlByFileId: [UUID: URL],
-        totalBytes: Int64
+        totalBytes: Int64,
+        purpose: FileTransferPurpose = .file
     ) async throws {
         switch transportMode {
         case .auto:
@@ -2571,7 +2756,8 @@ final class AppController: ObservableObject {
                     transferId: transferId,
                     files: files,
                     urlByFileId: urlByFileId,
-                    totalBytes: totalBytes
+                    totalBytes: totalBytes,
+                    purpose: purpose
                 )
             } else if let relay = relayTransport, await relay.isConnected {
                 try await sendFilesOverRelay(
@@ -2579,7 +2765,8 @@ final class AppController: ObservableObject {
                     transferId: transferId,
                     files: files,
                     urlByFileId: urlByFileId,
-                    totalBytes: totalBytes
+                    totalBytes: totalBytes,
+                    purpose: purpose
                 )
             } else if bleTransport?.isConnected == true {
                 throw AppError.transferRejected("File transfer requires Wi-Fi or Relay")
@@ -2595,7 +2782,8 @@ final class AppController: ObservableObject {
                 transferId: transferId,
                 files: files,
                 urlByFileId: urlByFileId,
-                totalBytes: totalBytes
+                totalBytes: totalBytes,
+                purpose: purpose
             )
         case .relay:
             guard let relay = relayTransport, await relay.isConnected else {
@@ -2606,7 +2794,8 @@ final class AppController: ObservableObject {
                 transferId: transferId,
                 files: files,
                 urlByFileId: urlByFileId,
-                totalBytes: totalBytes
+                totalBytes: totalBytes,
+                purpose: purpose
             )
         case .bluetooth:
             if bleTransport?.isConnected == true {
@@ -3092,11 +3281,25 @@ final class AppController: ObservableObject {
 
             guard let completed else { return }
 
+            let finalURL: URL
+            if let destinationDirectory = transferDestinationDirectories[completed.transferId] {
+                let offeredName = pendingOffers[completed.transferId]?.files
+                    .first(where: { $0.fileId == completed.fileId })?.name
+                    ?? completed.url.lastPathComponent
+                finalURL = moveOrCopyToDestination(
+                    completed.url,
+                    fileName: offeredName,
+                    directory: destinationDirectory
+                )
+            } else {
+                finalURL = completed.url
+            }
+
             var didComplete = false
             var completedTitle = ""
             updateTransfer(completed.transferId) { item in
                 item.filesDone += 1
-                item.localURL = completed.url
+                item.localURL = finalURL
                 if item.filesDone >= item.filesTotal {
                     item.state = .completed
                     item.bytesTransferred = item.totalBytes > 0 ? item.totalBytes : cumulativeBytes
@@ -3111,7 +3314,7 @@ final class AppController: ObservableObject {
                 notificationBridge.postFileReceived(
                     transferId: completed.transferId,
                     title: completedTitle,
-                    fileURL: completed.url
+                    fileURL: finalURL
                 )
             }
             if let relay = relayTransport {
@@ -3143,6 +3346,7 @@ final class AppController: ObservableObject {
                 )
             }
             pendingOffers[chunk.transferId] = nil
+            transferDestinationDirectories[chunk.transferId] = nil
             relayIncomingBytes[chunk.transferId] = nil
             lastProgressUpdateAt[chunk.transferId] = nil
             relayFileReceiver.unregisterOffer(transferId: chunk.transferId)
@@ -3158,6 +3362,7 @@ final class AppController: ObservableObject {
               item.filesDone >= offer.files.count
         else { return }
         pendingOffers[transferId] = nil
+        transferDestinationDirectories[transferId] = nil
         relayIncomingBytes[transferId] = nil
         lastProgressUpdateAt[transferId] = nil
         fileTransferService.unregisterOffer(transferId: transferId)
@@ -3167,7 +3372,7 @@ final class AppController: ObservableObject {
     }
 
     /// `file_complete.error` is capped at 256 UTF-8 bytes by the protocol.
-    private static func relayErrorText(_ text: String) -> String {
+    nonisolated private static func relayErrorText(_ text: String) -> String {
         let maxBytes = 256
         var result = ""
         var used = 0
@@ -3259,6 +3464,25 @@ final class AppController: ObservableObject {
                 throw error
             }
             return
+        }
+
+        if let destinationPath = offer.destinationPath {
+            guard storageWriteEnabled,
+                  let resolvedDir = try? makeStorageEngine().resolveWritableDirectory(
+                      path: destinationPath
+                  )
+            else {
+                try? await sendFileResponse(
+                    ControlEnvelope(payload: .fileReject(FileRejectPayload(
+                        transferId: offer.transferId,
+                        reason: .declined
+                    ))),
+                    transferId: offer.transferId
+                )
+                relayOfferedTransfers.remove(offer.transferId)
+                return
+            }
+            transferDestinationDirectories[offer.transferId] = resolvedDir
         }
 
         pendingOffers[offer.transferId] = offer
@@ -3362,6 +3586,7 @@ final class AppController: ObservableObject {
             self.relayFileReceiver.abort(transferId: id)
             self.relayOfferedTransfers.remove(id)
             self.pendingOffers[id] = nil
+            self.transferDestinationDirectories[id] = nil
             self.relayIncomingBytes[id] = nil
             self.lanIncomingBytes[id] = nil
             self.lastProgressUpdateAt[id] = nil
@@ -3412,6 +3637,7 @@ final class AppController: ObservableObject {
             }
         }
         pendingOffers[id] = nil
+        transferDestinationDirectories[id] = nil
         relayIncomingBytes[id] = nil
         lanIncomingBytes[id] = nil
         lanOutgoingBytes[id] = nil
@@ -3539,11 +3765,25 @@ final class AppController: ObservableObject {
                 force: true
             )
 
+            let finalURL: URL
+            if let destinationDirectory = transferDestinationDirectories[received.transferId] {
+                let offeredName = pendingOffers[received.transferId]?.files
+                    .first(where: { $0.fileId == received.fileId })?.name
+                    ?? received.url.lastPathComponent
+                finalURL = moveOrCopyToDestination(
+                    received.url,
+                    fileName: offeredName,
+                    directory: destinationDirectory
+                )
+            } else {
+                finalURL = received.url
+            }
+
             var didComplete = false
             var completedTitle = ""
             updateTransfer(received.transferId) { item in
                 item.filesDone += 1
-                item.localURL = received.url
+                item.localURL = finalURL
                 if item.filesDone >= item.filesTotal {
                     item.state = .completed
                     item.bytesTransferred = item.totalBytes > 0 ? item.totalBytes : cumulativeBytes
@@ -3558,7 +3798,7 @@ final class AppController: ObservableObject {
                 notificationBridge.postFileReceived(
                     transferId: received.transferId,
                     title: completedTitle,
-                    fileURL: received.url
+                    fileURL: finalURL
                 )
             }
             try? await send(.fileComplete(FileCompletePayload(
@@ -3572,6 +3812,7 @@ final class AppController: ObservableObject {
                (transfers.first(where: { $0.id == received.transferId })?.filesDone ?? 0)
                    >= offer.files.count {
                 pendingOffers[received.transferId] = nil
+                transferDestinationDirectories[received.transferId] = nil
                 lanIncomingBytes[received.transferId] = nil
                 fileTransferService.unregisterOffer(transferId: received.transferId)
                 relayFileReceiver.unregisterOffer(transferId: received.transferId)

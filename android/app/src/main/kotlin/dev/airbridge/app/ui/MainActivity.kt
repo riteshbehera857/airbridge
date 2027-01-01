@@ -13,8 +13,10 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.HorizontalDivider
@@ -119,6 +121,19 @@ class MainActivity : ComponentActivity() {
                                             label = { Text("Home") },
                                             colors = navItemColors
                                         )
+                                        val filesSelected = destination == DESTINATION_FILES
+                                        NavigationBarItem(
+                                            selected = filesSelected,
+                                            onClick = { destination = DESTINATION_FILES },
+                                            icon = {
+                                                Icon(
+                                                    if (filesSelected) Icons.Filled.Folder else Icons.Outlined.Folder,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            label = { Text("Files") },
+                                            colors = navItemColors
+                                        )
                                         val settingsSelected = destination == DESTINATION_SETTINGS
                                         NavigationBarItem(
                                             selected = settingsSelected,
@@ -155,6 +170,12 @@ class MainActivity : ComponentActivity() {
                                         onShowMessage = showMessage
                                     )
 
+                                    DESTINATION_FILES -> MacStorageScreen(
+                                        container = container,
+                                        modifier = Modifier.padding(padding),
+                                        onShowMessage = showMessage
+                                    )
+
                                     else -> SettingsScreen(
                                         container = container,
                                         modifier = Modifier.padding(padding),
@@ -171,6 +192,7 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val DESTINATION_HOME = "home"
+        const val DESTINATION_FILES = "files"
         const val DESTINATION_SETTINGS = "settings"
     }
 }

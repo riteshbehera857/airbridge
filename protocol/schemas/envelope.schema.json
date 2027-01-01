@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://airbridge.dev/protocol/v1/envelope.schema.json",
   "title": "AirBridge Control Envelope v1",
-  "description": "Schema for the AirBridge Wire Protocol v1 control envelope and all 23 payload types. See PROTOCOL.md.",
+  "description": "Schema for the AirBridge Wire Protocol v1 control envelope and all 28 payload types. See PROTOCOL.md.",
   "type": "object",
   "required": ["v", "id", "ts", "type", "payload"],
   "additionalProperties": false,
@@ -43,7 +43,12 @@
         "file_search_request",
         "file_search_results",
         "file_fetch_request",
-        "file_fetch_status"
+        "file_fetch_status",
+        "fs_list_request",
+        "fs_list_response",
+        "fs_read_request",
+        "fs_mkdir_request",
+        "fs_op_response"
       ]
     },
     "payload": {
@@ -189,6 +194,36 @@
           "properties": {
             "type": { "const": "file_fetch_status" },
             "payload": { "$ref": "#/$defs/file_fetch_status" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "fs_list_request" },
+            "payload": { "$ref": "#/$defs/fs_list_request" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "fs_list_response" },
+            "payload": { "$ref": "#/$defs/fs_list_response" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "fs_read_request" },
+            "payload": { "$ref": "#/$defs/fs_read_request" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "fs_mkdir_request" },
+            "payload": { "$ref": "#/$defs/fs_mkdir_request" }
+          }
+        },
+        {
+          "properties": {
+            "type": { "const": "fs_op_response" },
+            "payload": { "$ref": "#/$defs/fs_op_response" }
           }
         }
       ]
@@ -424,7 +459,12 @@
         },
         "purpose": {
           "type": "string",
-          "enum": ["file", "clipboard_image", "camera_capture"]
+          "enum": ["file", "clipboard_image", "camera_capture", "storage_fetch"]
+        },
+        "destinationPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
         }
       }
     },
@@ -627,6 +667,130 @@
         "status": {
           "type": "string",
           "enum": ["awaiting_approval", "denied", "unavailable"]
+        }
+      }
+    },
+    "fs_entry": {
+      "type": "object",
+      "required": ["path", "name", "isDirectory", "size", "modifiedAt"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "isDirectory": { "type": "boolean" },
+        "size": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "modifiedAt": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "mime": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "childCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "fs_list_request": {
+      "type": "object",
+      "required": ["requestId"],
+      "additionalProperties": false,
+      "properties": {
+        "requestId": { "$ref": "#/$defs/uuid" },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "includeHidden": { "type": "boolean" }
+      }
+    },
+    "fs_list_response": {
+      "type": "object",
+      "required": ["requestId", "path", "entries", "writable"],
+      "additionalProperties": false,
+      "properties": {
+        "requestId": { "$ref": "#/$defs/uuid" },
+        "path": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1024
+        },
+        "entries": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 500,
+          "items": { "$ref": "#/$defs/fs_entry" }
+        },
+        "writable": { "type": "boolean" },
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      }
+    },
+    "fs_read_request": {
+      "type": "object",
+      "required": ["requestId", "path", "transferId"],
+      "additionalProperties": false,
+      "properties": {
+        "requestId": { "$ref": "#/$defs/uuid" },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "transferId": { "$ref": "#/$defs/uuid" }
+      }
+    },
+    "fs_mkdir_request": {
+      "type": "object",
+      "required": ["requestId", "parentPath", "name"],
+      "additionalProperties": false,
+      "properties": {
+        "requestId": { "$ref": "#/$defs/uuid" },
+        "parentPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        }
+      }
+    },
+    "fs_op_response": {
+      "type": "object",
+      "required": ["requestId", "ok"],
+      "additionalProperties": false,
+      "properties": {
+        "requestId": { "$ref": "#/$defs/uuid" },
+        "ok": { "type": "boolean" },
+        "entry": { "$ref": "#/$defs/fs_entry" },
+        "error": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
         }
       }
     }

@@ -86,7 +86,7 @@ class GoldenVectorTest {
     fun controlPacketVectors() {
         val file = load(ControlVectorFile.serializer(), "control_packets.json")
         assertEquals(1, file.protocolVersion)
-        assertEquals(23, file.vectors.size)
+        assertEquals(28, file.vectors.size)
         assertEquals(
             PacketType.entries.toSet(),
             file.vectors.map { it.envelope.type }.toSet(),
@@ -570,6 +570,211 @@ class GoldenVectorTest {
             """{"v":1,"id":"00000000-0000-4000-8000-000000000013","ts":1797465600013,"type":"file_offer","payload":{"transferId":"$transferId","files":$filesJson,"purpose":"clipboard_image","extra":true}}"""
         assertThrows<ProtocolException> { ControlEnvelope.decode(extraField) }
         assertThrows<ProtocolException> { vectorJson.decodeFromString(ControlEnvelope.serializer(), extraField) }
+    }
+
+    @Test
+    fun fileOfferDestinationPathAndStorageFetchValidation() {
+        val transferId = "6f9d2a4e-8b1c-4e7a-9d3f-2c5b8a1e4f60"
+        val file = OfferedFile(
+            fileId = "b2e4c6a8-1d3f-4b5a-8c7e-9f0a1b2c3d4e",
+            name = "Report.pdf",
+            size = 1024,
+            sha256 = "58fcf806ef186ad5be047b0519b0561964141e1c3b385e7ef8aa5c52d0d19dac"
+        )
+        val filesJson = """[{"fileId":"${file.fileId}","name":"${file.name}","size":${file.size},"sha256":"${file.sha256}"}]"""
+
+        val bareOffer = FileOfferPayload(transferId = transferId, files = listOf(file))
+        val bareJson = Json.encodeToString(FileOfferPayload.serializer(), bareOffer)
+        assertFalse(bareJson.contains("purpose"), "default purpose must be omitted: $bareJson")
+        assertFalse(bareJson.contains("destinationPath"), "null destinationPath must be omitted: $bareJson")
+
+        val storageFetch = FileOfferPayload(
+            transferId = transferId,
+            files = listOf(file),
+            purpose = FileTransferPurpose.STORAGE_FETCH
+        )
+        val storageFetchJson = Json.encodeToString(FileOfferPayload.serializer(), storageFetch)
+        assertTrue(storageFetchJson.contains(""""purpose":"storage_fetch""""))
+        assertEquals(storageFetch, Json.decodeFromString(FileOfferPayload.serializer(), storageFetchJson))
+        assertEquals(storageFetch, vectorJson.decodeFromString(FileOfferPayload.serializer(), storageFetchJson))
+
+        val uploadOffer = FileOfferPayload(
+            transferId = transferId,
+            files = listOf(file),
+            destinationPath = "home/Documents"
+        )
+        val uploadJson = Json.encodeToString(FileOfferPayload.serializer(), uploadOffer)
+        assertTrue(uploadJson.contains(""""destinationPath":"home/Documents""""))
+        assertFalse(uploadJson.contains("purpose"))
+        assertEquals(uploadOffer, Json.decodeFromString(FileOfferPayload.serializer(), uploadJson))
+
+        val boundary1024 = "a".repeat(1024)
+        assertEquals(boundary1024, FileOfferPayload(transferId, listOf(file), destinationPath = boundary1024).destinationPath)
+
+        val tooLong1025 = "a".repeat(1025)
+        assertThrows<ProtocolException> { FileOfferPayload(transferId, listOf(file), destinationPath = tooLong1025) }
+        val multiByte1025 = "\u00e9".repeat(512) + "a"
+        assertEquals(1025, multiByte1025.toByteArray(Charsets.UTF_8).size)
+        assertThrows<ProtocolException> { FileOfferPayload(transferId, listOf(file), destinationPath = multiByte1025) }
+        assertThrows<ProtocolException> { FileOfferPayload(transferId, listOf(file), destinationPath = "") }
+
+        val invalidOffers = listOf(
+            """{"transferId":"$transferId","files":$filesJson,"destinationPath":null}""",
+            """{"transferId":"$transferId","files":$filesJson,"destinationPath":""}""",
+            """{"transferId":"$transferId","files":$filesJson,"destinationPath":123}""",
+            """{"transferId":"$transferId","files":$filesJson,"purpose":"storage_fetch","extra":true}"""
+        )
+        for (raw in invalidOffers) {
+            assertThrows<ProtocolException>("expected reject for $raw") {
+                Json.decodeFromString(FileOfferPayload.serializer(), raw)
+            }
+            assertThrows<ProtocolException>("expected reject with ignoreUnknownKeys for $raw") {
+                vectorJson.decodeFromString(FileOfferPayload.serializer(), raw)
+            }
+        }
+    }
+
+    @Test
+    fun fsStoragePayloadsValidation() {
+        val requestId = "22222222-aaaa-4bbb-8ccc-333333333333"
+        val uppercaseId = requestId.uppercase()
+        val transferId = "33333333-aaaa-4bbb-8ccc-555555555555"
+
+        // fs_list_request
+        val listRoot = FsListRequestPayload(requestId = requestId)
+        val listRootJson = Json.encodeToString(FsListRequestPayload.serializer(), listRoot)
+        assertFalse(listRootJson.contains("path"))
+        assertFalse(listRootJson.contains("includeHidden"))
+        assertEquals(listRoot, Json.decodeFromString(FsListRequestPayload.serializer(), listRootJson))
+
+        val listDir = FsListRequestPayload(requestId = requestId, path = "home/Documents", includeHidden = true)
+        val listDirJson = Json.encodeToString(FsListRequestPayload.serializer(), listDir)
+        assertEquals(listDir, Json.decodeFromString(FsListRequestPayload.serializer(), listDirJson))
+        assertEquals(listDir, vectorJson.decodeFromString(FsListRequestPayload.serializer(), listDirJson))
+
+        val invalidListRequests = listOf(
+            """{"requestId":"$uppercaseId"}""",
+            """{"requestId":"$requestId","path":null}""",
+            """{"requestId":"$requestId","path":""}""",
+            """{"requestId":"$requestId","includeHidden":null}""",
+            """{"requestId":"$requestId","includeHidden":"true"}""",
+            """{"requestId":"$requestId","extra":1}"""
+        )
+        for (raw in invalidListRequests) {
+            assertThrows<ProtocolException>("expected reject for $raw") {
+                vectorJson.decodeFromString(FsListRequestPayload.serializer(), raw)
+            }
+        }
+
+        // fs_list_response
+        val entry = FsEntry(
+            path = "home/Documents/Report.pdf",
+            name = "Report.pdf",
+            isDirectory = false,
+            size = 102400,
+            modifiedAt = 1797400000000,
+            mime = "application/pdf",
+            childCount = null
+        )
+        val bareEntry = FsEntry(
+            path = "home/Documents",
+            name = "Documents",
+            isDirectory = true,
+            size = 0,
+            modifiedAt = 1797400000000,
+            childCount = 12
+        )
+        val listResp = FsListResponsePayload(
+            requestId = requestId,
+            path = "home/Documents",
+            entries = listOf(entry, bareEntry),
+            writable = true
+        )
+        val listRespJson = Json.encodeToString(FsListResponsePayload.serializer(), listResp)
+        assertFalse(listRespJson.contains("\"error\""))
+        assertFalse(listRespJson.contains("\"childCount\":null"))
+        assertFalse(listRespJson.contains("\"mime\":null"))
+        assertEquals(listResp, Json.decodeFromString(FsListResponsePayload.serializer(), listRespJson))
+
+        val rootResp = FsListResponsePayload(
+            requestId = requestId,
+            path = "",
+            entries = emptyList(),
+            writable = false,
+            error = "offline"
+        )
+        val rootRespJson = Json.encodeToString(FsListResponsePayload.serializer(), rootResp)
+        assertEquals(rootResp, Json.decodeFromString(FsListResponsePayload.serializer(), rootRespJson))
+
+        assertThrows<ProtocolException> {
+            FsListResponsePayload(requestId, "home", List(501) { entry }, true)
+        }
+        val invalidListResponses = listOf(
+            """{"requestId":"$uppercaseId","path":"","entries":[],"writable":false}""",
+            """{"requestId":"$requestId","path":"","entries":[],"writable":"true"}""",
+            """{"requestId":"$requestId","path":"","entries":[],"writable":false,"error":null}""",
+            """{"requestId":"$requestId","path":"","entries":[],"writable":false,"extra":true}""",
+            """{"requestId":"$requestId","path":"","entries":[{"path":"home","name":"Home","isDirectory":true,"size":0,"modifiedAt":1,"mime":null}],"writable":false}""",
+            """{"requestId":"$requestId","path":"","entries":[{"path":"home","name":"Home","isDirectory":true,"size":0,"modifiedAt":1,"childCount":null}],"writable":false}""",
+            """{"requestId":"$requestId","path":"","entries":[{"path":"home","name":"Home","isDirectory":true,"size":0,"modifiedAt":1,"extra":1}],"writable":false}"""
+        )
+        for (raw in invalidListResponses) {
+            assertThrows<ProtocolException>("expected reject for $raw") {
+                vectorJson.decodeFromString(FsListResponsePayload.serializer(), raw)
+            }
+        }
+
+        // fs_read_request
+        val readReq = FsReadRequestPayload(requestId, "home/Documents/Report.pdf", transferId)
+        val readReqJson = Json.encodeToString(FsReadRequestPayload.serializer(), readReq)
+        assertEquals(readReq, Json.decodeFromString(FsReadRequestPayload.serializer(), readReqJson))
+        assertThrows<ProtocolException> { FsReadRequestPayload(uppercaseId, "home/a", transferId) }
+        assertThrows<ProtocolException> { FsReadRequestPayload(requestId, "", transferId) }
+        assertThrows<ProtocolException> { FsReadRequestPayload(requestId, "home/a", transferId.uppercase()) }
+        assertThrows<ProtocolException> {
+            vectorJson.decodeFromString(
+                FsReadRequestPayload.serializer(),
+                """{"requestId":"$requestId","path":"home/a","transferId":"$transferId","extra":1}"""
+            )
+        }
+
+        // fs_mkdir_request
+        val mkdirReq = FsMkdirRequestPayload(requestId, "home/Documents", "Receipts")
+        val mkdirReqJson = Json.encodeToString(FsMkdirRequestPayload.serializer(), mkdirReq)
+        assertEquals(mkdirReq, Json.decodeFromString(FsMkdirRequestPayload.serializer(), mkdirReqJson))
+        assertThrows<ProtocolException> { FsMkdirRequestPayload(uppercaseId, "home/Documents", "Receipts") }
+        assertThrows<ProtocolException> { FsMkdirRequestPayload(requestId, "", "Receipts") }
+        assertThrows<ProtocolException> { FsMkdirRequestPayload(requestId, "home/Documents", "") }
+        assertThrows<ProtocolException> {
+            vectorJson.decodeFromString(
+                FsMkdirRequestPayload.serializer(),
+                """{"requestId":"$requestId","parentPath":"home/Documents","name":"Receipts","extra":1}"""
+            )
+        }
+
+        // fs_op_response
+        val opOk = FsOpResponsePayload(requestId = requestId, ok = true, entry = bareEntry)
+        val opOkJson = Json.encodeToString(FsOpResponsePayload.serializer(), opOk)
+        assertFalse(opOkJson.contains("\"error\""))
+        assertEquals(opOk, Json.decodeFromString(FsOpResponsePayload.serializer(), opOkJson))
+
+        val opErr = FsOpResponsePayload(requestId = requestId, ok = false, error = "permission_denied")
+        val opErrJson = Json.encodeToString(FsOpResponsePayload.serializer(), opErr)
+        assertFalse(opErrJson.contains("\"entry\""))
+        assertEquals(opErr, Json.decodeFromString(FsOpResponsePayload.serializer(), opErrJson))
+
+        val invalidOpResponses = listOf(
+            """{"requestId":"$uppercaseId","ok":true}""",
+            """{"requestId":"$requestId","ok":"true"}""",
+            """{"requestId":"$requestId","ok":true,"entry":null}""",
+            """{"requestId":"$requestId","ok":false,"error":null}""",
+            """{"requestId":"$requestId","ok":true,"extra":1}"""
+        )
+        for (raw in invalidOpResponses) {
+            assertThrows<ProtocolException>("expected reject for $raw") {
+                vectorJson.decodeFromString(FsOpResponsePayload.serializer(), raw)
+            }
+        }
     }
 
     @Test

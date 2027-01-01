@@ -377,6 +377,101 @@
         }
       },
       "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000023\",\"payload\":{\"resultId\":\"11111111-aaaa-4bbb-8ccc-222222222222\",\"status\":\"awaiting_approval\"},\"ts\":1797465600023,\"type\":\"file_fetch_status\",\"v\":1}"
+    },
+    {
+      "name": "fs_list_request",
+      "type": "fs_list_request",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000024",
+        "ts": 1797465600024,
+        "type": "fs_list_request",
+        "payload": {
+          "path": "home/Documents",
+          "requestId": "22222222-aaaa-4bbb-8ccc-333333333333"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000024\",\"payload\":{\"path\":\"home/Documents\",\"requestId\":\"22222222-aaaa-4bbb-8ccc-333333333333\"},\"ts\":1797465600024,\"type\":\"fs_list_request\",\"v\":1}"
+    },
+    {
+      "name": "fs_list_response",
+      "type": "fs_list_response",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000025",
+        "ts": 1797465600025,
+        "type": "fs_list_response",
+        "payload": {
+          "entries": [
+            {
+              "isDirectory": false,
+              "mime": "application/pdf",
+              "modifiedAt": 1797400000000,
+              "name": "Report.pdf",
+              "path": "home/Documents/Report.pdf",
+              "size": 102400
+            }
+          ],
+          "path": "home/Documents",
+          "requestId": "22222222-aaaa-4bbb-8ccc-333333333333",
+          "writable": true
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000025\",\"payload\":{\"entries\":[{\"isDirectory\":false,\"mime\":\"application/pdf\",\"modifiedAt\":1797400000000,\"name\":\"Report.pdf\",\"path\":\"home/Documents/Report.pdf\",\"size\":102400}],\"path\":\"home/Documents\",\"requestId\":\"22222222-aaaa-4bbb-8ccc-333333333333\",\"writable\":true},\"ts\":1797465600025,\"type\":\"fs_list_response\",\"v\":1}"
+    },
+    {
+      "name": "fs_read_request",
+      "type": "fs_read_request",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000026",
+        "ts": 1797465600026,
+        "type": "fs_read_request",
+        "payload": {
+          "path": "home/Documents/Report.pdf",
+          "requestId": "22222222-aaaa-4bbb-8ccc-444444444444",
+          "transferId": "33333333-aaaa-4bbb-8ccc-555555555555"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000026\",\"payload\":{\"path\":\"home/Documents/Report.pdf\",\"requestId\":\"22222222-aaaa-4bbb-8ccc-444444444444\",\"transferId\":\"33333333-aaaa-4bbb-8ccc-555555555555\"},\"ts\":1797465600026,\"type\":\"fs_read_request\",\"v\":1}"
+    },
+    {
+      "name": "fs_mkdir_request",
+      "type": "fs_mkdir_request",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000027",
+        "ts": 1797465600027,
+        "type": "fs_mkdir_request",
+        "payload": {
+          "name": "Receipts",
+          "parentPath": "home/Documents",
+          "requestId": "22222222-aaaa-4bbb-8ccc-666666666666"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000027\",\"payload\":{\"name\":\"Receipts\",\"parentPath\":\"home/Documents\",\"requestId\":\"22222222-aaaa-4bbb-8ccc-666666666666\"},\"ts\":1797465600027,\"type\":\"fs_mkdir_request\",\"v\":1}"
+    },
+    {
+      "name": "fs_op_response",
+      "type": "fs_op_response",
+      "envelope": {
+        "v": 1,
+        "id": "00000000-0000-4000-8000-000000000028",
+        "ts": 1797465600028,
+        "type": "fs_op_response",
+        "payload": {
+          "entry": {
+            "isDirectory": true,
+            "modifiedAt": 1797400000000,
+            "name": "Receipts",
+            "path": "home/Documents/Receipts",
+            "size": 0
+          },
+          "ok": true,
+          "requestId": "22222222-aaaa-4bbb-8ccc-666666666666"
+        }
+      },
+      "canonical": "{\"id\":\"00000000-0000-4000-8000-000000000028\",\"payload\":{\"entry\":{\"isDirectory\":true,\"modifiedAt\":1797400000000,\"name\":\"Receipts\",\"path\":\"home/Documents/Receipts\",\"size\":0},\"ok\":true,\"requestId\":\"22222222-aaaa-4bbb-8ccc-666666666666\"},\"ts\":1797465600028,\"type\":\"fs_op_response\",\"v\":1}"
     }
   ]
 }

@@ -1,6 +1,7 @@
 package dev.airbridge.app
 
 import dev.airbridge.core.BatteryStatus
+import dev.airbridge.core.FsEntry
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -108,6 +109,15 @@ data class MacFileSearchState(
     val declinedResultIds: Set<String> = emptySet()
 )
 
+data class MacStorageState(
+    val currentPath: String = "",
+    val entries: List<FsEntry> = emptyList(),
+    val writable: Boolean = false,
+    val loading: Boolean = false,
+    val error: String? = null,
+    val activeDownloadPath: String? = null
+)
+
 /**
  * Single source of truth shared by the UI, the foreground service and the relay bridges.
  * Everything is exposed as a [StateFlow] so Compose and the service observe the same values.
@@ -146,6 +156,9 @@ class AirBridgeState {
 
     private val _macFileSearch = MutableStateFlow(MacFileSearchState())
     val macFileSearch: StateFlow<MacFileSearchState> = _macFileSearch.asStateFlow()
+
+    private val _macStorage = MutableStateFlow(MacStorageState())
+    val macStorage: StateFlow<MacStorageState> = _macStorage.asStateFlow()
 
     fun setConnected(
         peerName: String,
@@ -246,6 +259,14 @@ class AirBridgeState {
 
     fun clearMacFileSearch() {
         _macFileSearch.value = MacFileSearchState()
+    }
+
+    fun setMacStorage(state: MacStorageState) {
+        _macStorage.value = state
+    }
+
+    fun updateMacStorage(mutate: (MacStorageState) -> MacStorageState) {
+        _macStorage.update(mutate)
     }
 
     fun recordClipboardEntry(entry: ClipboardHistoryEntry) {

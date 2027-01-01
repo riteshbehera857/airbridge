@@ -102,6 +102,26 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Mac Storage Access") {
+                Toggle(
+                    "Full Mac storage access (Home & External Drives)",
+                    isOn: binding(\.fullStorageAccessEnabled)
+                )
+                Toggle(
+                    "Allow phone to upload files & create folders",
+                    isOn: binding(\.storageWriteEnabled)
+                )
+                LabeledContent("Full Disk Access") {
+                    Button("Open Privacy Settings…") {
+                        controller.openFullDiskAccessSettings()
+                    }
+                }
+                Text("Grant Full Disk Access to AirBridge in Privacy & Security so your phone can browse Desktop, Documents, and external drives.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Section("Remote File Search") {
                 Toggle(
                     "Allow phone to search and fetch files",

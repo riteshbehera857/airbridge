@@ -44,6 +44,7 @@ import dev.airbridge.app.ClipboardHistoryEntry
 import dev.airbridge.app.ConnectionState
 import dev.airbridge.app.DiscoveredDevice
 import dev.airbridge.app.MacFileSearchState
+import dev.airbridge.app.MacStorageState
 import dev.airbridge.app.ServiceCommand
 import dev.airbridge.app.TransferDirection
 import dev.airbridge.app.TransferItem
@@ -83,6 +84,11 @@ import dev.airbridge.core.FileTransferException
 import dev.airbridge.core.FileTransferPurpose
 import dev.airbridge.core.FileTransferService
 import dev.airbridge.core.FilenameSanitizer
+import dev.airbridge.core.FsListRequestPayload
+import dev.airbridge.core.FsListResponsePayload
+import dev.airbridge.core.FsMkdirRequestPayload
+import dev.airbridge.core.FsOpResponsePayload
+import dev.airbridge.core.FsReadRequestPayload
 import dev.airbridge.core.Hex
 import dev.airbridge.core.LanAddressMatcher
 import dev.airbridge.core.LanEndpointHint
@@ -204,6 +210,13 @@ class AirBridgeService : Service() {
     private val fetchWatchTokenCounter = AtomicLong(0L)
     private val pendingOffers = ConcurrentHashMap<String, FileOfferPayload>()
     private val offerPurposes = ConcurrentHashMap<String, FileTransferPurpose>()
+    private val cacheStorageFetchTransfers = ConcurrentHashMap.newKeySet<String>()
+    private val explicitStorageDownloads = ConcurrentHashMap<String, Boolean>()
+    private val explicitStorageDownloadPaths = ConcurrentHashMap<String, String>()
+    private val explicitStorageDownloadRequestIds = ConcurrentHashMap<String, String>()
+    @Volatile
+    private var activeBrowseRequestId: String? = null
+    private val activeMkdirRequests = ConcurrentHashMap<String, String>()
     private val outgoingFiles = ConcurrentHashMap<String, Map<String, PreparedFile>>()
     private val completedFiles = ConcurrentHashMap<String, MutableSet<String>>()
     private val clipboardCacheDir: File by lazy {
@@ -681,7 +694,8 @@ class AirBridgeService : Service() {
                     if (job != null) activeTransferJobs[header.transferId] = job
                     activeIncomingConnections[header.transferId] = connection
                     if (header.transferId !in cancelledTransfers &&
-                        offerPurposes[header.transferId] != FileTransferPurpose.CLIPBOARD_IMAGE
+                        offerPurposes[header.transferId] != FileTransferPurpose.CLIPBOARD_IMAGE &&
+                        header.transferId !in cacheStorageFetchTransfers
                     ) {
                         val total = container.state.transfers.value
                             .firstOrNull { it.id == header.transferId }?.totalBytes
@@ -709,7 +723,9 @@ class AirBridgeService : Service() {
                 onProgress = { written ->
                     val transferId = activeTransferId ?: return@receiveFile
                     if (transferId in cancelledTransfers) return@receiveFile
-                    if (offerPurposes[transferId] == FileTransferPurpose.CLIPBOARD_IMAGE) {
+                    if (offerPurposes[transferId] == FileTransferPurpose.CLIPBOARD_IMAGE ||
+                        transferId in cacheStorageFetchTransfers
+                    ) {
                         return@receiveFile
                     }
                     val base = incomingCompletedBytes[transferId] ?: 0L
@@ -729,6 +745,17 @@ class AirBridgeService : Service() {
 
             if (offerPurposes[received.transferId] == FileTransferPurpose.CLIPBOARD_IMAGE) {
                 completeIncomingClipboardImage(
+                    transferId = received.transferId,
+                    fileId = received.fileId,
+                    source = received.path.toFile(),
+                    sha256 = received.sha256,
+                    overRelay = false
+                )
+                return
+            }
+
+            if (received.transferId in cacheStorageFetchTransfers) {
+                completeIncomingStorageFetch(
                     transferId = received.transferId,
                     fileId = received.fileId,
                     source = received.path.toFile(),
@@ -767,6 +794,20 @@ class AirBridgeService : Service() {
             if (exported != null) {
                 postFileReceivedNotification(source.name, exported, mimeType)
             }
+            val openAfter = explicitStorageDownloads.remove(received.transferId)
+            val downloadedPath = explicitStorageDownloadPaths.remove(received.transferId)
+            if (downloadedPath != null) {
+                container.state.updateMacStorage { current ->
+                    if (current.activeDownloadPath == downloadedPath) {
+                        current.copy(activeDownloadPath = null)
+                    } else {
+                        current
+                    }
+                }
+            }
+            if (openAfter == true && exported != null) {
+                openExportedFile(exported, mimeType)
+            }
             sendPayload(
                 FileCompletePayload(
                     transferId = received.transferId,
@@ -802,12 +843,21 @@ class AirBridgeService : Service() {
                 incomingCompletedBytes.remove(activeTransferId)
                 incomingTrackers.remove(activeTransferId)
                 cancelProgressNotification(activeTransferId)
+                if (cacheStorageFetchTransfers.remove(activeTransferId)) {
+                    offerPurposes.remove(activeTransferId)
+                    pendingOffers.remove(activeTransferId)
+                    container.fileTransferService.unregisterOffer(activeTransferId)
+                    cancelledTransfers.remove(activeTransferId)
+                    container.storageBridge.failFetchWaiter(activeTransferId, error)
+                    return
+                }
                 if (offerPurposes.remove(activeTransferId) == FileTransferPurpose.CLIPBOARD_IMAGE) {
                     pendingOffers.remove(activeTransferId)
                     container.fileTransferService.unregisterOffer(activeTransferId)
                     container.state.setError(error.message ?: "Image clipboard receive failed")
                     return
                 }
+                clearExplicitDownloadState(activeTransferId)
                 val itemTitle = container.state.transfers.value
                     .firstOrNull { it.id == activeTransferId }?.title ?: "File"
                 container.state.updateTransfer(activeTransferId) { item ->
@@ -1302,7 +1352,9 @@ class AirBridgeService : Service() {
             .toSet()
         return activeOutgoingRelayTransfers.any { it in activeIds || outgoingFiles.containsKey(it) } ||
             relayOfferedTransfers.any {
-                it in activeIds || offerPurposes[it] == FileTransferPurpose.CLIPBOARD_IMAGE
+                it in activeIds ||
+                    offerPurposes[it] == FileTransferPurpose.CLIPBOARD_IMAGE ||
+                    offerPurposes[it] == FileTransferPurpose.STORAGE_FETCH
             }
     }
 
@@ -1528,6 +1580,9 @@ class AirBridgeService : Service() {
 
             is FileSearchRequestPayload, is FileFetchRequestPayload -> Unit
             is FileFetchStatusPayload -> handleFetchStatus(payload)
+            is FsListResponsePayload -> handleFsListResponse(payload)
+            is FsOpResponsePayload -> handleFsOpResponse(payload)
+            is FsListRequestPayload, is FsReadRequestPayload, is FsMkdirRequestPayload -> Unit
 
             else -> Unit
         }
@@ -1885,6 +1940,10 @@ class AirBridgeService : Service() {
             handleClipboardImageOffer(offer)
             return
         }
+        if (offer.purpose == FileTransferPurpose.STORAGE_FETCH) {
+            handleStorageFetchOffer(offer)
+            return
+        }
         cancelledTransfers.remove(offer.transferId)
         notifiedCompletedTransfers.remove(offer.transferId)
         notifiedFailedTransfers.remove(offer.transferId)
@@ -1913,6 +1972,131 @@ class AirBridgeService : Service() {
         if (container.preferences.autoAcceptTrustedFiles.value) {
             acceptFileOffer(offer.transferId)
         }
+    }
+
+    private suspend fun handleStorageFetchOffer(offer: FileOfferPayload) {
+        cancelledTransfers.remove(offer.transferId)
+        notifiedCompletedTransfers.remove(offer.transferId)
+        notifiedFailedTransfers.remove(offer.transferId)
+        incomingCompletedBytes.remove(offer.transferId)
+        incomingTrackers.remove(offer.transferId)
+        offerPurposes[offer.transferId] = offer.purpose
+        pendingOffers[offer.transferId] = offer
+        container.fileTransferService.registerOffer(offer)
+        relayFileReceiver.registerOffer(offer)
+
+        if (container.storageBridge.hasFetchWaiter(offer.transferId)) {
+            cacheStorageFetchTransfers.add(offer.transferId)
+            val isRelay = relayOfferedTransfers.contains(offer.transferId)
+            val transferUuid = runCatching { UUID.fromString(offer.transferId) }.getOrNull()
+            val accepted = offer.files.map { file ->
+                val fileUuid = runCatching { UUID.fromString(file.fileId) }.getOrNull()
+                val offset = if (isRelay && transferUuid != null && fileUuid != null) {
+                    relayFileReceiver.partialOffset(
+                        transferUuid,
+                        fileUuid,
+                        file.size,
+                        container.incomingDirectory.toPath()
+                    )
+                } else {
+                    container.fileTransferService.partialOffset(offer.transferId, file.fileId, file.size)
+                }
+                AcceptedFile(
+                    fileId = file.fileId,
+                    transferToken = container.fileTransferService.tokenStore
+                        .issue(offer.transferId, file.fileId).token,
+                    resumeOffset = offset.takeIf { it > 0L }
+                )
+            }
+            sendFileResponse(FileAcceptPayload(offer.transferId, accepted), offer.transferId)
+            return
+        }
+
+        val title = if (offer.files.size == 1) {
+            offer.files.first().name
+        } else {
+            "${offer.files.size} files"
+        }
+        val totalBytes = offer.files.sumOf { it.size }
+        container.state.upsertTransfer(
+            TransferItem(
+                id = offer.transferId,
+                direction = TransferDirection.INCOMING,
+                title = title,
+                state = TransferState.OFFERED,
+                filesTotal = offer.files.size,
+                totalBytes = totalBytes
+            )
+        )
+        acceptFileOffer(offer.transferId)
+    }
+
+    private suspend fun completeIncomingStorageFetch(
+        transferId: String,
+        fileId: String,
+        source: File,
+        sha256: String,
+        overRelay: Boolean
+    ) {
+        val waiter = container.storageBridge.fetchWaiter(transferId)
+        val computedHash = sha256.ifEmpty { FileTransferService.hashFile(source.toPath()) }
+        val cachedFile = if (waiter != null) {
+            container.storageBridge.storeInCache(
+                path = waiter.path,
+                size = waiter.expectedSize ?: source.length(),
+                modifiedAt = waiter.expectedModifiedAt,
+                source = source
+            )
+        } else {
+            source
+        }
+
+        val completePayload = FileCompletePayload(
+            transferId = transferId,
+            fileId = fileId,
+            ok = true,
+            sha256 = computedHash
+        )
+        if (overRelay) {
+            runCatching { sendRelayPayload(completePayload) }
+        } else {
+            sendPayload(completePayload)
+        }
+
+        cacheStorageFetchTransfers.remove(transferId)
+        offerPurposes.remove(transferId)
+        pendingOffers.remove(transferId)
+        container.fileTransferService.unregisterOffer(transferId)
+        runCatching { relayFileReceiver.unregisterOffer(UUID.fromString(transferId)) }
+        relayOfferedTransfers.remove(transferId)
+        incomingCompletedBytes.remove(transferId)
+        incomingTrackers.remove(transferId)
+        cancelledTransfers.remove(transferId)
+
+        if (waiter != null) {
+            container.storageBridge.completeFetchWaiter(transferId, cachedFile)
+        } else {
+            runCatching { source.delete() }
+        }
+        if (overRelay) yieldRelayIfIdle()
+    }
+
+    private fun clearExplicitDownloadState(transferId: String) {
+        explicitStorageDownloads.remove(transferId)
+        val path = explicitStorageDownloadPaths.remove(transferId) ?: return
+        explicitStorageDownloadRequestIds.entries.removeAll { it.value == transferId }
+        container.state.updateMacStorage { current ->
+            if (current.activeDownloadPath == path) current.copy(activeDownloadPath = null) else current
+        }
+    }
+
+    private fun openExportedFile(uri: Uri, mimeType: String) {
+        val openIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, mimeType)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(openIntent) }
+            .onFailure { container.state.setError("No app available to open this file") }
     }
 
     private suspend fun handleClipboardImageOffer(offer: FileOfferPayload) {
@@ -2034,7 +2218,10 @@ class AirBridgeService : Service() {
         val offer = pendingOffers[transferId] ?: return
         val isRelay = relayOfferedTransfers.contains(transferId)
         val transferUuid = runCatching { UUID.fromString(transferId) }.getOrNull()
-        if (isRelay && offerPurposes[transferId] != FileTransferPurpose.CLIPBOARD_IMAGE) {
+        if (isRelay &&
+            offerPurposes[transferId] != FileTransferPurpose.CLIPBOARD_IMAGE &&
+            transferId !in cacheStorageFetchTransfers
+        ) {
             acquireIncomingRelayLock(transferId)
         }
         val accepted = offer.files.map { file ->
@@ -2131,6 +2318,12 @@ class AirBridgeService : Service() {
         container.fileTransferService.unregisterOffer(transferId)
         pendingOffers.remove(transferId)
         offerPurposes.remove(transferId)
+        if (cacheStorageFetchTransfers.remove(transferId) ||
+            container.storageBridge.hasFetchWaiter(transferId)
+        ) {
+            container.storageBridge.failFetchWaiter(transferId, CancellationException("Cancelled"))
+        }
+        clearExplicitDownloadState(transferId)
         outgoingFiles.remove(transferId)
         completedFiles.remove(transferId)
         incomingCompletedBytes.remove(transferId)
@@ -2226,7 +2419,50 @@ class AirBridgeService : Service() {
         }
     }
 
-    private suspend fun sendFiles(uris: List<Uri>) {
+    private suspend fun sendFiles(uris: List<Uri>, destinationPath: String? = null) {
+        val prepared = uris.mapNotNull { prepareOutgoing(it) }
+        if (prepared.isEmpty()) {
+            container.state.setError("No readable files were selected")
+            return
+        }
+        sendPreparedFiles(prepared, destinationPath = destinationPath, externalStagedFiles = false)
+    }
+
+    private suspend fun uploadStagedFile(
+        file: File,
+        displayName: String,
+        destinationPath: String
+    ) {
+        if (!file.isFile) {
+            container.state.setError("Staged upload file is missing")
+            return
+        }
+        val sha256 = try {
+            FileTransferService.hashFile(file.toPath())
+        } catch (error: Exception) {
+            runCatching { file.delete() }
+            container.state.setError(error.message ?: "Could not read staged upload")
+            return
+        }
+        val prepared = PreparedFile(
+            fileId = UUID.randomUUID().toString(),
+            name = FilenameSanitizer.sanitize(displayName.ifEmpty { file.name }),
+            size = file.length(),
+            sha256 = sha256,
+            file = file
+        )
+        sendPreparedFiles(
+            prepared = listOf(prepared),
+            destinationPath = destinationPath,
+            externalStagedFiles = true
+        )
+    }
+
+    private suspend fun sendPreparedFiles(
+        prepared: List<PreparedFile>,
+        destinationPath: String? = null,
+        externalStagedFiles: Boolean = false
+    ) {
         val mode = container.preferences.transportMode.value
         val initialSession = if (allowsLan(mode)) activeSession() else null
         val initialRelay = if (mode == TransportMode.AUTO || mode == TransportMode.RELAY) {
@@ -2235,16 +2471,16 @@ class AirBridgeService : Service() {
             null
         }
         if (initialSession == null && initialRelay == null) {
+            if (externalStagedFiles) {
+                prepared.forEach { runCatching { it.file.delete() } }
+            } else {
+                deleteStagedOutgoingFiles(prepared)
+            }
             if (mode == TransportMode.BLUETOOTH || bleTransport?.isConnected == true) {
                 container.state.setError("File transfer requires Wi-Fi or Relay")
             } else {
                 container.state.setError("Connect to your Mac first")
             }
-            return
-        }
-        val prepared = uris.mapNotNull { prepareOutgoing(it) }
-        if (prepared.isEmpty()) {
-            container.state.setError("No readable files were selected")
             return
         }
 
@@ -2322,10 +2558,11 @@ class AirBridgeService : Service() {
                 }
 
                 val offer = FileOfferPayload(
-                    transferId,
-                    remaining.map {
+                    transferId = transferId,
+                    files = remaining.map {
                         OfferedFile(fileId = it.fileId, name = it.name, size = it.size, sha256 = it.sha256)
-                    }
+                    },
+                    destinationPath = destinationPath
                 )
                 val response = CompletableDeferred<PacketPayload>()
                 pendingResponses[transferId] = response
@@ -2514,6 +2751,12 @@ class AirBridgeService : Service() {
                     Haptics.success(this)
                     postFileSentNotification(title)
                 }
+                if (destinationPath != null) {
+                    container.storageBridge.invalidateDirectory(destinationPath)
+                    if (container.state.macStorage.value.currentPath == destinationPath) {
+                        browseMacDirectory(destinationPath)
+                    }
+                }
             } else if (!succeeded && transferId !in cancelledTransfers) {
                 failOutgoingTransfer(
                     transferId,
@@ -2530,7 +2773,11 @@ class AirBridgeService : Service() {
             cancelledTransfers.remove(transferId)
             notifiedCompletedTransfers.remove(transferId)
             notifiedFailedTransfers.remove(transferId)
-            deleteStagedOutgoingFiles(prepared)
+            if (externalStagedFiles) {
+                prepared.forEach { runCatching { it.file.delete() } }
+            } else {
+                deleteStagedOutgoingFiles(prepared)
+            }
             if (isRelayTransfer) {
                 activeOutgoingRelayTransfers.remove(transferId)
                 yieldRelayIfIdle()
@@ -2740,8 +2987,9 @@ class AirBridgeService : Service() {
         val transferId = chunk.transferId.toString()
         if (transferId in cancelledTransfers) return
         val isClipboardImage = offerPurposes[transferId] == FileTransferPurpose.CLIPBOARD_IMAGE
+        val isCacheFetch = transferId in cacheStorageFetchTransfers
         try {
-            val tracker = if (isClipboardImage) {
+            val tracker = if (isClipboardImage || isCacheFetch) {
                 null
             } else {
                 val total = container.state.transfers.value
@@ -2780,6 +3028,17 @@ class AirBridgeService : Service() {
                 return
             }
 
+            if (isCacheFetch) {
+                completeIncomingStorageFetch(
+                    transferId = transferId,
+                    fileId = completed.fileId.toString(),
+                    source = completed.path.toFile(),
+                    sha256 = completed.sha256,
+                    overRelay = true
+                )
+                return
+            }
+
             val source = completed.path.toFile()
             val exported = FileExporter.export(this, source, source.name)
             val mimeType = FileExporter.mimeTypeFor(source.name)
@@ -2809,6 +3068,20 @@ class AirBridgeService : Service() {
             if (exported != null) {
                 postFileReceivedNotification(source.name, exported, mimeType)
             }
+            val openAfter = explicitStorageDownloads.remove(transferId)
+            val downloadedPath = explicitStorageDownloadPaths.remove(transferId)
+            if (downloadedPath != null) {
+                container.state.updateMacStorage { current ->
+                    if (current.activeDownloadPath == downloadedPath) {
+                        current.copy(activeDownloadPath = null)
+                    } else {
+                        current
+                    }
+                }
+            }
+            if (openAfter == true && exported != null) {
+                openExportedFile(exported, mimeType)
+            }
             sendRelayPayload(
                 FileCompletePayload(
                     transferId = transferId,
@@ -2820,6 +3093,17 @@ class AirBridgeService : Service() {
             finishRelayTransferIfComplete(transferId)
         } catch (error: Exception) {
             if (transferId in cancelledTransfers) return
+            if (cacheStorageFetchTransfers.remove(transferId)) {
+                pendingOffers.remove(transferId)
+                offerPurposes.remove(transferId)
+                container.fileTransferService.unregisterOffer(transferId)
+                relayFileReceiver.unregisterOffer(chunk.transferId)
+                relayOfferedTransfers.remove(transferId)
+                container.storageBridge.failFetchWaiter(transferId, error)
+                yieldRelayIfIdle()
+                return
+            }
+            clearExplicitDownloadState(transferId)
             val message = error.message ?: "File transfer failed"
             val itemTitle = container.state.transfers.value
                 .firstOrNull { it.id == transferId }?.title ?: "File"
@@ -3199,7 +3483,47 @@ class AirBridgeService : Service() {
                     container.echoGuard.record(payload.text)
                     recordTextClipboardHistory(payload.text, TransferDirection.OUTGOING)
                 }
-                sendPayload(payload)
+                when (payload) {
+                    is FsListRequestPayload -> {
+                        if (!deliverEnvelope(ControlEnvelope.create(payload))) {
+                            handleFsListResponse(
+                                FsListResponsePayload(
+                                    requestId = payload.requestId,
+                                    path = payload.path.orEmpty(),
+                                    entries = emptyList(),
+                                    writable = false,
+                                    error = "Connect to your Mac first"
+                                )
+                            )
+                        }
+                    }
+
+                    is FsReadRequestPayload -> {
+                        if (!deliverEnvelope(ControlEnvelope.create(payload))) {
+                            handleFsOpResponse(
+                                FsOpResponsePayload(
+                                    requestId = payload.requestId,
+                                    ok = false,
+                                    error = "Connect to your Mac first"
+                                )
+                            )
+                        }
+                    }
+
+                    is FsMkdirRequestPayload -> {
+                        if (!deliverEnvelope(ControlEnvelope.create(payload))) {
+                            handleFsOpResponse(
+                                FsOpResponsePayload(
+                                    requestId = payload.requestId,
+                                    ok = false,
+                                    error = "Connect to your Mac first"
+                                )
+                            )
+                        }
+                    }
+
+                    else -> sendPayload(payload)
+                }
             }
 
             is ServiceCommand.SendFiles -> scope.launch {
@@ -3246,6 +3570,172 @@ class AirBridgeService : Service() {
             is ServiceCommand.SearchMacFiles -> searchMacFiles(command.query)
             is ServiceCommand.FetchMacFile -> fetchMacFile(command.resultId)
             ServiceCommand.ClearMacFileSearch -> container.state.clearMacFileSearch()
+            is ServiceCommand.BrowseMacDirectory -> browseMacDirectory(command.path, command.includeHidden)
+            is ServiceCommand.DownloadMacFile -> downloadMacFile(
+                command.path,
+                command.name,
+                command.openAfterDownload
+            )
+            is ServiceCommand.CreateMacFolder -> createMacFolder(command.parentPath, command.name)
+            is ServiceCommand.UploadFilesToMacPath -> scope.launch {
+                runCatching { sendFiles(command.uris, command.destinationPath) }
+                    .onFailure { container.state.setError(it.message ?: "File upload failed") }
+            }
+            is ServiceCommand.UploadStagedFileToMacPath -> scope.launch {
+                runCatching {
+                    uploadStagedFile(command.file, command.displayName, command.destinationPath)
+                }.onFailure { container.state.setError(it.message ?: "File upload failed") }
+            }
+        }
+    }
+
+    private suspend fun browseMacDirectory(path: String?, includeHidden: Boolean = false) {
+        val targetPath = path.orEmpty()
+        if (!hasAnyLink()) {
+            container.state.setMacStorage(
+                MacStorageState(
+                    currentPath = targetPath,
+                    error = "Connect to your Mac to browse files"
+                )
+            )
+            return
+        }
+        val requestId = UUID.randomUUID().toString()
+        activeBrowseRequestId = requestId
+        container.state.updateMacStorage { current ->
+            current.copy(
+                currentPath = targetPath,
+                loading = true,
+                error = null
+            )
+        }
+        val sent = deliverEnvelope(
+            ControlEnvelope.create(
+                FsListRequestPayload(
+                    requestId = requestId,
+                    path = path?.takeIf { it.isNotEmpty() },
+                    includeHidden = if (includeHidden) true else null
+                )
+            )
+        )
+        if (!sent) {
+            if (activeBrowseRequestId == requestId) {
+                container.state.updateMacStorage { current ->
+                    current.copy(loading = false, error = "Couldn't reach your Mac")
+                }
+            }
+            return
+        }
+        scope.launch {
+            delay(SEARCH_TIMEOUT_MILLIS)
+            if (activeBrowseRequestId == requestId && container.state.macStorage.value.loading) {
+                container.state.updateMacStorage { current ->
+                    current.copy(loading = false, error = "Your Mac didn't respond")
+                }
+            }
+        }
+    }
+
+    private suspend fun downloadMacFile(
+        path: String,
+        name: String,
+        openAfterDownload: Boolean
+    ) {
+        if (!hasAnyLink()) {
+            container.state.setError("Connect to your Mac first")
+            return
+        }
+        val requestId = UUID.randomUUID().toString()
+        val transferId = UUID.randomUUID().toString()
+        explicitStorageDownloads[transferId] = openAfterDownload
+        explicitStorageDownloadPaths[transferId] = path
+        explicitStorageDownloadRequestIds[requestId] = transferId
+        container.state.updateMacStorage { it.copy(activeDownloadPath = path, error = null) }
+        val sent = deliverEnvelope(
+            ControlEnvelope.create(
+                FsReadRequestPayload(
+                    requestId = requestId,
+                    path = path,
+                    transferId = transferId
+                )
+            )
+        )
+        if (!sent) {
+            explicitStorageDownloadRequestIds.remove(requestId)
+            clearExplicitDownloadState(transferId)
+            container.state.setError("Couldn't reach your Mac")
+        } else {
+            scope.launch {
+                delay(FETCH_WATCHDOG_MILLIS)
+                if (explicitStorageDownloadRequestIds.remove(requestId) != null &&
+                    !pendingOffers.containsKey(transferId) &&
+                    container.state.macStorage.value.activeDownloadPath == path
+                ) {
+                    clearExplicitDownloadState(transferId)
+                    container.state.setError("Your Mac didn't start sending $name")
+                }
+            }
+        }
+    }
+
+    private suspend fun createMacFolder(parentPath: String, name: String) {
+        if (!hasAnyLink()) {
+            container.state.setError("Connect to your Mac first")
+            return
+        }
+        val safeName = name.trim()
+        if (safeName.isEmpty()) return
+        val requestId = UUID.randomUUID().toString()
+        activeMkdirRequests[requestId] = parentPath
+        val sent = deliverEnvelope(
+            ControlEnvelope.create(
+                FsMkdirRequestPayload(
+                    requestId = requestId,
+                    parentPath = parentPath,
+                    name = safeName
+                )
+            )
+        )
+        if (!sent) {
+            activeMkdirRequests.remove(requestId)
+            container.state.setError("Couldn't reach your Mac")
+        }
+    }
+
+    private fun handleFsListResponse(payload: FsListResponsePayload) {
+        container.storageBridge.onListResponse(payload)
+        if (payload.requestId == activeBrowseRequestId) {
+            container.state.updateMacStorage { current ->
+                current.copy(
+                    currentPath = payload.path,
+                    entries = payload.entries,
+                    writable = payload.writable,
+                    loading = false,
+                    error = payload.error
+                )
+            }
+        }
+    }
+
+    private fun handleFsOpResponse(payload: FsOpResponsePayload) {
+        container.storageBridge.onOpResponse(payload)
+        if (!payload.ok) {
+            val failedTransferId = explicitStorageDownloadRequestIds.remove(payload.requestId)
+            if (failedTransferId != null) {
+                clearExplicitDownloadState(failedTransferId)
+                container.state.setError(payload.error ?: "Couldn't download file from Mac")
+            }
+        }
+        val mkdirParent = activeMkdirRequests.remove(payload.requestId)
+        if (mkdirParent != null) {
+            if (payload.ok) {
+                container.storageBridge.invalidateDirectory(mkdirParent)
+                if (container.state.macStorage.value.currentPath == mkdirParent) {
+                    scope.launch { browseMacDirectory(mkdirParent) }
+                }
+            } else {
+                container.state.setError(payload.error ?: "Couldn't create folder on Mac")
+            }
         }
     }
 

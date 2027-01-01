@@ -2,6 +2,7 @@ package dev.airbridge.app
 
 import android.net.Uri
 import dev.airbridge.core.PacketPayload
+import java.io.File
 
 /** Work submitted by the UI, relays or share sheet and executed by [service.AirBridgeService]. */
 sealed interface ServiceCommand {
@@ -41,4 +42,30 @@ sealed interface ServiceCommand {
 
     /** Clears the Mac file-search state. */
     data object ClearMacFileSearch : ServiceCommand
+
+    /** Lists a directory on the paired Mac (null path lists storage roots). */
+    data class BrowseMacDirectory(
+        val path: String? = null,
+        val includeHidden: Boolean = false
+    ) : ServiceCommand
+
+    /** Fetches a file from Mac storage into Downloads/AirBridge (and optionally opens it). */
+    data class DownloadMacFile(
+        val path: String,
+        val name: String,
+        val openAfterDownload: Boolean = false
+    ) : ServiceCommand
+
+    /** Creates a new folder under a writable Mac virtual path. */
+    data class CreateMacFolder(val parentPath: String, val name: String) : ServiceCommand
+
+    /** Uploads picked documents directly into a writable Mac virtual folder. */
+    data class UploadFilesToMacPath(val uris: List<Uri>, val destinationPath: String) : ServiceCommand
+
+    /** Uploads a staged local file (e.g. from DocumentsProvider) into a writable Mac folder. */
+    data class UploadStagedFileToMacPath(
+        val file: File,
+        val displayName: String,
+        val destinationPath: String
+    ) : ServiceCommand
 }
