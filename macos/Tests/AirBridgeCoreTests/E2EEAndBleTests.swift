@@ -345,6 +345,79 @@ struct RelayFileChunkTests {
         #expect(RelayFileChunk.sendChunkBytes <= RelayFileChunk.maxChunkBytes)
     }
 
+    @Test("Decode handles Data slice with non-zero startIndex")
+    func decodeNonZeroStartIndexSlice() throws {
+        let transferId = try #require(UUID(uuidString: "0f8fad5b-d9cb-469f-a165-70867728950e"))
+        let fileId = try #require(UUID(uuidString: "9f2c4a71-b8e3-4d65-9f2c-4a71b8e3d650"))
+        let chunk = try RelayFileChunk(
+            transferId: transferId,
+            fileId: fileId,
+            offset: 0x0102_0304_0506_0708,
+            isLastChunk: true,
+            data: Data([0x10, 0x20, 0x30, 0x40])
+        )
+        let prefixed = Data([0xaa, 0xbb, 0xcc]) + chunk.encode()
+        let slice = prefixed.dropFirst(3)
+        #expect(slice.startIndex == 3)
+
+        let decoded = try RelayFileChunk.decode(slice)
+        #expect(decoded == chunk)
+        #expect(decoded.data.startIndex == 0)
+
+        let badMagicSlice = (Data([0x46, 0x00]) + Data(repeating: 0x7b, count: 42)).dropFirst(2)
+        #expect(badMagicSlice.startIndex == 2)
+        #expect(throws: RelayFileChunkError.invalidMagic(0x7b)) {
+            _ = try RelayFileChunk.decode(badMagicSlice)
+        }
+
+        let tooShortSlice = (Data([0x46]) + Data(repeating: 0x46, count: 41)).dropFirst(1)
+        #expect(tooShortSlice.startIndex == 1)
+        #expect(throws: RelayFileChunkError.tooShort(41)) {
+            _ = try RelayFileChunk.decode(tooShortSlice)
+        }
+
+        let oversizedHeader = Data([RelayFileChunk.magic]) + Data(repeating: 0x00, count: 41)
+        let oversizedSlice = (Data([0xde, 0xad]) + oversizedHeader
+            + Data(repeating: 0x55, count: RelayFileChunk.maxChunkBytes + 1)).dropFirst(2)
+        #expect(oversizedSlice.startIndex == 2)
+        #expect(throws: RelayFileChunkError.chunkTooLarge(RelayFileChunk.maxChunkBytes + 1)) {
+            _ = try RelayFileChunk.decode(oversizedSlice)
+        }
+    }
+
+    @Test("Decode round-trips multi-hundred-KiB payload from sliced Data")
+    func decodeRoundTripsMultiHundredKiBPayload() throws {
+        let transferId = try #require(UUID(uuidString: "11223344-5566-7788-99aa-bbccddeeff00"))
+        let fileId = try #require(UUID(uuidString: "ffeeddcc-bbaa-9988-7766-554433221100"))
+        let payloadSize = RelayFileChunk.sendChunkBytes
+        var payload = Data(count: payloadSize)
+        payload.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            for index in 0..<payloadSize {
+                base[index] = UInt8((index &* 31 &+ 7) & 0xff)
+            }
+        }
+        let chunk = try RelayFileChunk(
+            transferId: transferId,
+            fileId: fileId,
+            offset: 2_097_152,
+            isLastChunk: false,
+            data: payload
+        )
+        let prefixed = Data([0xde, 0xad, 0xbe, 0xef, 0x01]) + chunk.encode()
+        let slice = prefixed.dropFirst(5)
+        #expect(slice.startIndex == 5)
+
+        let decoded = try RelayFileChunk.decode(slice)
+        #expect(decoded == chunk)
+        #expect(decoded.transferId == transferId)
+        #expect(decoded.fileId == fileId)
+        #expect(decoded.offset == 2_097_152)
+        #expect(!decoded.isLastChunk)
+        #expect(decoded.data.count == payloadSize)
+        #expect(decoded.data.startIndex == 0)
+    }
+
     @Test("Encoded header is exactly 42 bytes with big-endian fields")
     func headerLayout() throws {
         let transferId = try #require(UUID(uuidString: "0f8fad5b-d9cb-469f-a165-70867728950e"))

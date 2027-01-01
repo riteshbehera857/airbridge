@@ -97,20 +97,40 @@ public struct RelayFileChunk: Equatable, Sendable {
         guard data.count >= headerLength else {
             throw RelayFileChunkError.tooShort(data.count)
         }
-        let bytes = [UInt8](data)
-        guard bytes[0] == magic else {
-            throw RelayFileChunkError.invalidMagic(bytes[0])
-        }
-        let payloadLength = bytes.count - headerLength
-        guard payloadLength <= maxChunkBytes else {
-            throw RelayFileChunkError.chunkTooLarge(payloadLength)
-        }
+        let payloadLength = data.count - headerLength
+        let header: (transferId: UUID, fileId: UUID, offset: UInt64, flags: UInt8) =
+            try data.withUnsafeBytes { raw in
+                guard raw[0] == magic else {
+                    throw RelayFileChunkError.invalidMagic(raw[0])
+                }
+                guard payloadLength <= maxChunkBytes else {
+                    throw RelayFileChunkError.chunkTooLarge(payloadLength)
+                }
+                let transferId = UUID(uuid: (
+                    raw[1], raw[2], raw[3], raw[4],
+                    raw[5], raw[6], raw[7], raw[8],
+                    raw[9], raw[10], raw[11], raw[12],
+                    raw[13], raw[14], raw[15], raw[16]
+                ))
+                let fileId = UUID(uuid: (
+                    raw[17], raw[18], raw[19], raw[20],
+                    raw[21], raw[22], raw[23], raw[24],
+                    raw[25], raw[26], raw[27], raw[28],
+                    raw[29], raw[30], raw[31], raw[32]
+                ))
+                var offset: UInt64 = 0
+                for index in 33..<41 {
+                    offset = (offset << 8) | UInt64(raw[index])
+                }
+                return (transferId, fileId, offset, raw[41])
+            }
+        let payloadStart = data.index(data.startIndex, offsetBy: headerLength)
         return try RelayFileChunk(
-            transferId: uuid(from: Data(bytes[1..<17])),
-            fileId: uuid(from: Data(bytes[17..<33])),
-            offset: uint64(Data(bytes[33..<41])),
-            isLastChunk: bytes[41] & lastChunkFlag != 0,
-            data: Data(bytes[headerLength...])
+            transferId: header.transferId,
+            fileId: header.fileId,
+            offset: header.offset,
+            isLastChunk: header.flags & lastChunkFlag != 0,
+            data: Data(data[payloadStart...])
         )
     }
 
