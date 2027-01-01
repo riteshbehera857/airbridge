@@ -81,8 +81,8 @@ extension AppController {
             onDisconnected: { [weak self] in
                 Task { @MainActor in self?.handleOffLanDisconnected(via: .bluetooth) }
             },
-            onEnvelope: { [weak self] envelope, _ in
-                Task { @MainActor in await self?.dispatchOffLan(envelope) }
+            onEnvelope: { [weak self] envelope, peer in
+                Task { @MainActor in await self?.dispatchOffLan(envelope, from: peer.deviceId) }
             },
             onBinaryPayload: { [weak self] data, peer in
                 Task { @MainActor in
@@ -131,12 +131,12 @@ extension AppController {
             onDisconnected: { [weak self] in
                 Task { @MainActor in self?.handleOffLanDisconnected(via: .relay) }
             },
-            onEnvelope: { [weak self] envelope, _ in
+            onEnvelope: { [weak self] envelope, peer in
                 Task { @MainActor in
                     if case .fileOffer(let offer) = envelope.payload {
                         self?.relayOfferedTransfers.insert(offer.transferId)
                     }
-                    await self?.dispatchOffLan(envelope)
+                    await self?.dispatchOffLan(envelope, from: peer.deviceId)
                 }
             },
             onBinaryPayload: { [weak self] data, peer in
@@ -186,6 +186,22 @@ extension AppController {
         try? trustStore.updateLastSeen(deviceId: peer.deviceId, at: Self.nowMillis())
         refreshActiveTransport()
         pushRemoteCapabilities(via: transport)
+        let missedRequest = ControlEnvelope(payload: .missedCallsRequest(missedCallTracker(for: peer.deviceId).request()))
+        Task { [weak self] in
+            guard let self else { return }
+            switch transport {
+            case .bluetooth:
+                if let ble = self.bleTransport, ble.isConnected {
+                    try? await ble.send(missedRequest)
+                }
+            case .relay:
+                if let relay = self.relayTransport, await relay.isConnected {
+                    try? await relay.send(missedRequest)
+                }
+            case .lan:
+                break
+            }
+        }
         Task { await self.sendLanEndpointHint(via: transport) }
     }
 
@@ -448,9 +464,9 @@ extension AppController {
     }
 
     /// Handles a Continuity envelope that arrived over BLE or the relay.
-    private func dispatchOffLan(_ envelope: ControlEnvelope) async {
+    private func dispatchOffLan(_ envelope: ControlEnvelope, from peerId: UUID) async {
         do {
-            try await dispatch(envelope, sourceIsLan: false) { [weak self] reply in
+            try await dispatch(envelope, from: peerId, sourceIsLan: false) { [weak self] reply in
                 guard let self else { throw AppError.notConnected }
                 try await self.sendOffLan(reply)
             }

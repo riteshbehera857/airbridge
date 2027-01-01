@@ -231,7 +231,7 @@ public actor RelayClientTransport {
                 onBinaryPayload?(plaintext, peer)
                 return false
             }
-            let envelope = try ControlEnvelope.decode(from: plaintext)
+            guard let envelope = try ControlEnvelope.decodeIfKnown(from: plaintext) else { return false }
             onEnvelope?(envelope, peer)
             return false
         }

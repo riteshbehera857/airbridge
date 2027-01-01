@@ -334,7 +334,7 @@ public final class BlePeripheralTransport: NSObject, @unchecked Sendable {
                 onBinaryPayload?(plaintext, peer)
                 return
             }
-            let envelope = try ControlEnvelope.decode(from: plaintext)
+            guard let envelope = try ControlEnvelope.decodeIfKnown(from: plaintext) else { return }
             onEnvelope?(envelope, peer)
         } catch {
             // Authentication/replay failure: drop the session; a new `hello`

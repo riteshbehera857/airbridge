@@ -4,7 +4,8 @@
     <string name="service_channel_name">AirBridge connection</string>
     <string name="service_channel_description">Keeps AirBridge connected to your paired Mac</string>
     <string name="service_notification_title">AirBridge is running</string>
-    <string name="service_notification_text">Looking for your paired Mac on this network</string>
+    <string name="service_notification_text">Looking for your paired Mac</string>
+    <string name="service_notification_text_connected">Connected to %1$s via %2$s</string>
     <string name="tile_send_clipboard">Send clipboard</string>
     <string name="clipboard_sent">Clipboard sent to AirBridge</string>
     <string name="clipboard_empty">The clipboard has no text</string>

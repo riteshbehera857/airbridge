@@ -59,6 +59,25 @@ struct SettingsView: View {
                 Toggle("Clipboard sync", isOn: binding(\.clipboardSyncEnabled))
             }
 
+            Section("Phone Calls") {
+                Text("Click a phone number anywhere on your Mac to call it from your phone. Missed calls from your phone show up as notifications.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                LabeledContent("Phone links open in", value: controller.telHandlerName ?? "Unknown")
+                if Bundle.main.bundleURL.pathExtension == "app" {
+                    if !controller.airBridgeHandlesPhoneLinks {
+                        Button("Use AirBridge for phone links") {
+                            controller.makeAirBridgeDefaultForPhoneLinks()
+                        }
+                    }
+                } else {
+                    Text("Available when running the packaged AirBridge.app bundle.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Section("Connectivity (Off-LAN)") {
                 Toggle(
                     "Nearby Bluetooth (Offline Continuity)",
@@ -514,6 +533,16 @@ private struct AddRemoteActionSheet: View {
 
     private var canAdd: Bool {
         !trimmedName.isEmpty && !nameIsTooLong && !trimmedTarget.isEmpty
+    }
+
+    // Explicit init: Swift 6.3 and older make the memberwise init private because of the
+    // private wrappers above, so the settings view could not create this sheet.
+    init(
+        onCancel: @escaping () -> Void,
+        onAdd: @escaping (MacRemoteActionConfig) -> Void
+    ) {
+        self.onCancel = onCancel
+        self.onAdd = onAdd
     }
 
     var body: some View {

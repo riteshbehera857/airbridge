@@ -39,6 +39,10 @@ extension AppController {
             _ = self
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }
+
+        notificationBridge.onCallBack = { [weak self] number in
+            self?.dial(rawInput: number)
+        }
     }
 
     func handleRemoteClipboard(_ payload: ClipboardSetPayload) {
@@ -369,13 +373,22 @@ extension AppController {
     // MARK: Calls
 
     func handleCallState(_ payload: CallStatePayload) {
+        callDial.callStateChanged(payload.state)
         callState.apply(payload)
         switch callState.state {
         case .ringing:
+            callHUDOutgoing = nil
+            callHUDFailureDismiss?.cancel()
+            callHUDFailureDismiss = nil
             renderCallHUD()
         case .active:
             callAnswerTimeout?.cancel()
             callAnswerTimeout = nil
+            callHUDOutgoing = nil
+            callHUDFailureDismiss?.cancel()
+            callHUDFailureDismiss = nil
+            dialedNumberExpiry?.cancel()
+            dialedNumberExpiry = nil
             if callActiveSince == nil {
                 callActiveSince = Date()
             }
@@ -385,21 +398,42 @@ extension AppController {
         case .ended, .none:
             callAnswerTimeout?.cancel()
             callAnswerTimeout = nil
-            callHUD.hide()
             callHUDSilenced = false
             callHUDAnswering = false
             callHUDDismissed = false
             callActiveSince = nil
+            if case .calling = callHUDOutgoing {
+                callHUDOutgoing = nil
+            }
+            renderCallHUD()
         }
     }
 
-    private func renderCallHUD() {
+    func renderCallHUD() {
         let onAction: @MainActor (CallAction) -> Void = { [weak self] action in
             self?.sendCallAction(action)
         }
         let onDismiss: @MainActor () -> Void = { [weak self] in
             self?.callHUDDismissed = true
             self?.callHUD.hide()
+        }
+        let onDismissOutgoing: @MainActor () -> Void = { [weak self] in
+            guard let self else { return }
+            self.callHUDOutgoing = nil
+            self.callHUDFailureDismiss?.cancel()
+            self.callHUDFailureDismiss = nil
+            self.renderCallHUD()
+        }
+        // A dial refused during a call shows its message over the on-call banner for a moment.
+        if callState.state == .active, case .failed(let message) = callHUDOutgoing {
+            callHUD.show(
+                callerName: message,
+                number: nil,
+                mode: .failed(message: message),
+                onAction: onAction,
+                onDismiss: onDismissOutgoing
+            )
+            return
         }
         switch callState.state {
         case .ringing:
@@ -420,14 +454,37 @@ extension AppController {
             }
             guard let since = callActiveSince else { return }
             callHUD.show(
-                callerName: callState.displayName ?? "Unknown caller",
+                callerName: callDial.dialedNumber ?? callState.displayName ?? "Unknown caller",
                 number: callState.number,
                 mode: .active(since: since),
                 onAction: onAction,
                 onDismiss: onDismiss
             )
         case .ended, .none:
-            callHUD.hide()
+            if let outgoing = callHUDOutgoing {
+                switch outgoing {
+                case .calling(let number):
+                    callHUD.show(
+                        callerName: number,
+                        number: nil,
+                        mode: .calling(number: number),
+                        onAction: onAction,
+                        onDismiss: onDismissOutgoing
+                    )
+                case .failed(let message):
+                    callHUD.show(
+                        callerName: message,
+                        number: nil,
+                        mode: .failed(message: message),
+                        onAction: onAction,
+                        onDismiss: onDismissOutgoing
+                    )
+                case .ringing, .active:
+                    callHUD.hide()
+                }
+            } else {
+                callHUD.hide()
+            }
         }
     }
 
@@ -455,6 +512,105 @@ extension AppController {
             callHUD.hide()
         }
         Task { try? await self.send(.callAction(payload)) }
+    }
+
+    // MARK: Dialing
+
+    func dial(rawInput: String) {
+        guard let number = PhoneNumberNormalizer.normalize(rawInput) else {
+            showCallFailure("That isn't a number AirBridge can dial.")
+            return
+        }
+        guard status.isConnected else {
+            showCallFailure("Your phone isn't connected.")
+            return
+        }
+        guard callState.state != .ringing, callState.state != .active else {
+            showCallFailure("Your phone is already on a call.")
+            return
+        }
+        // A repeated click or Return must not place a second call.
+        if case .calling = callHUDOutgoing {
+            renderCallHUD()
+            return
+        }
+        let payload = callDial.begin(number: number)
+        callHUDOutgoing = .calling(number: number)
+        renderCallHUD()
+        callDialTimeout?.cancel()
+        callDialTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard !Task.isCancelled, let self else { return }
+            if self.callDial.timeoutElapsed(requestId: payload.requestId) == .noResponse {
+                self.showCallFailure("Your phone didn't respond. Update AirBridge on your phone and try again.")
+            }
+        }
+        Task { try? await self.send(.callDial(payload)) }
+    }
+
+    func showCallFailure(_ message: String) {
+        callHUDOutgoing = .failed(message: message)
+        renderCallHUD()
+        callHUDFailureDismiss?.cancel()
+        callHUDFailureDismiss = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled, let self else { return }
+            if case .failed = self.callHUDOutgoing {
+                self.callHUDOutgoing = nil
+                self.renderCallHUD()
+            }
+        }
+    }
+
+    static func missedCallTrackerKey(_ peerId: UUID) -> String {
+        "missedCallTracker.\(peerId.uuidString.lowercased())"
+    }
+
+    func missedCallTracker(for peerId: UUID) -> MissedCallTracker {
+        if let tracker = missedCallTrackers[peerId] { return tracker }
+        let tracker = defaults.data(forKey: Self.missedCallTrackerKey(peerId))
+            .flatMap { try? JSONDecoder().decode(MissedCallTracker.self, from: $0) }
+            ?? MissedCallTracker()
+        missedCallTrackers[peerId] = tracker
+        return tracker
+    }
+
+    func saveMissedCallTracker(_ tracker: MissedCallTracker, for peerId: UUID) {
+        missedCallTrackers[peerId] = tracker
+        guard let data = try? JSONEncoder().encode(tracker) else { return }
+        defaults.set(data, forKey: Self.missedCallTrackerKey(peerId))
+    }
+
+    func refreshTelHandler() {
+        guard let url = URL(string: "tel:1") else {
+            telHandlerName = nil
+            airBridgeHandlesPhoneLinks = false
+            return
+        }
+        guard let appURL = NSWorkspace.shared.urlForApplication(toOpen: url) else {
+            telHandlerName = nil
+            airBridgeHandlesPhoneLinks = false
+            return
+        }
+        airBridgeHandlesPhoneLinks =
+            appURL.resolvingSymlinksInPath().standardizedFileURL ==
+            Bundle.main.bundleURL.resolvingSymlinksInPath().standardizedFileURL
+        let name = FileManager.default.displayName(atPath: appURL.path)
+        if name.isEmpty {
+            telHandlerName = appURL.deletingPathExtension().lastPathComponent
+        } else {
+            telHandlerName = name
+        }
+    }
+
+    func makeAirBridgeDefaultForPhoneLinks() {
+        let bundleURL = Bundle.main.bundleURL
+        guard bundleURL.pathExtension == "app" else { return }
+        NSWorkspace.shared.setDefaultApplication(at: bundleURL, toOpenURLsWithScheme: "tel") { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshTelHandler()
+            }
+        }
     }
 
     // MARK: Quick actions

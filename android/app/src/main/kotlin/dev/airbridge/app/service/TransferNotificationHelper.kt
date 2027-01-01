@@ -14,6 +14,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import dev.airbridge.app.ConnectionState
 import dev.airbridge.app.R
 import dev.airbridge.app.TransferDirection
 import dev.airbridge.app.TransferItem
@@ -69,17 +70,26 @@ internal class TransferNotificationHelper(
         manager.createNotificationChannel(transfersChannel)
     }
 
-    fun buildForegroundNotification(): Notification {
+    fun buildForegroundNotification(connection: ConnectionState): Notification {
         val contentIntent = PendingIntent.getActivity(
             context,
             0,
             Intent(context, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val text = if (connection is ConnectionState.Connected) {
+            context.getString(
+                R.string.service_notification_text_connected,
+                connection.peerName,
+                connection.transport.label
+            )
+        } else {
+            context.getString(R.string.service_notification_text)
+        }
         return NotificationCompat.Builder(context, AirBridgeService.CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(context.getString(R.string.service_notification_title))
-            .setContentText(context.getString(R.string.service_notification_text))
+            .setContentText(text)
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .setSilent(true)
