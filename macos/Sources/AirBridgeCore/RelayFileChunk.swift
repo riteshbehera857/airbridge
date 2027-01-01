@@ -48,12 +48,15 @@ public enum RelayFileReceiverError: Error, Equatable, Sendable, LocalizedError {
 /// starting with `0x7B` (`{`) is a JSON `ControlEnvelope`.
 ///
 /// ```
-/// [0x46][transferId: 16][fileId: 16][offset: 8 BE][flags: 1][chunk bytes: 0...786432]
+/// [0x46][transferId: 16][fileId: 16][offset: 8 BE][flags: 1][chunk bytes: 0...983040]
 /// ```
 public struct RelayFileChunk: Equatable, Sendable {
     public static let magic: UInt8 = 0x46
     public static let headerLength = 42
-    public static let maxChunkBytes = 786_432
+    public static let maxChunkBytes = 983_040
+    /// Receivers accept up to `maxChunkBytes` (960 KiB), while senders default to 768 KiB
+    /// for backward compatibility with peers enforcing a 768 KiB decode ceiling.
+    public static let sendChunkBytes = 786_432
     public static let lastChunkFlag: UInt8 = 0x01
 
     public var transferId: UUID
@@ -189,8 +192,72 @@ public final class RelayFileReceiver: @unchecked Sendable {
     private let lock = NSLock()
     private var offers: [Key: OfferedFile] = [:]
     private var partials: [Key: Partial] = [:]
+    private var suspendedURLs: [Key: URL] = [:]
 
     public init() {}
+
+    // MARK: Deterministic partial paths
+
+    public static func partialURL(
+        transferId: UUID,
+        fileId: UUID,
+        in destinationDirectory: URL
+    ) -> URL {
+        destinationDirectory.appendingPathComponent(
+            ".airbridge-part-\(transferId.uuidString.lowercased())-\(fileId.uuidString.lowercased()).part"
+        )
+    }
+
+    /// Returns the existing `.part` file size when `0 < size < expectedSize`, else `0`.
+    public func partialOffset(
+        transferId: UUID,
+        fileId: UUID,
+        expectedSize: Int64,
+        in destinationDirectory: URL
+    ) -> Int64 {
+        guard expectedSize > 0 else { return 0 }
+        let url = Self.partialURL(
+            transferId: transferId,
+            fileId: fileId,
+            in: destinationDirectory
+        )
+        return Self.regularFileSize(at: url).flatMap { size in
+            (size > 0 && size < expectedSize) ? size : nil
+        } ?? 0
+    }
+
+    /// Removes `.airbridge-part-*.part` files older than `maxAge` seconds (default 15 minutes).
+    public static func pruneStalePartials(
+        in destinationDirectory: URL,
+        maxAge: TimeInterval = 900
+    ) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: destinationDirectory,
+            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
+            options: []
+        ) else { return }
+        let now = Date()
+        for url in entries {
+            let name = url.lastPathComponent
+            guard name.hasPrefix(".airbridge-part-"), name.hasSuffix(".part") else { continue }
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
+                  values.isRegularFile == true,
+                  let modified = values.contentModificationDate
+            else { continue }
+            if now.timeIntervalSince(modified) > maxAge {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
+
+    static func regularFileSize(at url: URL) -> Int64? {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true,
+              let fileSize = values.fileSize
+        else { return nil }
+        return Int64(fileSize)
+    }
 
     // MARK: Offers
 
@@ -210,7 +277,31 @@ public final class RelayFileReceiver: @unchecked Sendable {
         }
     }
 
-    /// Discards any in-progress temporary files and registered offers for `transferId`.
+    /// Closes open file handles for `transferId` without deleting `.part` files so retries can resume.
+    public func suspend(transferId: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        let partialKeys = partials.keys.filter { $0.transferId == transferId }
+        for key in partialKeys {
+            if let partial = partials.removeValue(forKey: key) {
+                try? partial.handle.close()
+                suspendedURLs[key] = partial.temporaryURL
+            }
+        }
+    }
+
+    /// Closes all open file handles without deleting `.part` files so retries can resume after disconnect.
+    public func suspendAll() {
+        lock.lock()
+        defer { lock.unlock() }
+        for (key, partial) in partials {
+            try? partial.handle.close()
+            suspendedURLs[key] = partial.temporaryURL
+        }
+        partials.removeAll()
+    }
+
+    /// Discards any in-progress or suspended temporary files and registered offers for `transferId`.
     public func abort(transferId: UUID) {
         lock.lock()
         defer { lock.unlock() }
@@ -218,6 +309,12 @@ public final class RelayFileReceiver: @unchecked Sendable {
         for key in partialKeys {
             if let partial = partials[key] {
                 discard(key: key, partial: partial)
+            }
+        }
+        let suspendedKeys = suspendedURLs.keys.filter { $0.transferId == transferId }
+        for key in suspendedKeys {
+            if let url = suspendedURLs.removeValue(forKey: key) {
+                try? FileManager.default.removeItem(at: url)
             }
         }
         for key in Array(offers.keys) where key.transferId == transferId {
@@ -244,14 +341,24 @@ public final class RelayFileReceiver: @unchecked Sendable {
         var partial: Partial
         if let existing = partials[key] {
             partial = existing
+        } else if chunk.offset == 0 {
+            partial = try makePartial(for: key, in: destinationDirectory)
         } else {
-            guard chunk.offset == 0 else {
+            let expectedOffset = Int64(chunk.offset)
+            let url = Self.partialURL(
+                transferId: key.transferId,
+                fileId: key.fileId,
+                in: destinationDirectory
+            )
+            guard expectedOffset < offer.size,
+                  Self.regularFileSize(at: url) == expectedOffset
+            else {
                 throw RelayFileReceiverError.outOfOrderOffset(
                     expected: 0,
                     actual: chunk.offset
                 )
             }
-            partial = try makePartial(in: destinationDirectory)
+            partial = try resumePartial(for: key, at: url, offset: expectedOffset)
         }
 
         guard chunk.offset == UInt64(partial.written) else {
@@ -292,17 +399,21 @@ public final class RelayFileReceiver: @unchecked Sendable {
 
     // MARK: Streaming helpers
 
-    private func makePartial(in directory: URL) throws -> Partial {
+    private func makePartial(for key: Key, in directory: URL) throws -> Partial {
         do {
             try FileManager.default.createDirectory(
                 at: directory,
                 withIntermediateDirectories: true
             )
-            let temporaryURL = directory
-                .appendingPathComponent(".airbridge-\(UUID().uuidString).part")
+            let temporaryURL = Self.partialURL(
+                transferId: key.transferId,
+                fileId: key.fileId,
+                in: directory
+            )
             guard FileManager.default.createFile(atPath: temporaryURL.path, contents: nil) else {
                 throw RelayFileReceiverError.ioFailure("could not create temporary file")
             }
+            suspendedURLs[key] = nil
             do {
                 let handle = try FileHandle(forWritingTo: temporaryURL)
                 return Partial(
@@ -322,10 +433,35 @@ public final class RelayFileReceiver: @unchecked Sendable {
         }
     }
 
+    private func resumePartial(for key: Key, at temporaryURL: URL, offset: Int64) throws -> Partial {
+        do {
+            let handle = try FileHandle(forUpdating: temporaryURL)
+            do {
+                let hasher = try FileTransferService.hashPrefix(of: handle, byteCount: offset)
+                try handle.seekToEnd()
+                suspendedURLs[key] = nil
+                return Partial(
+                    temporaryURL: temporaryURL,
+                    handle: handle,
+                    hasher: hasher,
+                    written: offset
+                )
+            } catch {
+                try? handle.close()
+                throw error
+            }
+        } catch let error as RelayFileReceiverError {
+            throw error
+        } catch {
+            throw RelayFileReceiverError.ioFailure(error.localizedDescription)
+        }
+    }
+
     private func discard(key: Key, partial: Partial) {
         try? partial.handle.close()
         try? FileManager.default.removeItem(at: partial.temporaryURL)
         partials[key] = nil
+        suspendedURLs[key] = nil
     }
 
     private func finish(
@@ -340,6 +476,7 @@ public final class RelayFileReceiver: @unchecked Sendable {
         guard partial.written == offer.size else {
             try? FileManager.default.removeItem(at: partial.temporaryURL)
             partials[key] = nil
+            suspendedURLs[key] = nil
             throw RelayFileReceiverError.sizeMismatch(
                 expected: offer.size,
                 actual: partial.written
@@ -348,6 +485,7 @@ public final class RelayFileReceiver: @unchecked Sendable {
         guard actualHash == offer.sha256 else {
             try? FileManager.default.removeItem(at: partial.temporaryURL)
             partials[key] = nil
+            suspendedURLs[key] = nil
             throw RelayFileReceiverError.hashMismatch(
                 expected: offer.sha256,
                 actual: actualHash
@@ -363,10 +501,12 @@ public final class RelayFileReceiver: @unchecked Sendable {
         } catch {
             try? FileManager.default.removeItem(at: partial.temporaryURL)
             partials[key] = nil
+            suspendedURLs[key] = nil
             throw RelayFileReceiverError.ioFailure(error.localizedDescription)
         }
 
         partials[key] = nil
+        suspendedURLs[key] = nil
         offers.removeValue(forKey: key)
         return CompletedRelayFile(
             transferId: key.transferId,

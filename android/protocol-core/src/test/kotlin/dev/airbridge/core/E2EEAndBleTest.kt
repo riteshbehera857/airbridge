@@ -468,6 +468,12 @@ class RelayFileChunkTest {
     )
 
     @Test
+    fun `default send chunk size stays within decode ceiling`() {
+        assertEquals(786_432, RelayFileChunk.SEND_CHUNK_BYTES)
+        assertTrue(RelayFileChunk.SEND_CHUNK_BYTES <= RelayFileChunk.MAX_CHUNK_BYTES)
+    }
+
+    @Test
     fun `encoded header is exactly 42 bytes with big-endian fields`() {
         val transferId = UUID.fromString("0f8fad5b-d9cb-469f-a165-70867728950e")
         val fileId = UUID.fromString("9f2c4a71-b8e3-4d65-9f2c-4a71b8e3d650")
@@ -640,7 +646,7 @@ class RelayFileChunkTest {
         val chunkSize = RelayFileChunk.MAX_CHUNK_BYTES
         val totalSize = 22 * 1024 * 1024
         val chunkCount = (totalSize + chunkSize - 1) / chunkSize
-        assertEquals(30, chunkCount)
+        val expectedLastChunkSize = totalSize - (chunkCount - 1) * chunkSize
         val contents = ByteArray(totalSize)
         for (index in 0 until chunkCount) {
             val seed = (index * 31) and 0xff
@@ -681,10 +687,10 @@ class RelayFileChunkTest {
             chunksSent += 1
             lastChunkSize = block.size
         }
-        assertEquals(30, chunksSent)
+        assertEquals(chunkCount, chunksSent)
         assertEquals(totalSize.toLong(), offset)
         assertTrue(lastChunkSize < chunkSize, "last chunk must be shorter than a full chunk")
-        assertEquals(262_144, lastChunkSize)
+        assertEquals(expectedLastChunkSize, lastChunkSize)
 
         val finished = completed!!
         assertEquals(offer.transferId, finished.transferId.toString())

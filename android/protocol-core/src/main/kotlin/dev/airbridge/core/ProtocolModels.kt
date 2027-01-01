@@ -16,6 +16,7 @@ import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
@@ -301,7 +302,10 @@ enum class FileTransferPurpose(val wire: String) {
     CLIPBOARD_IMAGE("clipboard_image"),
 
     @SerialName("camera_capture")
-    CAMERA_CAPTURE("camera_capture");
+    CAMERA_CAPTURE("camera_capture"),
+
+    @SerialName("storage_fetch")
+    STORAGE_FETCH("storage_fetch");
 
     companion object {
         fun fromWire(wire: String): FileTransferPurpose? = entries.firstOrNull { it.wire == wire }
@@ -334,6 +338,220 @@ enum class FileFetchStatus(val wire: String) {
 
     companion object {
         fun fromWire(wire: String): FileFetchStatus? = entries.firstOrNull { it.wire == wire }
+    }
+}
+
+@Serializable
+enum class RemoteActionKind(val wire: String) {
+    @SerialName("shortcut")
+    SHORTCUT("shortcut"),
+
+    @SerialName("app")
+    APP("app"),
+
+    @SerialName("script")
+    SCRIPT("script");
+
+    companion object {
+        fun fromWire(wire: String): RemoteActionKind? = entries.firstOrNull { it.wire == wire }
+    }
+}
+
+@Serializable
+enum class RemoteSystemCommand(val wire: String) {
+    @SerialName("play_pause")
+    PLAY_PAUSE("play_pause"),
+
+    @SerialName("next_track")
+    NEXT_TRACK("next_track"),
+
+    @SerialName("prev_track")
+    PREV_TRACK("prev_track"),
+
+    @SerialName("volume_up")
+    VOLUME_UP("volume_up"),
+
+    @SerialName("volume_down")
+    VOLUME_DOWN("volume_down"),
+
+    @SerialName("mute_toggle")
+    MUTE_TOGGLE("mute_toggle"),
+
+    @SerialName("brightness_up")
+    BRIGHTNESS_UP("brightness_up"),
+
+    @SerialName("brightness_down")
+    BRIGHTNESS_DOWN("brightness_down"),
+
+    @SerialName("lock_screen")
+    LOCK_SCREEN("lock_screen"),
+
+    @SerialName("sleep_mac")
+    SLEEP_MAC("sleep_mac");
+
+    companion object {
+        fun fromWire(wire: String): RemoteSystemCommand? = entries.firstOrNull { it.wire == wire }
+    }
+}
+
+@Serializable
+enum class RemoteInputKind(val wire: String) {
+    @SerialName("move")
+    MOVE("move"),
+
+    @SerialName("click")
+    CLICK("click"),
+
+    @SerialName("mouse_down")
+    MOUSE_DOWN("mouse_down"),
+
+    @SerialName("mouse_up")
+    MOUSE_UP("mouse_up"),
+
+    @SerialName("scroll")
+    SCROLL("scroll"),
+
+    @SerialName("text")
+    TEXT("text"),
+
+    @SerialName("key")
+    KEY("key");
+
+    companion object {
+        fun fromWire(wire: String): RemoteInputKind? = entries.firstOrNull { it.wire == wire }
+    }
+}
+
+@Serializable
+enum class RemoteMouseButton(val wire: String) {
+    @SerialName("left")
+    LEFT("left"),
+
+    @SerialName("right")
+    RIGHT("right");
+
+    companion object {
+        fun fromWire(wire: String): RemoteMouseButton? = entries.firstOrNull { it.wire == wire }
+    }
+}
+
+@Serializable
+enum class RemoteKey(val wire: String) {
+    @SerialName("return")
+    RETURN("return"),
+
+    @SerialName("escape")
+    ESCAPE("escape"),
+
+    @SerialName("tab")
+    TAB("tab"),
+
+    @SerialName("delete")
+    DELETE("delete"),
+
+    @SerialName("space")
+    SPACE("space"),
+
+    @SerialName("up")
+    UP("up"),
+
+    @SerialName("down")
+    DOWN("down"),
+
+    @SerialName("left")
+    LEFT("left"),
+
+    @SerialName("right")
+    RIGHT("right"),
+
+    @SerialName("a")
+    A("a"),
+
+    @SerialName("c")
+    C("c"),
+
+    @SerialName("f")
+    F("f"),
+
+    @SerialName("l")
+    L("l"),
+
+    @SerialName("q")
+    Q("q"),
+
+    @SerialName("r")
+    R("r"),
+
+    @SerialName("s")
+    S("s"),
+
+    @SerialName("t")
+    T("t"),
+
+    @SerialName("v")
+    V("v"),
+
+    @SerialName("w")
+    W("w"),
+
+    @SerialName("x")
+    X("x"),
+
+    @SerialName("z")
+    Z("z");
+
+    companion object {
+        fun fromWire(wire: String): RemoteKey? = entries.firstOrNull { it.wire == wire }
+    }
+}
+
+@Serializable
+enum class RemoteKeyModifier(val wire: String) {
+    @SerialName("cmd")
+    CMD("cmd"),
+
+    @SerialName("shift")
+    SHIFT("shift"),
+
+    @SerialName("opt")
+    OPT("opt"),
+
+    @SerialName("ctrl")
+    CTRL("ctrl");
+
+    companion object {
+        fun fromWire(wire: String): RemoteKeyModifier? = entries.firstOrNull { it.wire == wire }
+    }
+}
+
+@Serializable
+enum class RemoteResultStatus(val wire: String) {
+    @SerialName("awaiting_approval")
+    AWAITING_APPROVAL("awaiting_approval"),
+
+    @SerialName("ok")
+    OK("ok"),
+
+    @SerialName("failed")
+    FAILED("failed"),
+
+    @SerialName("denied")
+    DENIED("denied"),
+
+    @SerialName("disabled")
+    DISABLED("disabled"),
+
+    @SerialName("lan_required")
+    LAN_REQUIRED("lan_required"),
+
+    @SerialName("permission_required")
+    PERMISSION_REQUIRED("permission_required"),
+
+    @SerialName("not_found")
+    NOT_FOUND("not_found");
+
+    companion object {
+        fun fromWire(wire: String): RemoteResultStatus? = entries.firstOrNull { it.wire == wire }
     }
 }
 
@@ -408,7 +626,40 @@ enum class PacketType(val wire: String) {
     FILE_FETCH_REQUEST("file_fetch_request"),
 
     @SerialName("file_fetch_status")
-    FILE_FETCH_STATUS("file_fetch_status");
+    FILE_FETCH_STATUS("file_fetch_status"),
+
+    @SerialName("fs_list_request")
+    FS_LIST_REQUEST("fs_list_request"),
+
+    @SerialName("fs_list_response")
+    FS_LIST_RESPONSE("fs_list_response"),
+
+    @SerialName("fs_read_request")
+    FS_READ_REQUEST("fs_read_request"),
+
+    @SerialName("fs_mkdir_request")
+    FS_MKDIR_REQUEST("fs_mkdir_request"),
+
+    @SerialName("fs_op_response")
+    FS_OP_RESPONSE("fs_op_response"),
+
+    @SerialName("remote_capabilities_request")
+    REMOTE_CAPABILITIES_REQUEST("remote_capabilities_request"),
+
+    @SerialName("remote_capabilities")
+    REMOTE_CAPABILITIES("remote_capabilities"),
+
+    @SerialName("remote_system_control")
+    REMOTE_SYSTEM_CONTROL("remote_system_control"),
+
+    @SerialName("remote_input")
+    REMOTE_INPUT("remote_input"),
+
+    @SerialName("remote_action_run")
+    REMOTE_ACTION_RUN("remote_action_run"),
+
+    @SerialName("remote_result")
+    REMOTE_RESULT("remote_result");
 
     companion object {
         fun fromWire(wire: String): PacketType? = entries.firstOrNull { it.wire == wire }
@@ -602,13 +853,17 @@ data class OfferedFile(
 data class FileOfferPayload(
     val transferId: String,
     val files: List<OfferedFile>,
-    val purpose: FileTransferPurpose = FileTransferPurpose.FILE
+    val purpose: FileTransferPurpose = FileTransferPurpose.FILE,
+    val destinationPath: String? = null
 ) : PacketPayload {
     init {
         ProtocolValidation.requireCanonicalUuid(transferId, "transferId")
         if (files.size !in 1..256) throw ProtocolException("invalid files")
         if (files.map { it.fileId }.toSet().size != files.size) {
             throw ProtocolException("invalid files.fileId")
+        }
+        if (destinationPath != null) {
+            ProtocolValidation.requireByteLength(destinationPath, 1..1024, "destinationPath")
         }
     }
 
@@ -635,6 +890,9 @@ internal object FileOfferPayloadSerializer : KSerializer<FileOfferPayload> {
                 if (value.purpose != FileTransferPurpose.FILE) {
                     put("purpose", value.purpose.wire)
                 }
+                if (value.destinationPath != null) {
+                    put("destinationPath", value.destinationPath)
+                }
             }
         )
     }
@@ -645,7 +903,7 @@ internal object FileOfferPayloadSerializer : KSerializer<FileOfferPayload> {
         val obj = jsonDecoder.decodeJsonElement() as? JsonObject
             ?: throw ProtocolException("file_offer payload must be a JSON object")
 
-        val allowed = setOf("transferId", "files", "purpose")
+        val allowed = setOf("transferId", "files", "purpose", "destinationPath")
         val extra = obj.keys.firstOrNull { it !in allowed }
         if (extra != null) throw ProtocolException("unexpected field $extra")
 
@@ -671,15 +929,82 @@ internal object FileOfferPayloadSerializer : KSerializer<FileOfferPayload> {
         } else {
             FileTransferPurpose.FILE
         }
-        return FileOfferPayload(transferId = transferId, files = files, purpose = purpose)
+        val destinationPath = if ("destinationPath" in obj) {
+            (obj["destinationPath"] as? JsonPrimitive)?.asStringOrNull()
+                ?: throw ProtocolException("invalid field destinationPath")
+        } else {
+            null
+        }
+        return FileOfferPayload(
+            transferId = transferId,
+            files = files,
+            purpose = purpose,
+            destinationPath = destinationPath
+        )
     }
 }
 
-@Serializable
-data class AcceptedFile(val fileId: String, val transferToken: String) {
+@Serializable(with = AcceptedFileSerializer::class)
+data class AcceptedFile(
+    val fileId: String,
+    val transferToken: String,
+    val resumeOffset: Long? = null
+) {
     init {
         ProtocolValidation.requireCanonicalUuid(fileId, "fileId")
         ProtocolValidation.requireLowercaseHex(transferToken, 32, "transferToken")
+        if (resumeOffset != null) {
+            ProtocolValidation.requireSafeInteger(resumeOffset, "resumeOffset")
+        }
+    }
+}
+
+internal object AcceptedFileSerializer : KSerializer<AcceptedFile> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.AcceptedFile")
+
+    override fun serialize(encoder: Encoder, value: AcceptedFile) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("AcceptedFile requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("fileId", value.fileId)
+                put("transferToken", value.transferToken)
+                val offset = value.resumeOffset
+                if (offset != null && offset > 0L) {
+                    put("resumeOffset", offset)
+                }
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): AcceptedFile {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("AcceptedFile requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("accepted file must be a JSON object")
+
+        val allowed = setOf("fileId", "transferToken", "resumeOffset")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val fileId = (obj["fileId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field fileId")
+        val transferToken = (obj["transferToken"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field transferToken")
+        val resumeOffset = if ("resumeOffset" in obj) {
+            val parsed = (obj["resumeOffset"] as? JsonPrimitive)?.asLongOrNull()
+                ?: throw ProtocolException("invalid field resumeOffset")
+            ProtocolValidation.requireSafeInteger(parsed, "resumeOffset")
+            parsed.takeIf { it > 0L }
+        } else {
+            null
+        }
+        return AcceptedFile(
+            fileId = fileId,
+            transferToken = transferToken,
+            resumeOffset = resumeOffset
+        )
     }
 }
 
@@ -1050,6 +1375,984 @@ internal object FileFetchStatusPayloadSerializer : KSerializer<FileFetchStatusPa
     }
 }
 
+// MARK: - Payload: file storage access
+
+@Serializable(with = FsEntrySerializer::class)
+data class FsEntry(
+    val path: String,
+    val name: String,
+    val isDirectory: Boolean,
+    val size: Long,
+    val modifiedAt: Long,
+    val mime: String? = null,
+    val childCount: Long? = null
+) {
+    init {
+        ProtocolValidation.requireByteLength(path, 1..1024, "path")
+        ProtocolValidation.requireByteLength(name, 1..255, "name")
+        ProtocolValidation.requireSafeInteger(size, "size")
+        ProtocolValidation.requireSafeInteger(modifiedAt, "modifiedAt")
+        if (mime != null) ProtocolValidation.requireByteLength(mime, 1..128, "mime")
+        if (childCount != null) ProtocolValidation.requireSafeInteger(childCount, "childCount")
+    }
+}
+
+internal object FsEntrySerializer : KSerializer<FsEntry> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.FsEntry")
+
+    override fun serialize(encoder: Encoder, value: FsEntry) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("FsEntry requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(fsEntryToJson(value))
+    }
+
+    override fun deserialize(decoder: Decoder): FsEntry {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("FsEntry requires a JSON decoder")
+        return fsEntryFromJson(jsonDecoder.decodeJsonElement())
+    }
+}
+
+private fun fsEntryToJson(entry: FsEntry): JsonObject = buildJsonObject {
+    put("path", entry.path)
+    put("name", entry.name)
+    put("isDirectory", entry.isDirectory)
+    put("size", entry.size)
+    put("modifiedAt", entry.modifiedAt)
+    if (entry.mime != null) put("mime", entry.mime)
+    if (entry.childCount != null) put("childCount", entry.childCount)
+}
+
+private fun fsEntryFromJson(element: JsonElement): FsEntry {
+    val obj = element as? JsonObject
+        ?: throw ProtocolException("invalid field entry")
+
+    val allowed = setOf("path", "name", "isDirectory", "size", "modifiedAt", "mime", "childCount")
+    val extra = obj.keys.firstOrNull { it !in allowed }
+    if (extra != null) throw ProtocolException("unexpected field $extra")
+
+    val path = (obj["path"] as? JsonPrimitive)?.asStringOrNull()
+        ?: throw ProtocolException("invalid field path")
+    val name = (obj["name"] as? JsonPrimitive)?.asStringOrNull()
+        ?: throw ProtocolException("invalid field name")
+    val isDirectory = (obj["isDirectory"] as? JsonPrimitive)?.asBooleanOrNull()
+        ?: throw ProtocolException("invalid field isDirectory")
+    val size = (obj["size"] as? JsonPrimitive)?.asLongOrNull()
+        ?: throw ProtocolException("invalid field size")
+    val modifiedAt = (obj["modifiedAt"] as? JsonPrimitive)?.asLongOrNull()
+        ?: throw ProtocolException("invalid field modifiedAt")
+    val mime = if ("mime" in obj) {
+        (obj["mime"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field mime")
+    } else {
+        null
+    }
+    val childCount = if ("childCount" in obj) {
+        (obj["childCount"] as? JsonPrimitive)?.asLongOrNull()
+            ?: throw ProtocolException("invalid field childCount")
+    } else {
+        null
+    }
+    return FsEntry(
+        path = path,
+        name = name,
+        isDirectory = isDirectory,
+        size = size,
+        modifiedAt = modifiedAt,
+        mime = mime,
+        childCount = childCount
+    )
+}
+
+@Serializable(with = FsListRequestPayloadSerializer::class)
+data class FsListRequestPayload(
+    val requestId: String,
+    val path: String? = null,
+    val includeHidden: Boolean? = null
+) : PacketPayload {
+    init {
+        ProtocolValidation.requireCanonicalUuid(requestId, "requestId")
+        if (path != null) ProtocolValidation.requireByteLength(path, 1..1024, "path")
+    }
+
+    override val type: PacketType get() = PacketType.FS_LIST_REQUEST
+}
+
+internal object FsListRequestPayloadSerializer : KSerializer<FsListRequestPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.FsListRequestPayload")
+
+    override fun serialize(encoder: Encoder, value: FsListRequestPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("FsListRequestPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("requestId", value.requestId)
+                if (value.path != null) put("path", value.path)
+                if (value.includeHidden != null) put("includeHidden", value.includeHidden)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): FsListRequestPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("FsListRequestPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("fs_list_request payload must be a JSON object")
+
+        val allowed = setOf("requestId", "path", "includeHidden")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val requestId = (obj["requestId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field requestId")
+        val path = if ("path" in obj) {
+            (obj["path"] as? JsonPrimitive)?.asStringOrNull()
+                ?: throw ProtocolException("invalid field path")
+        } else {
+            null
+        }
+        val includeHidden = if ("includeHidden" in obj) {
+            (obj["includeHidden"] as? JsonPrimitive)?.asBooleanOrNull()
+                ?: throw ProtocolException("invalid field includeHidden")
+        } else {
+            null
+        }
+        return FsListRequestPayload(
+            requestId = requestId,
+            path = path,
+            includeHidden = includeHidden
+        )
+    }
+}
+
+@Serializable(with = FsListResponsePayloadSerializer::class)
+data class FsListResponsePayload(
+    val requestId: String,
+    val path: String,
+    val entries: List<FsEntry>,
+    val writable: Boolean,
+    val error: String? = null
+) : PacketPayload {
+    init {
+        ProtocolValidation.requireCanonicalUuid(requestId, "requestId")
+        ProtocolValidation.requireByteLength(path, 0..1024, "path")
+        if (entries.size !in 0..500) throw ProtocolException("invalid entries")
+        if (error != null) ProtocolValidation.requireByteLength(error, 1..256, "error")
+    }
+
+    override val type: PacketType get() = PacketType.FS_LIST_RESPONSE
+}
+
+internal object FsListResponsePayloadSerializer : KSerializer<FsListResponsePayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.FsListResponsePayload")
+
+    override fun serialize(encoder: Encoder, value: FsListResponsePayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("FsListResponsePayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("requestId", value.requestId)
+                put("path", value.path)
+                put(
+                    "entries",
+                    buildJsonArray {
+                        for (entry in value.entries) {
+                            add(fsEntryToJson(entry))
+                        }
+                    }
+                )
+                put("writable", value.writable)
+                if (value.error != null) put("error", value.error)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): FsListResponsePayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("FsListResponsePayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("fs_list_response payload must be a JSON object")
+
+        val allowed = setOf("requestId", "path", "entries", "writable", "error")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val requestId = (obj["requestId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field requestId")
+        val path = (obj["path"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field path")
+        val entriesElement = obj["entries"] as? JsonArray
+            ?: throw ProtocolException("invalid field entries")
+        val entries = entriesElement.map { fsEntryFromJson(it) }
+        val writable = (obj["writable"] as? JsonPrimitive)?.asBooleanOrNull()
+            ?: throw ProtocolException("invalid field writable")
+        val error = if ("error" in obj) {
+            (obj["error"] as? JsonPrimitive)?.asStringOrNull()
+                ?: throw ProtocolException("invalid field error")
+        } else {
+            null
+        }
+        return FsListResponsePayload(
+            requestId = requestId,
+            path = path,
+            entries = entries,
+            writable = writable,
+            error = error
+        )
+    }
+}
+
+@Serializable(with = FsReadRequestPayloadSerializer::class)
+data class FsReadRequestPayload(
+    val requestId: String,
+    val path: String,
+    val transferId: String
+) : PacketPayload {
+    init {
+        ProtocolValidation.requireCanonicalUuid(requestId, "requestId")
+        ProtocolValidation.requireByteLength(path, 1..1024, "path")
+        ProtocolValidation.requireCanonicalUuid(transferId, "transferId")
+    }
+
+    override val type: PacketType get() = PacketType.FS_READ_REQUEST
+}
+
+internal object FsReadRequestPayloadSerializer : KSerializer<FsReadRequestPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.FsReadRequestPayload")
+
+    override fun serialize(encoder: Encoder, value: FsReadRequestPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("FsReadRequestPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("requestId", value.requestId)
+                put("path", value.path)
+                put("transferId", value.transferId)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): FsReadRequestPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("FsReadRequestPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("fs_read_request payload must be a JSON object")
+
+        val allowed = setOf("requestId", "path", "transferId")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val requestId = (obj["requestId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field requestId")
+        val path = (obj["path"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field path")
+        val transferId = (obj["transferId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field transferId")
+        return FsReadRequestPayload(
+            requestId = requestId,
+            path = path,
+            transferId = transferId
+        )
+    }
+}
+
+@Serializable(with = FsMkdirRequestPayloadSerializer::class)
+data class FsMkdirRequestPayload(
+    val requestId: String,
+    val parentPath: String,
+    val name: String
+) : PacketPayload {
+    init {
+        ProtocolValidation.requireCanonicalUuid(requestId, "requestId")
+        ProtocolValidation.requireByteLength(parentPath, 1..1024, "parentPath")
+        ProtocolValidation.requireByteLength(name, 1..255, "name")
+    }
+
+    override val type: PacketType get() = PacketType.FS_MKDIR_REQUEST
+}
+
+internal object FsMkdirRequestPayloadSerializer : KSerializer<FsMkdirRequestPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.FsMkdirRequestPayload")
+
+    override fun serialize(encoder: Encoder, value: FsMkdirRequestPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("FsMkdirRequestPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("requestId", value.requestId)
+                put("parentPath", value.parentPath)
+                put("name", value.name)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): FsMkdirRequestPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("FsMkdirRequestPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("fs_mkdir_request payload must be a JSON object")
+
+        val allowed = setOf("requestId", "parentPath", "name")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val requestId = (obj["requestId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field requestId")
+        val parentPath = (obj["parentPath"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field parentPath")
+        val name = (obj["name"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field name")
+        return FsMkdirRequestPayload(
+            requestId = requestId,
+            parentPath = parentPath,
+            name = name
+        )
+    }
+}
+
+@Serializable(with = FsOpResponsePayloadSerializer::class)
+data class FsOpResponsePayload(
+    val requestId: String,
+    val ok: Boolean,
+    val entry: FsEntry? = null,
+    val error: String? = null
+) : PacketPayload {
+    init {
+        ProtocolValidation.requireCanonicalUuid(requestId, "requestId")
+        if (error != null) ProtocolValidation.requireByteLength(error, 1..256, "error")
+    }
+
+    override val type: PacketType get() = PacketType.FS_OP_RESPONSE
+}
+
+internal object FsOpResponsePayloadSerializer : KSerializer<FsOpResponsePayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.FsOpResponsePayload")
+
+    override fun serialize(encoder: Encoder, value: FsOpResponsePayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("FsOpResponsePayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("requestId", value.requestId)
+                put("ok", value.ok)
+                if (value.entry != null) put("entry", fsEntryToJson(value.entry))
+                if (value.error != null) put("error", value.error)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): FsOpResponsePayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("FsOpResponsePayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("fs_op_response payload must be a JSON object")
+
+        val allowed = setOf("requestId", "ok", "entry", "error")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val requestId = (obj["requestId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field requestId")
+        val ok = (obj["ok"] as? JsonPrimitive)?.asBooleanOrNull()
+            ?: throw ProtocolException("invalid field ok")
+        val entry = if ("entry" in obj) {
+            fsEntryFromJson(obj.getValue("entry"))
+        } else {
+            null
+        }
+        val error = if ("error" in obj) {
+            (obj["error"] as? JsonPrimitive)?.asStringOrNull()
+                ?: throw ProtocolException("invalid field error")
+        } else {
+            null
+        }
+        return FsOpResponsePayload(
+            requestId = requestId,
+            ok = ok,
+            entry = entry,
+            error = error
+        )
+    }
+}
+
+
+// MARK: - Payload: Mac Remote
+
+data class RemoteActionSummary(
+    val actionId: String,
+    val name: String,
+    val kind: RemoteActionKind,
+    val requiresApproval: Boolean,
+    val lanOnly: Boolean
+) {
+    init {
+        ProtocolValidation.requireCanonicalUuid(actionId, "actionId")
+        ProtocolValidation.requireByteLength(name, 1..64, "name")
+    }
+}
+
+@Serializable(with = RemoteCapabilitiesRequestPayloadSerializer::class)
+data object RemoteCapabilitiesRequestPayload : PacketPayload {
+    override val type: PacketType get() = PacketType.REMOTE_CAPABILITIES_REQUEST
+}
+
+internal object RemoteCapabilitiesRequestPayloadSerializer :
+    KSerializer<RemoteCapabilitiesRequestPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.RemoteCapabilitiesRequestPayload")
+
+    override fun serialize(encoder: Encoder, value: RemoteCapabilitiesRequestPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("RemoteCapabilitiesRequestPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(buildJsonObject {})
+    }
+
+    override fun deserialize(decoder: Decoder): RemoteCapabilitiesRequestPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("RemoteCapabilitiesRequestPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("remote_capabilities_request payload must be a JSON object")
+        val extra = obj.keys.firstOrNull()
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+        return RemoteCapabilitiesRequestPayload
+    }
+}
+
+@Serializable(with = RemoteCapabilitiesPayloadSerializer::class)
+data class RemoteCapabilitiesPayload(
+    val enabled: Boolean,
+    val accessibilityGranted: Boolean,
+    val quickControlsEnabled: Boolean,
+    val inputEnabled: Boolean,
+    val inputLanOnly: Boolean,
+    val actionsEnabled: Boolean,
+    val rawShellEnabled: Boolean,
+    val actions: List<RemoteActionSummary>
+) : PacketPayload {
+    init {
+        if (actions.size > 50) throw ProtocolException("invalid actions")
+    }
+
+    override val type: PacketType get() = PacketType.REMOTE_CAPABILITIES
+}
+
+internal object RemoteCapabilitiesPayloadSerializer : KSerializer<RemoteCapabilitiesPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.RemoteCapabilitiesPayload")
+
+    override fun serialize(encoder: Encoder, value: RemoteCapabilitiesPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("RemoteCapabilitiesPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("enabled", value.enabled)
+                put("accessibilityGranted", value.accessibilityGranted)
+                put("quickControlsEnabled", value.quickControlsEnabled)
+                put("inputEnabled", value.inputEnabled)
+                put("inputLanOnly", value.inputLanOnly)
+                put("actionsEnabled", value.actionsEnabled)
+                put("rawShellEnabled", value.rawShellEnabled)
+                put(
+                    "actions",
+                    buildJsonArray {
+                        for (action in value.actions) {
+                            add(remoteActionSummaryToJson(action))
+                        }
+                    }
+                )
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): RemoteCapabilitiesPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("RemoteCapabilitiesPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("remote_capabilities payload must be a JSON object")
+
+        val allowed = setOf(
+            "enabled",
+            "accessibilityGranted",
+            "quickControlsEnabled",
+            "inputEnabled",
+            "inputLanOnly",
+            "actionsEnabled",
+            "rawShellEnabled",
+            "actions"
+        )
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+        val missing = allowed.firstOrNull { it !in obj.keys }
+        if (missing != null) throw ProtocolException("missing field $missing")
+
+        val actionsElement = obj["actions"] as? JsonArray
+            ?: throw ProtocolException("invalid field actions")
+        return RemoteCapabilitiesPayload(
+            enabled = (obj["enabled"] as? JsonPrimitive)?.asBooleanOrNull()
+                ?: throw ProtocolException("invalid field enabled"),
+            accessibilityGranted = (obj["accessibilityGranted"] as? JsonPrimitive)?.asBooleanOrNull()
+                ?: throw ProtocolException("invalid field accessibilityGranted"),
+            quickControlsEnabled = (obj["quickControlsEnabled"] as? JsonPrimitive)?.asBooleanOrNull()
+                ?: throw ProtocolException("invalid field quickControlsEnabled"),
+            inputEnabled = (obj["inputEnabled"] as? JsonPrimitive)?.asBooleanOrNull()
+                ?: throw ProtocolException("invalid field inputEnabled"),
+            inputLanOnly = (obj["inputLanOnly"] as? JsonPrimitive)?.asBooleanOrNull()
+                ?: throw ProtocolException("invalid field inputLanOnly"),
+            actionsEnabled = (obj["actionsEnabled"] as? JsonPrimitive)?.asBooleanOrNull()
+                ?: throw ProtocolException("invalid field actionsEnabled"),
+            rawShellEnabled = (obj["rawShellEnabled"] as? JsonPrimitive)?.asBooleanOrNull()
+                ?: throw ProtocolException("invalid field rawShellEnabled"),
+            actions = actionsElement.map { remoteActionSummaryFromJson(it) }
+        )
+    }
+}
+
+private fun remoteActionSummaryToJson(summary: RemoteActionSummary): JsonObject = buildJsonObject {
+    put("actionId", summary.actionId)
+    put("name", summary.name)
+    put("kind", summary.kind.wire)
+    put("requiresApproval", summary.requiresApproval)
+    put("lanOnly", summary.lanOnly)
+}
+
+private fun remoteActionSummaryFromJson(element: JsonElement): RemoteActionSummary {
+    val obj = element as? JsonObject
+        ?: throw ProtocolException("invalid field actions")
+
+    val allowed = setOf("actionId", "name", "kind", "requiresApproval", "lanOnly")
+    val extra = obj.keys.firstOrNull { it !in allowed }
+    if (extra != null) throw ProtocolException("unexpected field $extra")
+    val missing = allowed.firstOrNull { it !in obj.keys }
+    if (missing != null) throw ProtocolException("missing field $missing")
+
+    val actionId = (obj["actionId"] as? JsonPrimitive)?.asStringOrNull()
+        ?: throw ProtocolException("invalid field actionId")
+    val name = (obj["name"] as? JsonPrimitive)?.asStringOrNull()
+        ?: throw ProtocolException("invalid field name")
+    val wireKind = (obj["kind"] as? JsonPrimitive)?.asStringOrNull()
+        ?: throw ProtocolException("invalid field kind")
+    val kind = RemoteActionKind.fromWire(wireKind)
+        ?: throw ProtocolException("invalid field kind")
+    val requiresApproval = (obj["requiresApproval"] as? JsonPrimitive)?.asBooleanOrNull()
+        ?: throw ProtocolException("invalid field requiresApproval")
+    val lanOnly = (obj["lanOnly"] as? JsonPrimitive)?.asBooleanOrNull()
+        ?: throw ProtocolException("invalid field lanOnly")
+    return RemoteActionSummary(
+        actionId = actionId,
+        name = name,
+        kind = kind,
+        requiresApproval = requiresApproval,
+        lanOnly = lanOnly
+    )
+}
+
+@Serializable(with = RemoteSystemControlPayloadSerializer::class)
+data class RemoteSystemControlPayload(
+    val requestId: String,
+    val command: RemoteSystemCommand
+) : PacketPayload {
+    init {
+        ProtocolValidation.requireCanonicalUuid(requestId, "requestId")
+    }
+
+    override val type: PacketType get() = PacketType.REMOTE_SYSTEM_CONTROL
+}
+
+internal object RemoteSystemControlPayloadSerializer : KSerializer<RemoteSystemControlPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.RemoteSystemControlPayload")
+
+    override fun serialize(encoder: Encoder, value: RemoteSystemControlPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("RemoteSystemControlPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("requestId", value.requestId)
+                put("command", value.command.wire)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): RemoteSystemControlPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("RemoteSystemControlPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("remote_system_control payload must be a JSON object")
+
+        val allowed = setOf("requestId", "command")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+        val missing = allowed.firstOrNull { it !in obj.keys }
+        if (missing != null) throw ProtocolException("missing field $missing")
+
+        val requestId = (obj["requestId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field requestId")
+        val wireCommand = (obj["command"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field command")
+        val command = RemoteSystemCommand.fromWire(wireCommand)
+            ?: throw ProtocolException("invalid field command")
+        return RemoteSystemControlPayload(requestId = requestId, command = command)
+    }
+}
+
+@Serializable(with = RemoteInputPayloadSerializer::class)
+data class RemoteInputPayload(
+    val kind: RemoteInputKind,
+    val dx: Int? = null,
+    val dy: Int? = null,
+    val button: RemoteMouseButton? = null,
+    val count: Int? = null,
+    val text: String? = null,
+    val key: RemoteKey? = null,
+    val modifiers: List<RemoteKeyModifier>? = null
+) : PacketPayload {
+    init {
+        when (kind) {
+            RemoteInputKind.MOVE, RemoteInputKind.SCROLL -> {
+                if (dx == null || dx !in -4096..4096) throw ProtocolException("invalid dx")
+                if (dy == null || dy !in -4096..4096) throw ProtocolException("invalid dy")
+                if (button != null || count != null || text != null || key != null || modifiers != null) {
+                    throw ProtocolException("unexpected field for $kind")
+                }
+            }
+            RemoteInputKind.CLICK -> {
+                if (dx != null || dy != null || text != null || key != null || modifiers != null) {
+                    throw ProtocolException("unexpected field for $kind")
+                }
+                if (count != null && count !in 1..3) throw ProtocolException("invalid count")
+            }
+            RemoteInputKind.MOUSE_DOWN, RemoteInputKind.MOUSE_UP -> {
+                if (dx != null || dy != null || count != null || text != null || key != null || modifiers != null) {
+                    throw ProtocolException("unexpected field for $kind")
+                }
+            }
+            RemoteInputKind.TEXT -> {
+                if (text == null) throw ProtocolException("invalid text")
+                ProtocolValidation.requireByteLength(text, 1..512, "text")
+                if (dx != null || dy != null || button != null || count != null || key != null || modifiers != null) {
+                    throw ProtocolException("unexpected field for $kind")
+                }
+            }
+            RemoteInputKind.KEY -> {
+                if (key == null) throw ProtocolException("invalid key")
+                if (dx != null || dy != null || button != null || count != null || text != null) {
+                    throw ProtocolException("unexpected field for $kind")
+                }
+                if (modifiers != null && modifiers.isNotEmpty()) {
+                    if (modifiers.size > 4 || modifiers.toSet().size != modifiers.size) {
+                        throw ProtocolException("invalid modifiers")
+                    }
+                }
+            }
+        }
+    }
+
+    override val type: PacketType get() = PacketType.REMOTE_INPUT
+}
+
+internal object RemoteInputPayloadSerializer : KSerializer<RemoteInputPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.RemoteInputPayload")
+
+    override fun serialize(encoder: Encoder, value: RemoteInputPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("RemoteInputPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("kind", value.kind.wire)
+                when (value.kind) {
+                    RemoteInputKind.MOVE, RemoteInputKind.SCROLL -> {
+                        put("dx", value.dx!!)
+                        put("dy", value.dy!!)
+                    }
+                    RemoteInputKind.CLICK -> {
+                        if (value.button != null) put("button", value.button.wire)
+                        if (value.count != null) put("count", value.count)
+                    }
+                    RemoteInputKind.MOUSE_DOWN, RemoteInputKind.MOUSE_UP -> {
+                        if (value.button != null) put("button", value.button.wire)
+                    }
+                    RemoteInputKind.TEXT -> {
+                        put("text", value.text!!)
+                    }
+                    RemoteInputKind.KEY -> {
+                        put("key", value.key!!.wire)
+                        if (!value.modifiers.isNullOrEmpty()) {
+                            put(
+                                "modifiers",
+                                buildJsonArray {
+                                    for (mod in value.modifiers) add(JsonPrimitive(mod.wire))
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): RemoteInputPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("RemoteInputPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("remote_input payload must be a JSON object")
+
+        val wireKind = (obj["kind"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field kind")
+        val kind = RemoteInputKind.fromWire(wireKind)
+            ?: throw ProtocolException("invalid field kind")
+
+        fun checkAllowed(allowed: Set<String>) {
+            val extra = obj.keys.firstOrNull { it !in allowed }
+            if (extra != null) throw ProtocolException("unexpected field $extra")
+        }
+
+        return when (kind) {
+            RemoteInputKind.MOVE, RemoteInputKind.SCROLL -> {
+                checkAllowed(setOf("kind", "dx", "dy"))
+                val dx = (obj["dx"] as? JsonPrimitive)?.asIntegerOrNull()
+                    ?: throw ProtocolException("invalid field dx")
+                val dy = (obj["dy"] as? JsonPrimitive)?.asIntegerOrNull()
+                    ?: throw ProtocolException("invalid field dy")
+                RemoteInputPayload(kind = kind, dx = dx, dy = dy)
+            }
+            RemoteInputKind.CLICK -> {
+                checkAllowed(setOf("kind", "button", "count"))
+                val button = if ("button" in obj) {
+                    val wireButton = (obj["button"] as? JsonPrimitive)?.asStringOrNull()
+                        ?: throw ProtocolException("invalid field button")
+                    RemoteMouseButton.fromWire(wireButton)
+                        ?: throw ProtocolException("invalid field button")
+                } else {
+                    null
+                }
+                val count = if ("count" in obj) {
+                    (obj["count"] as? JsonPrimitive)?.asIntegerOrNull()
+                        ?: throw ProtocolException("invalid field count")
+                } else {
+                    null
+                }
+                RemoteInputPayload(kind = kind, button = button, count = count)
+            }
+            RemoteInputKind.MOUSE_DOWN, RemoteInputKind.MOUSE_UP -> {
+                checkAllowed(setOf("kind", "button"))
+                val button = if ("button" in obj) {
+                    val wireButton = (obj["button"] as? JsonPrimitive)?.asStringOrNull()
+                        ?: throw ProtocolException("invalid field button")
+                    RemoteMouseButton.fromWire(wireButton)
+                        ?: throw ProtocolException("invalid field button")
+                } else {
+                    null
+                }
+                RemoteInputPayload(kind = kind, button = button)
+            }
+            RemoteInputKind.TEXT -> {
+                checkAllowed(setOf("kind", "text"))
+                val text = (obj["text"] as? JsonPrimitive)?.asStringOrNull()
+                    ?: throw ProtocolException("invalid field text")
+                RemoteInputPayload(kind = kind, text = text)
+            }
+            RemoteInputKind.KEY -> {
+                checkAllowed(setOf("kind", "key", "modifiers"))
+                val wireKey = (obj["key"] as? JsonPrimitive)?.asStringOrNull()
+                    ?: throw ProtocolException("invalid field key")
+                val key = RemoteKey.fromWire(wireKey)
+                    ?: throw ProtocolException("invalid field key")
+                val modifiers = if ("modifiers" in obj) {
+                    val arr = obj["modifiers"] as? JsonArray
+                        ?: throw ProtocolException("invalid field modifiers")
+                    if (arr.isEmpty() || arr.size > 4) {
+                        throw ProtocolException("invalid field modifiers")
+                    }
+                    val parsed = arr.map { elem ->
+                        val wireMod = (elem as? JsonPrimitive)?.asStringOrNull()
+                            ?: throw ProtocolException("invalid field modifiers")
+                        RemoteKeyModifier.fromWire(wireMod)
+                            ?: throw ProtocolException("invalid field modifiers")
+                    }
+                    if (parsed.toSet().size != parsed.size) {
+                        throw ProtocolException("invalid field modifiers")
+                    }
+                    parsed
+                } else {
+                    null
+                }
+                RemoteInputPayload(kind = kind, key = key, modifiers = modifiers)
+            }
+        }
+    }
+}
+
+@Serializable(with = RemoteActionRunPayloadSerializer::class)
+data class RemoteActionRunPayload(
+    val requestId: String,
+    val actionId: String? = null,
+    val voiceQuery: String? = null,
+    val rawCommand: String? = null
+) : PacketPayload {
+    init {
+        ProtocolValidation.requireCanonicalUuid(requestId, "requestId")
+        val count = (if (actionId != null) 1 else 0) +
+            (if (voiceQuery != null) 1 else 0) +
+            (if (rawCommand != null) 1 else 0)
+        if (count != 1) {
+            throw ProtocolException(
+                "remote_action_run requires exactly one of actionId, voiceQuery, or rawCommand"
+            )
+        }
+        if (actionId != null) ProtocolValidation.requireCanonicalUuid(actionId, "actionId")
+        if (voiceQuery != null) ProtocolValidation.requireByteLength(voiceQuery, 1..256, "voiceQuery")
+        if (rawCommand != null) ProtocolValidation.requireByteLength(rawCommand, 1..512, "rawCommand")
+    }
+
+    override val type: PacketType get() = PacketType.REMOTE_ACTION_RUN
+}
+
+internal object RemoteActionRunPayloadSerializer : KSerializer<RemoteActionRunPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.RemoteActionRunPayload")
+
+    override fun serialize(encoder: Encoder, value: RemoteActionRunPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("RemoteActionRunPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("requestId", value.requestId)
+                if (value.actionId != null) put("actionId", value.actionId)
+                if (value.voiceQuery != null) put("voiceQuery", value.voiceQuery)
+                if (value.rawCommand != null) put("rawCommand", value.rawCommand)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): RemoteActionRunPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("RemoteActionRunPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("remote_action_run payload must be a JSON object")
+
+        val allowed = setOf("requestId", "actionId", "voiceQuery", "rawCommand")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val requestId = (obj["requestId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field requestId")
+
+        val hasActionId = "actionId" in obj
+        val hasVoiceQuery = "voiceQuery" in obj
+        val hasRawCommand = "rawCommand" in obj
+        val present = (if (hasActionId) 1 else 0) +
+            (if (hasVoiceQuery) 1 else 0) +
+            (if (hasRawCommand) 1 else 0)
+        if (present != 1) {
+            throw ProtocolException(
+                "remote_action_run requires exactly one of actionId, voiceQuery, or rawCommand"
+            )
+        }
+
+        val actionId = if (hasActionId) {
+            (obj["actionId"] as? JsonPrimitive)?.asStringOrNull()
+                ?: throw ProtocolException("invalid field actionId")
+        } else {
+            null
+        }
+        val voiceQuery = if (hasVoiceQuery) {
+            (obj["voiceQuery"] as? JsonPrimitive)?.asStringOrNull()
+                ?: throw ProtocolException("invalid field voiceQuery")
+        } else {
+            null
+        }
+        val rawCommand = if (hasRawCommand) {
+            (obj["rawCommand"] as? JsonPrimitive)?.asStringOrNull()
+                ?: throw ProtocolException("invalid field rawCommand")
+        } else {
+            null
+        }
+        return RemoteActionRunPayload(
+            requestId = requestId,
+            actionId = actionId,
+            voiceQuery = voiceQuery,
+            rawCommand = rawCommand
+        )
+    }
+}
+
+@Serializable(with = RemoteResultPayloadSerializer::class)
+data class RemoteResultPayload(
+    val requestId: String,
+    val status: RemoteResultStatus,
+    val output: String? = null,
+    val exitCode: Int? = null
+) : PacketPayload {
+    init {
+        ProtocolValidation.requireCanonicalUuid(requestId, "requestId")
+        if (output != null) ProtocolValidation.requireByteLength(output, 1..4096, "output")
+        if (exitCode != null && exitCode !in -255..255) throw ProtocolException("invalid exitCode")
+    }
+
+    override val type: PacketType get() = PacketType.REMOTE_RESULT
+}
+
+internal object RemoteResultPayloadSerializer : KSerializer<RemoteResultPayload> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.RemoteResultPayload")
+
+    override fun serialize(encoder: Encoder, value: RemoteResultPayload) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("RemoteResultPayload requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("requestId", value.requestId)
+                put("status", value.status.wire)
+                if (value.output != null) put("output", value.output)
+                if (value.exitCode != null) put("exitCode", value.exitCode)
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): RemoteResultPayload {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("RemoteResultPayload requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("remote_result payload must be a JSON object")
+
+        val allowed = setOf("requestId", "status", "output", "exitCode")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val requestId = (obj["requestId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field requestId")
+        val wireStatus = (obj["status"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field status")
+        val status = RemoteResultStatus.fromWire(wireStatus)
+            ?: throw ProtocolException("invalid field status")
+        val output = if ("output" in obj) {
+            (obj["output"] as? JsonPrimitive)?.asStringOrNull()
+                ?: throw ProtocolException("invalid field output")
+        } else {
+            null
+        }
+        val exitCode = if ("exitCode" in obj) {
+            (obj["exitCode"] as? JsonPrimitive)?.asIntegerOrNull()
+                ?: throw ProtocolException("invalid field exitCode")
+        } else {
+            null
+        }
+        return RemoteResultPayload(
+            requestId = requestId,
+            status = status,
+            output = output,
+            exitCode = exitCode
+        )
+    }
+}
+
 // MARK: - Payload: open URL / ring device
 
 @Serializable(with = OpenUrlPayloadSerializer::class)
@@ -1269,6 +2572,17 @@ internal fun serializerFor(type: PacketType): KSerializer<out PacketPayload> = w
     PacketType.FILE_SEARCH_RESULTS -> FileSearchResultsPayload.serializer()
     PacketType.FILE_FETCH_REQUEST -> FileFetchRequestPayload.serializer()
     PacketType.FILE_FETCH_STATUS -> FileFetchStatusPayload.serializer()
+    PacketType.FS_LIST_REQUEST -> FsListRequestPayload.serializer()
+    PacketType.FS_LIST_RESPONSE -> FsListResponsePayload.serializer()
+    PacketType.FS_READ_REQUEST -> FsReadRequestPayload.serializer()
+    PacketType.FS_MKDIR_REQUEST -> FsMkdirRequestPayload.serializer()
+    PacketType.FS_OP_RESPONSE -> FsOpResponsePayload.serializer()
+    PacketType.REMOTE_CAPABILITIES_REQUEST -> RemoteCapabilitiesRequestPayload.serializer()
+    PacketType.REMOTE_CAPABILITIES -> RemoteCapabilitiesPayload.serializer()
+    PacketType.REMOTE_SYSTEM_CONTROL -> RemoteSystemControlPayload.serializer()
+    PacketType.REMOTE_INPUT -> RemoteInputPayload.serializer()
+    PacketType.REMOTE_ACTION_RUN -> RemoteActionRunPayload.serializer()
+    PacketType.REMOTE_RESULT -> RemoteResultPayload.serializer()
 }
 
 internal object ControlEnvelopeSerializer : KSerializer<ControlEnvelope> {
@@ -1328,3 +2642,5 @@ private fun JsonPrimitive.asStringOrNull(): String? = if (isString) content else
 private fun JsonPrimitive.asIntegerOrNull(): Int? = if (isString) null else intOrNull
 
 private fun JsonPrimitive.asLongOrNull(): Long? = if (isString) null else longOrNull
+
+private fun JsonPrimitive.asBooleanOrNull(): Boolean? = if (isString) null else booleanOrNull
