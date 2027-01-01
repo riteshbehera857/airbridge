@@ -128,12 +128,20 @@ JSON header (all fields required, no extra fields):
 | `transferId` | UUID | Must match an accepted `file_offer`. |
 | `fileId` | UUID | Must be one of the accepted files. |
 | `transferToken` | 32 hex | Single-use token issued in `file_accept`. |
-| `size` | integer | Exact number of raw bytes that follow. |
-| `sha256` | 64 hex | SHA-256 of the raw bytes, as announced in `file_offer`. |
+| `size` | integer | Exact total file size in bytes. |
+| `sha256` | 64 hex | SHA-256 of the full file bytes, as announced in `file_offer`. |
+| `resumeOffset` | integer, optional | Byte offset (`0` … `9007199254740991`) to resume from. Omitted when `nil` or `0`. |
 
-- Header length MUST be 1 … 65 536. The header JSON MUST use the exact schema above.
-- The sender writes exactly `size` raw bytes. The receiver MUST detect a short stream (EOF) as a
-  failure and MUST delete any partial file.
+- Header length MUST be 1 … 65 536. The header JSON MUST use the exact schema above (with
+  `resumeOffset` optional and omitted when `nil` or `0`).
+- When `resumeOffset > 0`, it MUST be strictly less than `size` and MUST match the exact byte
+  length of the deterministic partial file (`.airbridge-part-<transferId>-<fileId>.part`). The
+  receiver hashes bytes `0..<resumeOffset` of that partial file, seeks to EOF, and appends the
+  remaining `size - resumeOffset` bytes sent on the wire.
+- On a transient network/EOF interruption, receivers MAY preserve the deterministic `.part` file
+  so a subsequent retry can resume from it. Receivers MUST delete `.part` files on `file_cancel`,
+  explicit cancellation, or SHA-256 mismatch.
+- The sender writes exactly `size - resumeOffset` raw bytes.
 - After consuming the bytes, the receiver responds with a 4-byte big-endian ack length followed by
   a JSON ack of at most 65 536 bytes:
 
@@ -467,8 +475,12 @@ The receiver may impose a lower size limit and reject with `too_large`.
 | `files` | array | 1–256 accepted entries, each from the offer. |
 | `files[].fileId` | UUID | |
 | `files[].transferToken` | 32 hex | Random, single use, valid 60 seconds after this packet. |
+| `files[].resumeOffset` | integer, optional | Byte offset (`0` … `9007199254740991`) of a valid existing `.part` file to resume from. Omitted when `nil` or `0`. |
 
-A receiver may accept a subset. Files not accepted are implicitly skipped.
+A receiver may accept a subset. Files not accepted are implicitly skipped. When resuming a
+previously interrupted transfer, the receiver includes a non-zero `resumeOffset` matching its
+stored deterministic `.part` file length (`0 < resumeOffset < size`); senders MUST omit
+`resumeOffset` when `nil` or `0`.
 
 ### 6.15 `file_reject`
 
@@ -973,17 +985,21 @@ Encrypted records carry one of two plaintext forms, distinguished by their first
 A relay file chunk is:
 
 ```
-[0x46][transferId: 16][fileId: 16][offset: 8-byte BE UInt64][flags: 1][chunk bytes: 0..786432]
+[0x46][transferId: 16][fileId: 16][offset: 8-byte BE UInt64][flags: 1][chunk bytes: 0..983040]
 ```
 
 - `transferId` and `fileId` are the 16-byte UUIDs from the `file_offer` (Section 6.13).
 - `offset` is the byte offset of this chunk within the file.
 - Flags bit 0 (`0x01`) marks the last chunk; every other bit is zero.
-- `chunk bytes` is at most 786 432 bytes (768 KiB). A zero-byte file is one chunk with
-  `offset = 0`, the last-chunk flag and no chunk bytes.
-- Chunks are sent in order. A receiver streams them into a temporary file, rejects a
-  non-contiguous offset or a total larger than the offered `size`, and verifies the exact
-  size and `sha256` once the last chunk arrives before moving the file into place.
+- `chunk bytes` is at most 983 040 bytes (960 KiB; `983 040 + 68 = 983 108 B`, safely under
+  `MAX_MESSAGE_BYTES = 1 100 000`). A zero-byte file is one chunk with `offset = 0`, the
+  last-chunk flag and no chunk bytes.
+- Chunks are sent in order. A receiver streams them into a deterministic temporary file
+  (`.airbridge-part-<transferId>-<fileId>.part`), rejects a non-contiguous offset or a total
+  larger than the offered `size`, and verifies the exact size and `sha256` once the last chunk
+  arrives before moving the file into place. On a transient disconnect the receiver preserves the
+  `.part` file so a subsequent retry can resume from `resumeOffset`; `file_cancel` and hash
+  mismatch MUST always delete the `.part` file.
 
 A LAN endpoint hint is:
 

@@ -669,11 +669,67 @@ internal object FileOfferPayloadSerializer : KSerializer<FileOfferPayload> {
     }
 }
 
-@Serializable
-data class AcceptedFile(val fileId: String, val transferToken: String) {
+@Serializable(with = AcceptedFileSerializer::class)
+data class AcceptedFile(
+    val fileId: String,
+    val transferToken: String,
+    val resumeOffset: Long? = null
+) {
     init {
         ProtocolValidation.requireCanonicalUuid(fileId, "fileId")
         ProtocolValidation.requireLowercaseHex(transferToken, 32, "transferToken")
+        if (resumeOffset != null) {
+            ProtocolValidation.requireSafeInteger(resumeOffset, "resumeOffset")
+        }
+    }
+}
+
+internal object AcceptedFileSerializer : KSerializer<AcceptedFile> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.AcceptedFile")
+
+    override fun serialize(encoder: Encoder, value: AcceptedFile) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("AcceptedFile requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("fileId", value.fileId)
+                put("transferToken", value.transferToken)
+                val offset = value.resumeOffset
+                if (offset != null && offset > 0L) {
+                    put("resumeOffset", offset)
+                }
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): AcceptedFile {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("AcceptedFile requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("accepted file must be a JSON object")
+
+        val allowed = setOf("fileId", "transferToken", "resumeOffset")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val fileId = (obj["fileId"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field fileId")
+        val transferToken = (obj["transferToken"] as? JsonPrimitive)?.asStringOrNull()
+            ?: throw ProtocolException("invalid field transferToken")
+        val resumeOffset = if ("resumeOffset" in obj) {
+            val parsed = (obj["resumeOffset"] as? JsonPrimitive)?.asLongOrNull()
+                ?: throw ProtocolException("invalid field resumeOffset")
+            ProtocolValidation.requireSafeInteger(parsed, "resumeOffset")
+            parsed.takeIf { it > 0L }
+        } else {
+            null
+        }
+        return AcceptedFile(
+            fileId = fileId,
+            transferToken = transferToken,
+            resumeOffset = resumeOffset
+        )
     }
 }
 

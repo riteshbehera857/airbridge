@@ -640,7 +640,7 @@ class RelayFileChunkTest {
         val chunkSize = RelayFileChunk.MAX_CHUNK_BYTES
         val totalSize = 22 * 1024 * 1024
         val chunkCount = (totalSize + chunkSize - 1) / chunkSize
-        assertEquals(30, chunkCount)
+        val expectedLastChunkSize = totalSize - (chunkCount - 1) * chunkSize
         val contents = ByteArray(totalSize)
         for (index in 0 until chunkCount) {
             val seed = (index * 31) and 0xff
@@ -681,10 +681,10 @@ class RelayFileChunkTest {
             chunksSent += 1
             lastChunkSize = block.size
         }
-        assertEquals(30, chunksSent)
+        assertEquals(chunkCount, chunksSent)
         assertEquals(totalSize.toLong(), offset)
         assertTrue(lastChunkSize < chunkSize, "last chunk must be shorter than a full chunk")
-        assertEquals(262_144, lastChunkSize)
+        assertEquals(expectedLastChunkSize, lastChunkSize)
 
         val finished = completed!!
         assertEquals(offer.transferId, finished.transferId.toString())

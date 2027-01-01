@@ -686,30 +686,47 @@ extension FileOfferPayload: Codable {
 public struct AcceptedFile: Equatable, Sendable {
     public var fileId: UUID
     public var transferToken: String
+    public var resumeOffset: Int64?
 
-    public init(fileId: UUID, transferToken: String) {
+    public init(fileId: UUID, transferToken: String, resumeOffset: Int64? = nil) {
         self.fileId = fileId
         self.transferToken = transferToken
+        self.resumeOffset = resumeOffset
     }
 
     private enum CodingKeys: String, CodingKey {
-        case fileId, transferToken
+        case fileId, transferToken, resumeOffset
     }
 }
 
 extension AcceptedFile: Codable {
     public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["fileId", "transferToken", "resumeOffset"])
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        try StrictCoding.ensureOnly(container, allowed: ["fileId", "transferToken"])
         fileId = try container.decodeCanonicalUUID(forKey: .fileId)
         transferToken = try container.decode(String.self, forKey: .transferToken)
         try ProtocolValidation.requireHex(transferToken, count: 32, field: "transferToken")
+        if container.contains(.resumeOffset) {
+            if try container.decodeNil(forKey: .resumeOffset) {
+                throw ProtocolError.invalidField("resumeOffset")
+            }
+            let offset = try container.decode(Int64.self, forKey: .resumeOffset)
+            guard (0...ProtocolLimits.maxSafeInteger).contains(offset) else {
+                throw ProtocolError.invalidField("resumeOffset")
+            }
+            resumeOffset = offset > 0 ? offset : nil
+        } else {
+            resumeOffset = nil
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encodeCanonicalUUID(fileId, forKey: .fileId)
         try container.encode(transferToken, forKey: .transferToken)
+        if let resumeOffset, resumeOffset > 0 {
+            try container.encode(resumeOffset, forKey: .resumeOffset)
+        }
     }
 }
 

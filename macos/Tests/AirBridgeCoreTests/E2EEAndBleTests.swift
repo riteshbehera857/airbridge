@@ -544,7 +544,7 @@ struct RelayFileChunkTests {
         let chunkCount = chunks.count
         #expect(contents.count == totalSize)
         #expect(contents.count == 22 * 1024 * 1024)
-        #expect(chunkCount == 30)
+        #expect(chunkCount == (totalSize + chunkSize - 1) / chunkSize)
         let lastChunk = try #require(chunks.last)
         #expect(lastChunk.count < RelayFileChunk.maxChunkBytes)
 
