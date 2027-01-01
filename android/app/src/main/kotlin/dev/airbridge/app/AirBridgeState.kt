@@ -108,6 +108,22 @@ data class MacFileSearchState(
     val declinedResultIds: Set<String> = emptySet()
 )
 
+data class RemoteFeedback(
+    val requestId: String,
+    val label: String,
+    val status: dev.airbridge.core.RemoteResultStatus,
+    val output: String? = null,
+    val exitCode: Int? = null,
+    val timestamp: Long = System.currentTimeMillis()
+)
+
+data class MacRemoteState(
+    val capabilities: dev.airbridge.core.RemoteCapabilitiesPayload? = null,
+    val pendingLabels: Map<String, String> = emptyMap(),
+    val awaitingApprovalIds: Set<String> = emptySet(),
+    val lastFeedback: RemoteFeedback? = null
+)
+
 /**
  * Single source of truth shared by the UI, the foreground service and the relay bridges.
  * Everything is exposed as a [StateFlow] so Compose and the service observe the same values.
@@ -147,6 +163,9 @@ class AirBridgeState {
     private val _macFileSearch = MutableStateFlow(MacFileSearchState())
     val macFileSearch: StateFlow<MacFileSearchState> = _macFileSearch.asStateFlow()
 
+    private val _macRemote = MutableStateFlow(MacRemoteState())
+    val macRemote: StateFlow<MacRemoteState> = _macRemote.asStateFlow()
+
     fun setConnected(
         peerName: String,
         peerDeviceId: String,
@@ -169,6 +188,13 @@ class AirBridgeState {
             ConnectionState.Stopped
         }
         _peerStatus.value = PeerStatus()
+        _macRemote.update { current ->
+            current.copy(
+                capabilities = null,
+                pendingLabels = emptyMap(),
+                awaitingApprovalIds = emptySet()
+            )
+        }
     }
 
     fun setServiceRunning(running: Boolean) {
@@ -246,6 +272,18 @@ class AirBridgeState {
 
     fun clearMacFileSearch() {
         _macFileSearch.value = MacFileSearchState()
+    }
+
+    fun setMacRemoteCapabilities(capabilities: dev.airbridge.core.RemoteCapabilitiesPayload?) {
+        _macRemote.update { current -> current.copy(capabilities = capabilities) }
+    }
+
+    fun updateMacRemote(mutate: (MacRemoteState) -> MacRemoteState) {
+        _macRemote.update(mutate)
+    }
+
+    fun clearMacRemoteFeedback() {
+        _macRemote.update { current -> current.copy(lastFeedback = null) }
     }
 
     fun recordClipboardEntry(entry: ClipboardHistoryEntry) {

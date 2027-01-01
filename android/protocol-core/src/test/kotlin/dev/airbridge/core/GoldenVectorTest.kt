@@ -86,7 +86,7 @@ class GoldenVectorTest {
     fun controlPacketVectors() {
         val file = load(ControlVectorFile.serializer(), "control_packets.json")
         assertEquals(1, file.protocolVersion)
-        assertEquals(23, file.vectors.size)
+        assertEquals(29, file.vectors.size)
         assertEquals(
             PacketType.entries.toSet(),
             file.vectors.map { it.envelope.type }.toSet(),
@@ -570,6 +570,228 @@ class GoldenVectorTest {
             """{"v":1,"id":"00000000-0000-4000-8000-000000000013","ts":1797465600013,"type":"file_offer","payload":{"transferId":"$transferId","files":$filesJson,"purpose":"clipboard_image","extra":true}}"""
         assertThrows<ProtocolException> { ControlEnvelope.decode(extraField) }
         assertThrows<ProtocolException> { vectorJson.decodeFromString(ControlEnvelope.serializer(), extraField) }
+    }
+
+    @Test
+    fun remoteCapabilitiesRequestPayloadValidation() {
+        val encoded = Json.encodeToString(
+            RemoteCapabilitiesRequestPayload.serializer(),
+            RemoteCapabilitiesRequestPayload
+        )
+        assertEquals("{}", encoded)
+        assertEquals(
+            RemoteCapabilitiesRequestPayload,
+            Json.decodeFromString(RemoteCapabilitiesRequestPayload.serializer(), encoded)
+        )
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(RemoteCapabilitiesRequestPayload.serializer(), """{"extra":true}""")
+        }
+        assertThrows<ProtocolException> {
+            vectorJson.decodeFromString(
+                ControlEnvelope.serializer(),
+                """{"v":1,"id":"00000000-0000-4000-8000-000000000024","ts":1797465600024,"type":"remote_capabilities_request","payload":{"extra":true}}"""
+            )
+        }
+    }
+
+    @Test
+    fun remoteCapabilitiesPayloadValidation() {
+        val actionId = "22222222-3333-4444-8555-666666666666"
+        val summary = RemoteActionSummary(
+            actionId = actionId,
+            name = "Focus Mode",
+            kind = RemoteActionKind.SHORTCUT,
+            requiresApproval = false,
+            lanOnly = false
+        )
+        val payload = RemoteCapabilitiesPayload(
+            enabled = true,
+            accessibilityGranted = true,
+            quickControlsEnabled = true,
+            inputEnabled = true,
+            inputLanOnly = false,
+            actionsEnabled = true,
+            rawShellEnabled = false,
+            actions = listOf(summary)
+        )
+        val encoded = Json.encodeToString(RemoteCapabilitiesPayload.serializer(), payload)
+        assertEquals(payload, Json.decodeFromString(RemoteCapabilitiesPayload.serializer(), encoded))
+
+        val oneAction =
+            """{"actionId":"$actionId","kind":"shortcut","lanOnly":false,"name":"A","requiresApproval":false}"""
+        val fiftyOne = (1..51).joinToString(prefix = "[", postfix = "]") { oneAction }
+        val tooMany =
+            """{"accessibilityGranted":true,"actions":$fiftyOne,"actionsEnabled":true,"enabled":true,"inputEnabled":true,"inputLanOnly":false,"quickControlsEnabled":true,"rawShellEnabled":false}"""
+        assertThrows<ProtocolException> {
+            Json.decodeFromString(RemoteCapabilitiesPayload.serializer(), tooMany)
+        }
+
+        val invalidPayloads = listOf(
+            """{"accessibilityGranted":true,"actions":[],"actionsEnabled":true,"enabled":true,"extra":1,"inputEnabled":true,"inputLanOnly":false,"quickControlsEnabled":true,"rawShellEnabled":false}""",
+            """{"accessibilityGranted":"true","actions":[],"actionsEnabled":true,"enabled":true,"inputEnabled":true,"inputLanOnly":false,"quickControlsEnabled":true,"rawShellEnabled":false}""",
+            """{"accessibilityGranted":true,"actions":[],"actionsEnabled":true,"enabled":null,"inputEnabled":true,"inputLanOnly":false,"quickControlsEnabled":true,"rawShellEnabled":false}""",
+            """{"accessibilityGranted":true,"actions":[{"actionId":"22222222-3333-4444-8555-66666666666A","kind":"shortcut","lanOnly":false,"name":"A","requiresApproval":false}],"actionsEnabled":true,"enabled":true,"inputEnabled":true,"inputLanOnly":false,"quickControlsEnabled":true,"rawShellEnabled":false}""",
+            """{"accessibilityGranted":true,"actions":[{"actionId":"$actionId","kind":"shortcut","lanOnly":false,"name":"","requiresApproval":false}],"actionsEnabled":true,"enabled":true,"inputEnabled":true,"inputLanOnly":false,"quickControlsEnabled":true,"rawShellEnabled":false}""",
+            """{"accessibilityGranted":true,"actions":[{"actionId":"$actionId","kind":"shortcut","lanOnly":false,"name":"${"\u00e9".repeat(33)}","requiresApproval":false}],"actionsEnabled":true,"enabled":true,"inputEnabled":true,"inputLanOnly":false,"quickControlsEnabled":true,"rawShellEnabled":false}"""
+        )
+        for (raw in invalidPayloads) {
+            assertThrows<ProtocolException>("expected reject for $raw") {
+                Json.decodeFromString(RemoteCapabilitiesPayload.serializer(), raw)
+            }
+        }
+    }
+
+    @Test
+    fun remoteSystemControlPayloadValidation() {
+        val requestId = "33333333-4444-4555-8666-777777777777"
+        for (command in RemoteSystemCommand.entries) {
+            val payload = RemoteSystemControlPayload(requestId = requestId, command = command)
+            val encoded = Json.encodeToString(RemoteSystemControlPayload.serializer(), payload)
+            assertEquals(payload, Json.decodeFromString(RemoteSystemControlPayload.serializer(), encoded))
+        }
+
+        val invalidPayloads = listOf(
+            """{"command":"reboot","requestId":"$requestId"}""",
+            """{"command":"play_pause","extra":true,"requestId":"$requestId"}""",
+            """{"command":"play_pause","requestId":"33333333-4444-4555-8666-77777777777A"}""",
+            """{"command":null,"requestId":"$requestId"}"""
+        )
+        for (raw in invalidPayloads) {
+            assertThrows<ProtocolException>("expected reject for $raw") {
+                Json.decodeFromString(RemoteSystemControlPayload.serializer(), raw)
+            }
+        }
+    }
+
+    @Test
+    fun remoteInputPayloadValidation() {
+        val validPayloads = listOf(
+            RemoteInputPayload(kind = RemoteInputKind.MOVE, dx = 4096, dy = -4096),
+            RemoteInputPayload(kind = RemoteInputKind.SCROLL, dx = 0, dy = 12),
+            RemoteInputPayload(kind = RemoteInputKind.CLICK),
+            RemoteInputPayload(kind = RemoteInputKind.CLICK, button = RemoteMouseButton.RIGHT, count = 2),
+            RemoteInputPayload(kind = RemoteInputKind.MOUSE_DOWN, button = RemoteMouseButton.LEFT),
+            RemoteInputPayload(kind = RemoteInputKind.MOUSE_UP),
+            RemoteInputPayload(kind = RemoteInputKind.TEXT, text = "hello world"),
+            RemoteInputPayload(kind = RemoteInputKind.KEY, key = RemoteKey.RETURN),
+            RemoteInputPayload(kind = RemoteInputKind.KEY, key = RemoteKey.C, modifiers = listOf(RemoteKeyModifier.CMD))
+        )
+        for (payload in validPayloads) {
+            val encoded = Json.encodeToString(RemoteInputPayload.serializer(), payload)
+            assertEquals(payload, Json.decodeFromString(RemoteInputPayload.serializer(), encoded))
+        }
+
+        val emptyModsEncoded = Json.encodeToString(
+            RemoteInputPayload.serializer(),
+            RemoteInputPayload(kind = RemoteInputKind.KEY, key = RemoteKey.A, modifiers = emptyList())
+        )
+        assertFalse(emptyModsEncoded.contains("modifiers"), "empty modifiers must be omitted: $emptyModsEncoded")
+
+        val invalidPayloads = listOf(
+            """{"kind":"move","dx":10}""",
+            """{"kind":"move","dx":4097,"dy":0}""",
+            """{"kind":"scroll","dx":0,"dy":-4097}""",
+            """{"kind":"move","dx":1.5,"dy":0}""",
+            """{"kind":"move","dx":"1","dy":0}""",
+            """{"kind":"move","dx":1,"dy":2,"button":"left"}""",
+            """{"kind":"scroll","dx":1,"dy":2,"text":"hi"}""",
+            """{"kind":"click","dx":1,"dy":2}""",
+            """{"kind":"click","button":null}""",
+            """{"kind":"click","count":0}""",
+            """{"kind":"click","count":4}""",
+            """{"kind":"click","count":null}""",
+            """{"kind":"mouse_down","count":1}""",
+            """{"kind":"mouse_up","key":"a"}""",
+            """{"kind":"text","text":""}""",
+            """{"kind":"text","text":"${"\u00e9".repeat(257)}"}""",
+            """{"kind":"text","text":"hi","modifiers":["cmd"]}""",
+            """{"kind":"key","key":"c","modifiers":[]}""",
+            """{"kind":"key","key":"c","modifiers":["cmd","cmd"]}""",
+            """{"kind":"key","key":"c","modifiers":null}""",
+            """{"kind":"key","key":"enter"}""",
+            """{"kind":"key","key":"c","count":1}""",
+            """{"kind":"move","dx":1,"dy":2,"extra":true}"""
+        )
+        for (raw in invalidPayloads) {
+            assertThrows<ProtocolException>("expected reject for $raw") {
+                Json.decodeFromString(RemoteInputPayload.serializer(), raw)
+            }
+        }
+    }
+
+    @Test
+    fun remoteActionRunPayloadValidation() {
+        val requestId = "44444444-5555-4666-8777-888888888888"
+        val actionId = "22222222-3333-4444-8555-666666666666"
+
+        val validPayloads = listOf(
+            RemoteActionRunPayload(requestId = requestId, actionId = actionId),
+            RemoteActionRunPayload(requestId = requestId, voiceQuery = "focus mode"),
+            RemoteActionRunPayload(requestId = requestId, rawCommand = "ls -la")
+        )
+        for (payload in validPayloads) {
+            val encoded = Json.encodeToString(RemoteActionRunPayload.serializer(), payload)
+            assertEquals(payload, Json.decodeFromString(RemoteActionRunPayload.serializer(), encoded))
+        }
+
+        val invalidPayloads = listOf(
+            """{"requestId":"$requestId"}""",
+            """{"requestId":"$requestId","actionId":"$actionId","voiceQuery":"hi"}""",
+            """{"requestId":"$requestId","voiceQuery":"hi","rawCommand":"ls"}""",
+            """{"requestId":"$requestId","actionId":null}""",
+            """{"requestId":"$requestId","voiceQuery":null}""",
+            """{"requestId":"$requestId","rawCommand":null}""",
+            """{"requestId":"$requestId","voiceQuery":""}""",
+            """{"requestId":"$requestId","voiceQuery":"${"v".repeat(257)}"}""",
+            """{"requestId":"$requestId","rawCommand":""}""",
+            """{"requestId":"$requestId","rawCommand":"${"r".repeat(513)}"}""",
+            """{"requestId":"$requestId","voiceQuery":"hi","extra":true}""",
+            """{"requestId":"44444444-5555-4666-8777-88888888888A","voiceQuery":"hi"}"""
+        )
+        for (raw in invalidPayloads) {
+            assertThrows<ProtocolException>("expected reject for $raw") {
+                Json.decodeFromString(RemoteActionRunPayload.serializer(), raw)
+            }
+        }
+    }
+
+    @Test
+    fun remoteResultPayloadValidation() {
+        val requestId = "44444444-5555-4666-8777-888888888888"
+        for (status in RemoteResultStatus.entries) {
+            val payload = RemoteResultPayload(requestId = requestId, status = status)
+            val encoded = Json.encodeToString(RemoteResultPayload.serializer(), payload)
+            assertFalse(encoded.contains("output"), "null output must be omitted: $encoded")
+            assertFalse(encoded.contains("exitCode"), "null exitCode must be omitted: $encoded")
+            assertEquals(payload, Json.decodeFromString(RemoteResultPayload.serializer(), encoded))
+        }
+
+        val full = RemoteResultPayload(
+            requestId = requestId,
+            status = RemoteResultStatus.FAILED,
+            output = "err",
+            exitCode = -255
+        )
+        val fullJson = Json.encodeToString(RemoteResultPayload.serializer(), full)
+        assertEquals(full, Json.decodeFromString(RemoteResultPayload.serializer(), fullJson))
+
+        val invalidPayloads = listOf(
+            """{"requestId":"$requestId","status":"unknown"}""",
+            """{"requestId":"$requestId","status":"ok","output":null}""",
+            """{"requestId":"$requestId","status":"ok","output":""}""",
+            """{"requestId":"$requestId","status":"ok","output":"${"o".repeat(4097)}"}""",
+            """{"requestId":"$requestId","status":"ok","exitCode":null}""",
+            """{"requestId":"$requestId","status":"ok","exitCode":256}""",
+            """{"requestId":"$requestId","status":"ok","exitCode":-256}""",
+            """{"requestId":"$requestId","status":"ok","exitCode":1.5}""",
+            """{"requestId":"$requestId","status":"ok","exitCode":"0"}""",
+            """{"requestId":"$requestId","status":"ok","extra":true}"""
+        )
+        for (raw in invalidPayloads) {
+            assertThrows<ProtocolException>("expected reject for $raw") {
+                Json.decodeFromString(RemoteResultPayload.serializer(), raw)
+            }
+        }
     }
 
     @Test

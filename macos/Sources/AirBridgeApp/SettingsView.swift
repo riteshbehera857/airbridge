@@ -18,6 +18,12 @@ struct SettingsView: View {
         nonmutating set { _copiedField.wrappedValue = newValue }
     }
 
+    private var _isAddActionSheetPresented = State(initialValue: false)
+    private var isAddActionSheetPresented: Bool {
+        get { _isAddActionSheetPresented.wrappedValue }
+        nonmutating set { _isAddActionSheetPresented.wrappedValue = newValue }
+    }
+
     var body: some View {
         Form {
             Section("General") {
@@ -145,6 +151,70 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Mac Remote") {
+                Toggle(
+                    "Allow phone to control this Mac",
+                    isOn: remotePolicyBinding(\.enabled)
+                )
+
+                if controller.macRemotePolicy.enabled {
+                    accessibilityStatusRow
+
+                    Toggle(
+                        "Quick controls (media, volume, brightness, lock/sleep)",
+                        isOn: remotePolicyBinding(\.quickControlsEnabled)
+                    )
+                    Toggle(
+                        "Trackpad & keyboard",
+                        isOn: remotePolicyBinding(\.inputEnabled)
+                    )
+                    Toggle(
+                        "Trackpad LAN only",
+                        isOn: remotePolicyBinding(\.inputLanOnly)
+                    )
+                    .disabled(!controller.macRemotePolicy.inputEnabled)
+
+                    Toggle(
+                        "Run Actions",
+                        isOn: remotePolicyBinding(\.actionsEnabled)
+                    )
+                    Toggle(
+                        "Ask before Lock & Sleep",
+                        isOn: remotePolicyBinding(\.sensitiveSystemActionsRequireApproval)
+                    )
+                    Toggle(
+                        "Limit Sleep & raw shell to LAN only",
+                        isOn: remotePolicyBinding(\.sensitiveSystemActionsLanOnly)
+                    )
+
+                    Toggle(
+                        "Allow raw shell commands (always asks)",
+                        isOn: remotePolicyBinding(\.rawShellEnabled)
+                    )
+                    if controller.macRemotePolicy.rawShellEnabled {
+                        Text("Warning: Your phone can request arbitrary zsh commands. Every command always requires approval on this Mac.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if controller.macRemotePolicy.actions.isEmpty {
+                        Text("No remote actions configured.")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(controller.macRemotePolicy.actions) { action in
+                            remoteActionRow(action)
+                        }
+                    }
+
+                    HStack {
+                        Button("Add Action…") {
+                            isAddActionSheetPresented = true
+                        }
+                    }
+                }
+            }
+
             Section("This Mac") {
                 LabeledContent("Name", value: controller.deviceName)
                 LabeledContent("Device ID") {
@@ -193,6 +263,18 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 540, height: 610)
+        .onAppear {
+            controller.refreshAccessibilityStatus()
+        }
+        .sheet(isPresented: _isAddActionSheetPresented.projectedValue) {
+            AddRemoteActionSheet(
+                onCancel: { isAddActionSheetPresented = false },
+                onAdd: { action in
+                    controller.addRemoteAction(action)
+                    isAddActionSheetPresented = false
+                }
+            )
+        }
         .confirmationDialog(
             "Unpair \(peerToUnpair?.name ?? "device")?",
             isPresented: isUnpairDialogPresented,
@@ -249,5 +331,222 @@ struct SettingsView: View {
             get: { controller[keyPath: keyPath] },
             set: { controller[keyPath: keyPath] = $0 }
         )
+    }
+
+    private func remotePolicyBinding<T>(
+        _ keyPath: WritableKeyPath<MacRemotePolicyConfig, T>
+    ) -> Binding<T> {
+        let controller = self.controller
+        return Binding(
+            get: { controller.macRemotePolicy[keyPath: keyPath] },
+            set: { controller.macRemotePolicy[keyPath: keyPath] = $0 }
+        )
+    }
+
+    @ViewBuilder
+    private var accessibilityStatusRow: some View {
+        if controller.accessibilityGranted {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                Text("Accessibility granted")
+                    .font(.callout)
+                Spacer()
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                    Text("Accessibility permission needed for trackpad, keyboard, and media keys")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 8) {
+                    Button("Grant Access…") {
+                        controller.requestAccessibilityPermission()
+                    }
+                    .controlSize(.small)
+                    Button("Recheck") {
+                        controller.refreshAccessibilityStatus()
+                    }
+                    .controlSize(.small)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func remoteActionRow(_ action: MacRemoteActionConfig) -> some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(action.name)
+                        .lineLimit(1)
+                    remoteBadge(action.kind.displayLabel, tint: MacTheme.brandTeal)
+                    if action.requiresApproval {
+                        remoteBadge("Approval", tint: .orange)
+                    }
+                    if action.lanOnly {
+                        remoteBadge("LAN", tint: .blue)
+                    }
+                }
+                Text(action.target)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            Button {
+                controller.removeRemoteAction(id: action.id)
+            } label: {
+                Image(systemName: "minus.circle")
+            }
+            .buttonStyle(.borderless)
+            .help("Remove action")
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func remoteBadge(_ title: String, tint: Color) -> some View {
+        Text(title)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1)
+            .background(tint.opacity(0.14), in: Capsule())
+    }
+}
+
+private extension RemoteActionKind {
+    var displayLabel: String {
+        switch self {
+        case .shortcut: return "Shortcut"
+        case .app: return "App"
+        case .script: return "Script"
+        }
+    }
+
+    var targetLabel: String {
+        switch self {
+        case .shortcut: return "Shortcut name"
+        case .app: return "App name"
+        case .script: return "Shell command"
+        }
+    }
+
+    var targetPlaceholder: String {
+        switch self {
+        case .shortcut: return "e.g. Focus Mode"
+        case .app: return "e.g. Spotify"
+        case .script: return "e.g. pmset displaysleepnow"
+        }
+    }
+}
+
+private struct AddRemoteActionSheet: View {
+    let onCancel: () -> Void
+    let onAdd: (MacRemoteActionConfig) -> Void
+
+    private var _name = State(initialValue: "")
+    private var name: String {
+        get { _name.wrappedValue }
+        nonmutating set { _name.wrappedValue = newValue }
+    }
+
+    private var _kind = State<RemoteActionKind>(initialValue: .shortcut)
+    private var kind: RemoteActionKind {
+        get { _kind.wrappedValue }
+        nonmutating set { _kind.wrappedValue = newValue }
+    }
+
+    private var _target = State(initialValue: "")
+    private var target: String {
+        get { _target.wrappedValue }
+        nonmutating set { _target.wrappedValue = newValue }
+    }
+
+    private var _requiresApproval = State(initialValue: false)
+    private var requiresApproval: Bool {
+        get { _requiresApproval.wrappedValue }
+        nonmutating set { _requiresApproval.wrappedValue = newValue }
+    }
+
+    private var _lanOnly = State(initialValue: false)
+    private var lanOnly: Bool {
+        get { _lanOnly.wrappedValue }
+        nonmutating set { _lanOnly.wrappedValue = newValue }
+    }
+
+    private var trimmedName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var trimmedTarget: String {
+        target.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var nameIsTooLong: Bool {
+        trimmedName.utf8.count > 64
+    }
+
+    private var canAdd: Bool {
+        !trimmedName.isEmpty && !nameIsTooLong && !trimmedTarget.isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Add Remote Action")
+                .font(.headline)
+
+            Form {
+                TextField("Name", text: _name.projectedValue, prompt: Text("e.g. Sleep Display"))
+                if nameIsTooLong {
+                    Text("Name must be 64 UTF-8 bytes or fewer.")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+
+                Picker("Kind", selection: _kind.projectedValue) {
+                    ForEach(RemoteActionKind.allCases, id: \.self) { item in
+                        Text(item.displayLabel).tag(item)
+                    }
+                }
+
+                TextField(
+                    kind.targetLabel,
+                    text: _target.projectedValue,
+                    prompt: Text(kind.targetPlaceholder)
+                )
+
+                Toggle("Ask before running", isOn: _requiresApproval.projectedValue)
+                Toggle("LAN only", isOn: _lanOnly.projectedValue)
+            }
+            .formStyle(.grouped)
+            .fixedSize(horizontal: false, vertical: true)
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel, action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button("Add") {
+                    onAdd(MacRemoteActionConfig(
+                        name: trimmedName,
+                        kind: kind,
+                        target: trimmedTarget,
+                        requiresApproval: requiresApproval,
+                        lanOnly: lanOnly
+                    ))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(MacTheme.brandTeal)
+                .disabled(!canAdd)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
     }
 }

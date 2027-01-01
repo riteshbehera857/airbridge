@@ -15,8 +15,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SettingsRemote
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SettingsRemote
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -119,6 +121,19 @@ class MainActivity : ComponentActivity() {
                                             label = { Text("Home") },
                                             colors = navItemColors
                                         )
+                                        val remoteSelected = destination == DESTINATION_REMOTE
+                                        NavigationBarItem(
+                                            selected = remoteSelected,
+                                            onClick = { destination = DESTINATION_REMOTE },
+                                            icon = {
+                                                Icon(
+                                                    if (remoteSelected) Icons.Filled.SettingsRemote else Icons.Outlined.SettingsRemote,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            label = { Text("Remote") },
+                                            colors = navItemColors
+                                        )
                                         val settingsSelected = destination == DESTINATION_SETTINGS
                                         NavigationBarItem(
                                             selected = settingsSelected,
@@ -155,6 +170,12 @@ class MainActivity : ComponentActivity() {
                                         onShowMessage = showMessage
                                     )
 
+                                    DESTINATION_REMOTE -> RemoteScreen(
+                                        container = container,
+                                        modifier = Modifier.padding(padding),
+                                        onShowMessage = showMessage
+                                    )
+
                                     else -> SettingsScreen(
                                         container = container,
                                         modifier = Modifier.padding(padding),
@@ -171,6 +192,7 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val DESTINATION_HOME = "home"
+        const val DESTINATION_REMOTE = "remote"
         const val DESTINATION_SETTINGS = "settings"
     }
 }
