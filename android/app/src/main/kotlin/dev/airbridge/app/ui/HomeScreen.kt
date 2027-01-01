@@ -144,6 +144,7 @@ fun HomeScreen(
     val clipboardHistory by container.state.clipboardHistory.collectAsStateWithLifecycle()
     val peerStatus by container.state.peerStatus.collectAsStateWithLifecycle()
     val trustedPeers by container.state.trustedPeers.collectAsStateWithLifecycle()
+    val identityProblem by container.state.identityProblem.collectAsStateWithLifecycle()
     val ringing by container.state.ringing.collectAsStateWithLifecycle()
     val transportMode by container.preferences.transportMode.collectAsStateWithLifecycle()
     val relayUrl by container.preferences.relayUrl.collectAsStateWithLifecycle()
@@ -248,6 +249,7 @@ fun HomeScreen(
             connection = connection,
             peerStatus = peerStatus,
             trustedPeers = trustedPeers,
+            identityProblem = identityProblem,
             transportMode = transportMode,
             hasValidRelayUrl = hasValidRelayUrl,
             onSelectMode = { mode ->
@@ -1292,6 +1294,7 @@ private fun ConnectionCard(
     connection: ConnectionState,
     peerStatus: PeerStatus,
     trustedPeers: List<TrustedPeer>,
+    identityProblem: String?,
     transportMode: TransportMode,
     hasValidRelayUrl: Boolean,
     onSelectMode: (TransportMode) -> Unit,
@@ -1349,6 +1352,12 @@ private fun ConnectionCard(
                     text = "$batteryText  ·  $alertsText",
                     style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else if (identityProblem != null) {
+                Text(
+                    identityProblem,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error
                 )
             } else if (trustedPeers.isEmpty()) {
                 Text(

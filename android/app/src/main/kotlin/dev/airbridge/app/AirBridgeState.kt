@@ -164,6 +164,11 @@ class AirBridgeState {
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+    private val _identityProblem = MutableStateFlow<String?>(null)
+
+    /** Why AirBridge is offline and what to do, when its stored identity could not be loaded. */
+    val identityProblem: StateFlow<String?> = _identityProblem.asStateFlow()
+
     private val _serviceRunning = MutableStateFlow(false)
     val serviceRunning: StateFlow<Boolean> = _serviceRunning.asStateFlow()
 
@@ -269,6 +274,10 @@ class AirBridgeState {
 
     fun setError(message: String?) {
         _lastError.value = message
+    }
+
+    fun setIdentityProblem(message: String) {
+        _identityProblem.value = message
     }
 
     fun setRinging(active: Boolean) {
