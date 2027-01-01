@@ -156,6 +156,8 @@ public enum CallState: String, Codable, Sendable {
 public enum CallAction: String, Codable, Sendable {
     case silence
     case reject
+    case answer
+    case hangUp = "hang_up"
 }
 
 public enum RingAction: String, Codable, Sendable {

@@ -216,6 +216,7 @@ public struct CallRelayState: Equatable, Sendable {
 
     public var isRinging: Bool { state == .ringing }
     public var isActive: Bool { state == .ringing || state == .active }
+    public var isOnCall: Bool { state == .active }
 
     public var displayName: String? {
         if let contact, !contact.isEmpty { return contact }
@@ -229,9 +230,14 @@ public struct CallRelayState: Equatable, Sendable {
         contact = payload.contact
     }
 
-    /// Silence/reject is only meaningful while a call is present.
+    /// Silence and answer are only meaningful while ringing; reject and hang up while ringing or active.
     public func action(_ action: CallAction) -> CallActionPayload? {
-        guard isActive else { return nil }
+        switch action {
+        case .silence, .answer:
+            guard isRinging else { return nil }
+        case .reject, .hangUp:
+            guard isActive else { return nil }
+        }
         return CallActionPayload(action: action)
     }
 
