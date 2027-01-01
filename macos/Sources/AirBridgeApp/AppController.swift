@@ -1017,8 +1017,9 @@ final class AppController: ObservableObject {
         case .clipboardSet(let payload):
             handleRemoteClipboard(payload)
         case .notificationPost(let payload):
+            let isRepeat = notifications.isRepeat(payload)
             notifications.apply(payload)
-            notificationBridge.post(payload)
+            notificationBridge.post(payload, silently: isRepeat)
         case .notificationDismiss(let payload):
             handleRemoteDismiss(key: payload.key)
         case .notificationReply:

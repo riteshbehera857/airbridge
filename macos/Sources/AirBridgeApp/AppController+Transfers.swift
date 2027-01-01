@@ -314,14 +314,14 @@ extension AppController {
             throw AppError.transferRejected(payload.reason.rawValue)
         }
 
-        let sizeByFileId = Dictionary(uniqueKeysWithValues: files.map { ($0.fileId, $0.size) })
+        let offeredByFileId = Dictionary(uniqueKeysWithValues: files.map { ($0.fileId, $0) })
         let acceptedTotalBytes = accepted.files.reduce(Int64(0)) {
-            $0 + (sizeByFileId[$1.fileId] ?? 0)
+            $0 + (offeredByFileId[$1.fileId]?.size ?? 0)
         }
         let effectiveTotal = acceptedTotalBytes > 0 ? acceptedTotalBytes : totalBytes
         var initialPerFile: [UUID: Int64] = [:]
         for acceptedFile in accepted.files {
-            let fileSize = sizeByFileId[acceptedFile.fileId] ?? 0
+            let fileSize = offeredByFileId[acceptedFile.fileId]?.size ?? 0
             let resume = min(max(0, acceptedFile.resumeOffset ?? 0), fileSize)
             initialPerFile[acceptedFile.fileId] = resume
         }
@@ -352,8 +352,10 @@ extension AppController {
                 while nextIndex < accepted.files.count {
                     let acceptedFile = accepted.files[nextIndex]
                     nextIndex += 1
-                    guard let url = urlByFileId[acceptedFile.fileId] else { continue }
-                    let fileSize = sizeByFileId[acceptedFile.fileId] ?? 0
+                    guard let url = urlByFileId[acceptedFile.fileId],
+                          let offered = offeredByFileId[acceptedFile.fileId]
+                    else { continue }
+                    let fileSize = offered.size
                     let resumeOffset = min(max(0, acceptedFile.resumeOffset ?? 0), fileSize)
                     let fileId = acceptedFile.fileId
                     let token = acceptedFile.transferToken
@@ -397,6 +399,7 @@ extension AppController {
                             transferId: transferId,
                             fileId: fileId,
                             transferToken: token,
+                            sha256: offered.sha256,
                             resumeOffset: resumeOffset,
                             over: connection,
                             onProgress: onProgress

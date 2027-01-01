@@ -53,11 +53,16 @@ extension AppController {
         }
     }
 
+    /// Sends whatever is on the clipboard now. Unlike automatic sync this includes private content,
+    /// because the user asked for it, but private content stays out of the history.
     func sendClipboard() {
         let pasteboard = SystemClipboardPasteboard()
+        let isPrivate = pasteboard.isPrivate
         if let text = pasteboard.readString(), !text.isEmpty {
             clipboardMonitor.echoGuard.record(text)
-            recordClipboardText(text, direction: .outgoing)
+            if !isPrivate {
+                recordClipboardText(text, direction: .outgoing)
+            }
             Task { try? await self.send(.clipboardSet(ClipboardSetPayload(text: text))) }
             return
         }
@@ -67,7 +72,7 @@ extension AppController {
                 return
             }
             clipboardMonitor.echoGuard.record(hash: SHA256Hash.hex(imageData))
-            sendClipboardImageData(imageData, cachedURL: nil, recordInHistory: true)
+            sendClipboardImageData(imageData, cachedURL: nil, recordInHistory: !isPrivate)
             return
         }
         lastError = "The clipboard is empty"

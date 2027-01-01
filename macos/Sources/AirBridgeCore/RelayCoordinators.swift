@@ -6,6 +6,8 @@ import Foundation
 @MainActor
 public protocol ClipboardPasteboard: AnyObject {
     var changeCount: Int { get }
+    /// True when the source app marked the content as secret or short-lived.
+    var isPrivate: Bool { get }
     func readString() -> String?
     func writeString(_ string: String)
     func readImagePNG() -> Data?
@@ -13,12 +15,19 @@ public protocol ClipboardPasteboard: AnyObject {
 }
 
 public extension ClipboardPasteboard {
+    var isPrivate: Bool { false }
     func readImagePNG() -> Data? { nil }
     func writeImagePNG(_ data: Data) {}
 }
 
 @MainActor
 public final class SystemClipboardPasteboard: ClipboardPasteboard {
+    /// The nspasteboard.org markers that password managers put on what they copy.
+    private static let privateTypes: Set<NSPasteboard.PasteboardType> = [
+        NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
+        NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
+    ]
+
     private let pasteboard: NSPasteboard
 
     public init(pasteboard: NSPasteboard = .general) {
@@ -26,6 +35,10 @@ public final class SystemClipboardPasteboard: ClipboardPasteboard {
     }
 
     public var changeCount: Int { pasteboard.changeCount }
+
+    public var isPrivate: Bool {
+        !Self.privateTypes.isDisjoint(with: pasteboard.types ?? [])
+    }
 
     public func readString() -> String? {
         pasteboard.string(forType: .string)
@@ -101,12 +114,14 @@ public final class ClipboardMonitor {
         timer = nil
     }
 
-    /// Reads the pasteboard once. Sends only genuinely new, non-echo text or PNG image data.
+    /// Reads the pasteboard once. Sends only genuinely new, non-private, non-echo text or PNG
+    /// image data.
     @discardableResult
     public func pollOnce() -> String? {
         let current = pasteboard.changeCount
         guard current != lastChangeCount else { return nil }
         lastChangeCount = current
+        guard !pasteboard.isPrivate else { return nil }
         if let text = pasteboard.readString(), !text.isEmpty {
             guard !echoGuard.shouldSuppress(text) else { return nil }
             echoGuard.record(text)
@@ -166,6 +181,8 @@ public struct MirroredNotification: Equatable, Sendable, Identifiable {
 }
 
 public struct NotificationRelayState: Equatable, Sendable {
+    private static let repeatWindowMillis: Int64 = 60_000
+
     private var byKey: [String: MirroredNotification] = [:]
 
     public init() {}
@@ -180,6 +197,18 @@ public struct NotificationRelayState: Equatable, Sendable {
     public var count: Int { byKey.count }
 
     public subscript(key: String) -> MirroredNotification? { byKey[key] }
+
+    /// True when `payload` repeats the title and text of the notification it would replace, posted
+    /// within the last minute. Chat apps reuse one key per conversation, so new text is not a
+    /// repeat. Neither is the same text much later: it is a new event, such as a second doorbell
+    /// ring, and the earlier one may be long dismissed without the phone having said so.
+    public func isRepeat(_ payload: NotificationPostPayload) -> Bool {
+        guard let existing = byKey[payload.key],
+              existing.title == payload.title,
+              existing.text == payload.text
+        else { return false }
+        return (0...Self.repeatWindowMillis).contains(payload.postedAt - existing.postedAt)
+    }
 
     /// Inserts or updates (same key updates the existing notification).
     @discardableResult

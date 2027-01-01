@@ -99,7 +99,7 @@ public struct RelayFileChunk: Equatable, Sendable {
         }
         let payloadLength = data.count - headerLength
         let header: (transferId: UUID, fileId: UUID, offset: UInt64, flags: UInt8) =
-            try data.withUnsafeBytes { raw in
+            try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
                 guard raw[0] == magic else {
                     throw RelayFileChunkError.invalidMagic(raw[0])
                 }

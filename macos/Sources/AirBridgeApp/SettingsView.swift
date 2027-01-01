@@ -516,6 +516,16 @@ private struct AddRemoteActionSheet: View {
         !trimmedName.isEmpty && !nameIsTooLong && !trimmedTarget.isEmpty
     }
 
+    // Explicit init: Swift 6.3 and older make the memberwise init private because of the
+    // private wrappers above, so the settings view could not create this sheet.
+    init(
+        onCancel: @escaping () -> Void,
+        onAdd: @escaping (MacRemoteActionConfig) -> Void
+    ) {
+        self.onCancel = onCancel
+        self.onAdd = onAdd
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Add Remote Action")
