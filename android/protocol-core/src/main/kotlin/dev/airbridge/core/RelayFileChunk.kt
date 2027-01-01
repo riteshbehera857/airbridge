@@ -113,6 +113,11 @@ class RelayFileChunk(
         const val MAGIC: Byte = 0x46
         const val HEADER_LENGTH = 42
         const val MAX_CHUNK_BYTES = 983_040
+        /**
+         * Receivers accept up to [MAX_CHUNK_BYTES] (960 KiB), while senders default to 768 KiB
+         * for backward compatibility with peers enforcing a 768 KiB decode ceiling.
+         */
+        const val SEND_CHUNK_BYTES = 786_432
         const val LAST_CHUNK_FLAG: Byte = 0x01
 
         fun decode(bytes: ByteArray): RelayFileChunk {

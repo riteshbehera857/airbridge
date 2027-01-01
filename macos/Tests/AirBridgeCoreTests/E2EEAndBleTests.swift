@@ -339,6 +339,12 @@ struct RelayFileChunkTests {
         )
     }
 
+    @Test("Default send chunk size stays within decode ceiling")
+    func sendChunkSizeCompatibility() {
+        #expect(RelayFileChunk.sendChunkBytes == 786_432)
+        #expect(RelayFileChunk.sendChunkBytes <= RelayFileChunk.maxChunkBytes)
+    }
+
     @Test("Encoded header is exactly 42 bytes with big-endian fields")
     func headerLayout() throws {
         let transferId = try #require(UUID(uuidString: "0f8fad5b-d9cb-469f-a165-70867728950e"))

@@ -1228,8 +1228,9 @@ A relay file chunk is:
 - `offset` is the byte offset of this chunk within the file.
 - Flags bit 0 (`0x01`) marks the last chunk; every other bit is zero.
 - `chunk bytes` is at most 983 040 bytes (960 KiB; `983 040 + 68 = 983 108 B`, safely under
-  `MAX_MESSAGE_BYTES = 1 100 000`). A zero-byte file is one chunk with `offset = 0`, the
-  last-chunk flag and no chunk bytes.
+  `MAX_MESSAGE_BYTES = 1 100 000`). Receivers accept up to 960 KiB (983 040 bytes), while
+  senders default to 768 KiB (786 432 bytes) for backward compatibility with older peers. A
+  zero-byte file is one chunk with `offset = 0`, the last-chunk flag and no chunk bytes.
 - Chunks are sent in order. A receiver streams them into a deterministic temporary file
   (`.airbridge-part-<transferId>-<fileId>.part`), rejects a non-contiguous offset or a total
   larger than the offered `size`, and verifies the exact size and `sha256` once the last chunk

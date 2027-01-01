@@ -2948,7 +2948,7 @@ class AirBridgeService : Service() {
             FileChannel.open(prepared.file.toPath(), StandardOpenOption.READ).use { channel ->
                 channel.position(startOffset)
                 var offset = startOffset
-                val buffer = ByteArray(RelayFileChunk.MAX_CHUNK_BYTES)
+                val buffer = ByteArray(RelayFileChunk.SEND_CHUNK_BYTES)
                 val byteBuffer = ByteBuffer.wrap(buffer)
                 while (offset < size) {
                     if (transferId in cancelledTransfers) throw FileTransferException.Cancelled()

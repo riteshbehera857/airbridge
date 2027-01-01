@@ -54,6 +54,9 @@ public struct RelayFileChunk: Equatable, Sendable {
     public static let magic: UInt8 = 0x46
     public static let headerLength = 42
     public static let maxChunkBytes = 983_040
+    /// Receivers accept up to `maxChunkBytes` (960 KiB), while senders default to 768 KiB
+    /// for backward compatibility with peers enforcing a 768 KiB decode ceiling.
+    public static let sendChunkBytes = 786_432
     public static let lastChunkFlag: UInt8 = 0x01
 
     public var transferId: UUID

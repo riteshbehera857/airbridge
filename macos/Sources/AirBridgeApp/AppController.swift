@@ -3467,7 +3467,7 @@ final class AppController: ObservableObject {
 
         while true {
             try Task.checkCancellation()
-            let data = try handle.read(upToCount: RelayFileChunk.maxChunkBytes) ?? Data()
+            let data = try handle.read(upToCount: RelayFileChunk.sendChunkBytes) ?? Data()
             if data.isEmpty, offset < size {
                 throw FileTransferError.sizeMismatch(
                     expected: Int64(size),

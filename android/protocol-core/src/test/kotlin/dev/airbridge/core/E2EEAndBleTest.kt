@@ -468,6 +468,12 @@ class RelayFileChunkTest {
     )
 
     @Test
+    fun `default send chunk size stays within decode ceiling`() {
+        assertEquals(786_432, RelayFileChunk.SEND_CHUNK_BYTES)
+        assertTrue(RelayFileChunk.SEND_CHUNK_BYTES <= RelayFileChunk.MAX_CHUNK_BYTES)
+    }
+
+    @Test
     fun `encoded header is exactly 42 bytes with big-endian fields`() {
         val transferId = UUID.fromString("0f8fad5b-d9cb-469f-a165-70867728950e")
         val fileId = UUID.fromString("9f2c4a71-b8e3-4d65-9f2c-4a71b8e3d650")
