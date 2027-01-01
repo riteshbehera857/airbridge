@@ -274,7 +274,8 @@ struct LoopbackIntegrationTests {
         let clock = ManualClock()
         let service = FileTransferService(
             destinationDirectory: destination,
-            tokenStore: TransferTokenStore(clock: { clock.now })
+            tokenStore: TransferTokenStore(clock: { clock.now }),
+            chunkSize: 64 * 1024
         )
         let transferId = UUID()
         service.registerOffer(FileOfferPayload(transferId: transferId, files: files))

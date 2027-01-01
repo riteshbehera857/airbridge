@@ -10,10 +10,12 @@ import android.service.notification.StatusBarNotification
 import dev.airbridge.app.AirBridgeApplication
 import dev.airbridge.app.AppContainer
 import dev.airbridge.app.ServiceCommand
+import dev.airbridge.app.service.AirBridgeService
 import dev.airbridge.app.util.truncateUtf8
 import dev.airbridge.core.ClipboardSetPayload
 import dev.airbridge.core.NotificationMirrorRules
 import dev.airbridge.core.NotificationPostPayload
+import dev.airbridge.core.NotificationProtocolKey
 import dev.airbridge.core.OtpExtractor
 
 /**
@@ -23,7 +25,6 @@ import dev.airbridge.core.OtpExtractor
 class AirBridgeNotificationListener : NotificationListenerService() {
 
     private data class CachedNotification(
-        val statusBarKey: String,
         val action: Notification.Action,
         val remoteInput: android.app.RemoteInput,
         val cachedAt: Long
@@ -48,6 +49,9 @@ class AirBridgeNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         instance = this
+        // Android rebinds the listener on its own after a crash, force-stop or app update,
+        // without starting the relay service; nothing else would start it until the app opens.
+        AirBridgeService.startFromBackground(this, "notification listener connected")
     }
 
     override fun onListenerDisconnected() {
@@ -88,7 +92,6 @@ class AirBridgeNotificationListener : NotificationListenerService() {
         if (replyAction != null && remoteInput != null) {
             synchronized(lock) {
                 cache[key] = CachedNotification(
-                    statusBarKey = sbn.key,
                     action = replyAction,
                     remoteInput = remoteInput,
                     cachedAt = System.currentTimeMillis()
@@ -99,6 +102,8 @@ class AirBridgeNotificationListener : NotificationListenerService() {
                 }
             }
         }
+
+        AirBridgeService.startFromBackground(this, "notification posted")
 
         val payload = runCatching {
             NotificationPostPayload(
@@ -130,9 +135,19 @@ class AirBridgeNotificationListener : NotificationListenerService() {
     // MARK: Remote actions
 
     private fun dismiss(key: String) {
-        val cached = synchronized(lock) { cache.remove(key) }
+        val lastMirrored = synchronized(lock) {
+            cache.remove(key)
+            mirroredKeys[key]
+        }
         try {
-            cancelNotification(cached?.statusBarKey ?: key)
+            // cancelNotification needs Android's own key, so find the notification among those
+            // showing now. That also covers ones posted before the listener restarted.
+            val active = activeNotifications.orEmpty().map {
+                NotificationProtocolKey.Active(protocolKey(it), it.key, it.postTime)
+            }
+            val statusBarKey =
+                NotificationProtocolKey.statusBarKeyToDismiss(key, active, lastMirrored) ?: return
+            cancelNotification(statusBarKey)
         } catch (_: Exception) {
             // The notification is already gone.
         }
@@ -205,7 +220,7 @@ class AirBridgeNotificationListener : NotificationListenerService() {
     }
 
     private fun protocolKey(sbn: StatusBarNotification): String =
-        "${sbn.packageName}|${sbn.tag.orEmpty()}|${sbn.id}".take(256)
+        NotificationProtocolKey.of(sbn.packageName, sbn.tag, sbn.id)
 
     companion object {
         private const val MAX_CACHE = 200

@@ -317,7 +317,11 @@ class LoopbackIntegrationTest {
             }
 
             val clock = ManualClock()
-            val service = FileTransferService(destination, TransferTokenStore { clock.now })
+            val service = FileTransferService(
+                destination,
+                TransferTokenStore { clock.now },
+                chunkSize = 64 * 1024
+            )
             val transferId = UUID.randomUUID().toString()
             service.registerOffer(FileOfferPayload(transferId, files))
             val issuedAt = clock.now

@@ -39,6 +39,17 @@ class AppPreferences(context: Context) {
     val mutedNotificationPackages: StateFlow<Set<String>> =
         _mutedNotificationPackages.asStateFlow()
 
+    private val _vivoBackgroundSetupDone =
+        MutableStateFlow(prefs.getBoolean(KEY_VIVO_BACKGROUND_SETUP_DONE, false))
+
+    /** The user confirmed vivo Autostart and background power on the Home prompt. */
+    val vivoBackgroundSetupDone: StateFlow<Boolean> = _vivoBackgroundSetupDone.asStateFlow()
+
+    fun setVivoBackgroundSetupDone(value: Boolean) {
+        _vivoBackgroundSetupDone.value = value
+        prefs.edit().putBoolean(KEY_VIVO_BACKGROUND_SETUP_DONE, value).apply()
+    }
+
     fun setAutoCopyOtp(value: Boolean) {
         _autoCopyOtp.value = value
         prefs.edit().putBoolean(KEY_AUTO_COPY_OTP, value).apply()
@@ -99,5 +110,6 @@ class AppPreferences(context: Context) {
         const val KEY_RELAY_URL = "relayUrl"
         const val KEY_TRANSPORT_MODE = "transportMode"
         const val KEY_MUTED_NOTIFICATION_PACKAGES = "mutedNotificationPackages"
+        const val KEY_VIVO_BACKGROUND_SETUP_DONE = "vivoBackgroundSetupDone"
     }
 }

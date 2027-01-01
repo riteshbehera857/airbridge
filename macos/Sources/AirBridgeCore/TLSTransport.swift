@@ -374,7 +374,9 @@ public final class TLSListener: @unchecked Sendable {
             identity: identity,
             verification: verification
         )
-        let parameters = NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
+        let tcpOptions = NWProtocolTCP.Options()
+        tcpOptions.noDelay = true
+        let parameters = NWParameters(tls: tlsOptions, tcp: tcpOptions)
         if let requiredLocalEndpoint {
             parameters.requiredLocalEndpoint = requiredLocalEndpoint
         }
@@ -449,7 +451,9 @@ public enum TLSClient {
             identity: identity,
             verification: verification
         )
-        let parameters = NWParameters(tls: tlsOptions, tcp: NWProtocolTCP.Options())
+        let tcpOptions = NWProtocolTCP.Options()
+        tcpOptions.noDelay = true
+        let parameters = NWParameters(tls: tlsOptions, tcp: tcpOptions)
         let queue = DispatchQueue(label: "dev.airbridge.tls.client")
         let connection = NWConnection(
             host: NWEndpoint.Host(host),

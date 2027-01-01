@@ -156,6 +156,8 @@ public enum CallState: String, Codable, Sendable {
 public enum CallAction: String, Codable, Sendable {
     case silence
     case reject
+    case answer
+    case hangUp = "hang_up"
 }
 
 public enum RingAction: String, Codable, Sendable {
@@ -174,6 +176,82 @@ public enum FileFetchStatus: String, Codable, Equatable, Sendable, CaseIterable 
     case awaitingApproval = "awaiting_approval"
     case denied
     case unavailable
+}
+
+public enum RemoteActionKind: String, Codable, Equatable, Sendable, CaseIterable {
+    case shortcut
+    case app
+    case script
+}
+
+public enum RemoteSystemCommand: String, Codable, Equatable, Sendable, CaseIterable {
+    case playPause = "play_pause"
+    case nextTrack = "next_track"
+    case prevTrack = "prev_track"
+    case volumeUp = "volume_up"
+    case volumeDown = "volume_down"
+    case muteToggle = "mute_toggle"
+    case brightnessUp = "brightness_up"
+    case brightnessDown = "brightness_down"
+    case lockScreen = "lock_screen"
+    case sleepMac = "sleep_mac"
+}
+
+public enum RemoteInputKind: String, Codable, Equatable, Sendable, CaseIterable {
+    case move
+    case click
+    case mouseDown = "mouse_down"
+    case mouseUp = "mouse_up"
+    case scroll
+    case text
+    case key
+}
+
+public enum RemoteMouseButton: String, Codable, Equatable, Sendable, CaseIterable {
+    case left
+    case right
+}
+
+public enum RemoteKey: String, Codable, Equatable, Sendable, CaseIterable {
+    case `return`
+    case escape
+    case tab
+    case delete
+    case space
+    case up
+    case down
+    case left
+    case right
+    case a
+    case c
+    case f
+    case l
+    case q
+    case r
+    case s
+    case t
+    case v
+    case w
+    case x
+    case z
+}
+
+public enum RemoteKeyModifier: String, Codable, Equatable, Sendable, CaseIterable {
+    case cmd
+    case shift
+    case opt
+    case ctrl
+}
+
+public enum RemoteResultStatus: String, Codable, Equatable, Sendable, CaseIterable {
+    case awaitingApproval = "awaiting_approval"
+    case ok
+    case failed
+    case denied
+    case disabled
+    case lanRequired = "lan_required"
+    case permissionRequired = "permission_required"
+    case notFound = "not_found"
 }
 
 // MARK: - Packet type
@@ -202,6 +280,17 @@ public enum PacketType: String, Codable, CaseIterable, Sendable {
     case fileSearchResults = "file_search_results"
     case fileFetchRequest = "file_fetch_request"
     case fileFetchStatus = "file_fetch_status"
+    case fsListRequest = "fs_list_request"
+    case fsListResponse = "fs_list_response"
+    case fsReadRequest = "fs_read_request"
+    case fsMkdirRequest = "fs_mkdir_request"
+    case fsOpResponse = "fs_op_response"
+    case remoteCapabilitiesRequest = "remote_capabilities_request"
+    case remoteCapabilities = "remote_capabilities"
+    case remoteSystemControl = "remote_system_control"
+    case remoteInput = "remote_input"
+    case remoteActionRun = "remote_action_run"
+    case remoteResult = "remote_result"
 }
 
 // MARK: - Payload: ping / pong
@@ -629,31 +718,38 @@ public enum FileTransferPurpose: String, Codable, CaseIterable, Sendable {
     case file
     case clipboardImage = "clipboard_image"
     case cameraCapture = "camera_capture"
+    case storageFetch = "storage_fetch"
 }
 
 public struct FileOfferPayload: Equatable, Sendable {
     public var transferId: UUID
     public var files: [OfferedFile]
     public var purpose: FileTransferPurpose
+    public var destinationPath: String?
 
     public init(
         transferId: UUID,
         files: [OfferedFile],
-        purpose: FileTransferPurpose = .file
+        purpose: FileTransferPurpose = .file,
+        destinationPath: String? = nil
     ) {
         self.transferId = transferId
         self.files = files
         self.purpose = purpose
+        self.destinationPath = destinationPath
     }
 
     private enum CodingKeys: String, CodingKey {
-        case transferId, files, purpose
+        case transferId, files, purpose, destinationPath
     }
 }
 
 extension FileOfferPayload: Codable {
     public init(from decoder: Decoder) throws {
-        try StrictCoding.ensureOnly(decoder, allowed: ["transferId", "files", "purpose"])
+        try StrictCoding.ensureOnly(
+            decoder,
+            allowed: ["transferId", "files", "purpose", "destinationPath"]
+        )
         let container = try decoder.container(keyedBy: CodingKeys.self)
         transferId = try container.decodeCanonicalUUID(forKey: .transferId)
         files = try container.decode([OfferedFile].self, forKey: .files)
@@ -664,6 +760,16 @@ extension FileOfferPayload: Codable {
             purpose = try container.decode(FileTransferPurpose.self, forKey: .purpose)
         } else {
             purpose = .file
+        }
+        if container.contains(.destinationPath) {
+            if try container.decodeNil(forKey: .destinationPath) {
+                throw ProtocolError.invalidField("destinationPath")
+            }
+            let value = try container.decode(String.self, forKey: .destinationPath)
+            try ProtocolValidation.requireText(value, in: 1...1024, field: "destinationPath")
+            destinationPath = value
+        } else {
+            destinationPath = nil
         }
         guard (1...256).contains(files.count) else {
             throw ProtocolError.invalidField("files")
@@ -680,36 +786,54 @@ extension FileOfferPayload: Codable {
         if purpose != .file {
             try container.encode(purpose, forKey: .purpose)
         }
+        try container.encodeIfPresent(destinationPath, forKey: .destinationPath)
     }
 }
 
 public struct AcceptedFile: Equatable, Sendable {
     public var fileId: UUID
     public var transferToken: String
+    public var resumeOffset: Int64?
 
-    public init(fileId: UUID, transferToken: String) {
+    public init(fileId: UUID, transferToken: String, resumeOffset: Int64? = nil) {
         self.fileId = fileId
         self.transferToken = transferToken
+        self.resumeOffset = resumeOffset
     }
 
     private enum CodingKeys: String, CodingKey {
-        case fileId, transferToken
+        case fileId, transferToken, resumeOffset
     }
 }
 
 extension AcceptedFile: Codable {
     public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["fileId", "transferToken", "resumeOffset"])
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        try StrictCoding.ensureOnly(container, allowed: ["fileId", "transferToken"])
         fileId = try container.decodeCanonicalUUID(forKey: .fileId)
         transferToken = try container.decode(String.self, forKey: .transferToken)
         try ProtocolValidation.requireHex(transferToken, count: 32, field: "transferToken")
+        if container.contains(.resumeOffset) {
+            if try container.decodeNil(forKey: .resumeOffset) {
+                throw ProtocolError.invalidField("resumeOffset")
+            }
+            let offset = try container.decode(Int64.self, forKey: .resumeOffset)
+            guard (0...ProtocolLimits.maxSafeInteger).contains(offset) else {
+                throw ProtocolError.invalidField("resumeOffset")
+            }
+            resumeOffset = offset > 0 ? offset : nil
+        } else {
+            resumeOffset = nil
+        }
     }
 
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encodeCanonicalUUID(fileId, forKey: .fileId)
         try container.encode(transferToken, forKey: .transferToken)
+        if let resumeOffset, resumeOffset > 0 {
+            try container.encode(resumeOffset, forKey: .resumeOffset)
+        }
     }
 }
 
@@ -1098,6 +1222,798 @@ extension FileFetchStatusPayload: Codable {
     }
 }
 
+// MARK: - Payload: full Mac file storage access
+
+public struct FsEntry: Equatable, Sendable {
+    public var path: String
+    public var name: String
+    public var isDirectory: Bool
+    public var size: Int64
+    public var modifiedAt: Int64
+    public var mime: String?
+    public var childCount: Int64?
+
+    public init(
+        path: String,
+        name: String,
+        isDirectory: Bool,
+        size: Int64,
+        modifiedAt: Int64,
+        mime: String? = nil,
+        childCount: Int64? = nil
+    ) {
+        self.path = path
+        self.name = name
+        self.isDirectory = isDirectory
+        self.size = size
+        self.modifiedAt = modifiedAt
+        self.mime = mime
+        self.childCount = childCount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case path, name, isDirectory, size, modifiedAt, mime, childCount
+    }
+}
+
+extension FsEntry: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(
+            decoder,
+            allowed: ["path", "name", "isDirectory", "size", "modifiedAt", "mime", "childCount"]
+        )
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        path = try container.decode(String.self, forKey: .path)
+        name = try container.decode(String.self, forKey: .name)
+        isDirectory = try container.decode(Bool.self, forKey: .isDirectory)
+        size = try container.decode(Int64.self, forKey: .size)
+        modifiedAt = try container.decode(Int64.self, forKey: .modifiedAt)
+        try ProtocolValidation.requireText(path, in: 1...1024, field: "path")
+        try ProtocolValidation.requireText(name, in: 1...255, field: "name")
+        guard (0...ProtocolLimits.maxSafeInteger).contains(size) else {
+            throw ProtocolError.invalidField("size")
+        }
+        guard (0...ProtocolLimits.maxSafeInteger).contains(modifiedAt) else {
+            throw ProtocolError.invalidField("modifiedAt")
+        }
+        if container.contains(.mime) {
+            if try container.decodeNil(forKey: .mime) {
+                throw ProtocolError.invalidField("mime")
+            }
+            let value = try container.decode(String.self, forKey: .mime)
+            try ProtocolValidation.requireText(value, in: 1...128, field: "mime")
+            mime = value
+        } else {
+            mime = nil
+        }
+        if container.contains(.childCount) {
+            if try container.decodeNil(forKey: .childCount) {
+                throw ProtocolError.invalidField("childCount")
+            }
+            let value = try container.decode(Int64.self, forKey: .childCount)
+            guard (0...ProtocolLimits.maxSafeInteger).contains(value) else {
+                throw ProtocolError.invalidField("childCount")
+            }
+            childCount = value
+        } else {
+            childCount = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(path, forKey: .path)
+        try container.encode(name, forKey: .name)
+        try container.encode(isDirectory, forKey: .isDirectory)
+        try container.encode(size, forKey: .size)
+        try container.encode(modifiedAt, forKey: .modifiedAt)
+        try container.encodeIfPresent(mime, forKey: .mime)
+        try container.encodeIfPresent(childCount, forKey: .childCount)
+    }
+}
+
+public struct FsListRequestPayload: Equatable, Sendable {
+    public var requestId: UUID
+    public var path: String?
+    public var includeHidden: Bool?
+
+    public init(requestId: UUID, path: String? = nil, includeHidden: Bool? = nil) {
+        self.requestId = requestId
+        self.path = path
+        self.includeHidden = includeHidden
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestId, path, includeHidden
+    }
+}
+
+extension FsListRequestPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["requestId", "path", "includeHidden"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try container.decodeCanonicalUUID(forKey: .requestId)
+        if container.contains(.path) {
+            if try container.decodeNil(forKey: .path) {
+                throw ProtocolError.invalidField("path")
+            }
+            let value = try container.decode(String.self, forKey: .path)
+            try ProtocolValidation.requireText(value, in: 1...1024, field: "path")
+            path = value
+        } else {
+            path = nil
+        }
+        if container.contains(.includeHidden) {
+            if try container.decodeNil(forKey: .includeHidden) {
+                throw ProtocolError.invalidField("includeHidden")
+            }
+            includeHidden = try container.decode(Bool.self, forKey: .includeHidden)
+        } else {
+            includeHidden = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(requestId, forKey: .requestId)
+        try container.encodeIfPresent(path, forKey: .path)
+        try container.encodeIfPresent(includeHidden, forKey: .includeHidden)
+    }
+}
+
+public struct FsListResponsePayload: Equatable, Sendable {
+    public var requestId: UUID
+    public var path: String
+    public var entries: [FsEntry]
+    public var writable: Bool
+    public var error: String?
+
+    public init(
+        requestId: UUID,
+        path: String,
+        entries: [FsEntry],
+        writable: Bool,
+        error: String? = nil
+    ) {
+        self.requestId = requestId
+        self.path = path
+        self.entries = entries
+        self.writable = writable
+        self.error = error
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestId, path, entries, writable, error
+    }
+}
+
+extension FsListResponsePayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(
+            decoder,
+            allowed: ["requestId", "path", "entries", "writable", "error"]
+        )
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try container.decodeCanonicalUUID(forKey: .requestId)
+        path = try container.decode(String.self, forKey: .path)
+        try ProtocolValidation.requireText(path, in: 0...1024, field: "path")
+        entries = try container.decode([FsEntry].self, forKey: .entries)
+        guard entries.count <= 500 else {
+            throw ProtocolError.invalidField("entries")
+        }
+        writable = try container.decode(Bool.self, forKey: .writable)
+        if container.contains(.error) {
+            if try container.decodeNil(forKey: .error) {
+                throw ProtocolError.invalidField("error")
+            }
+            let value = try container.decode(String.self, forKey: .error)
+            try ProtocolValidation.requireText(value, in: 1...256, field: "error")
+            error = value
+        } else {
+            error = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(requestId, forKey: .requestId)
+        try container.encode(path, forKey: .path)
+        try container.encode(entries, forKey: .entries)
+        try container.encode(writable, forKey: .writable)
+        try container.encodeIfPresent(error, forKey: .error)
+    }
+}
+
+public struct FsReadRequestPayload: Equatable, Sendable {
+    public var requestId: UUID
+    public var path: String
+    public var transferId: UUID
+
+    public init(requestId: UUID, path: String, transferId: UUID) {
+        self.requestId = requestId
+        self.path = path
+        self.transferId = transferId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestId, path, transferId
+    }
+}
+
+extension FsReadRequestPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["requestId", "path", "transferId"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try container.decodeCanonicalUUID(forKey: .requestId)
+        path = try container.decode(String.self, forKey: .path)
+        try ProtocolValidation.requireText(path, in: 1...1024, field: "path")
+        transferId = try container.decodeCanonicalUUID(forKey: .transferId)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(requestId, forKey: .requestId)
+        try container.encode(path, forKey: .path)
+        try container.encodeCanonicalUUID(transferId, forKey: .transferId)
+    }
+}
+
+public struct FsMkdirRequestPayload: Equatable, Sendable {
+    public var requestId: UUID
+    public var parentPath: String
+    public var name: String
+
+    public init(requestId: UUID, parentPath: String, name: String) {
+        self.requestId = requestId
+        self.parentPath = parentPath
+        self.name = name
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestId, parentPath, name
+    }
+}
+
+extension FsMkdirRequestPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["requestId", "parentPath", "name"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try container.decodeCanonicalUUID(forKey: .requestId)
+        parentPath = try container.decode(String.self, forKey: .parentPath)
+        name = try container.decode(String.self, forKey: .name)
+        try ProtocolValidation.requireText(parentPath, in: 1...1024, field: "parentPath")
+        try ProtocolValidation.requireText(name, in: 1...255, field: "name")
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(requestId, forKey: .requestId)
+        try container.encode(parentPath, forKey: .parentPath)
+        try container.encode(name, forKey: .name)
+    }
+}
+
+public struct FsOpResponsePayload: Equatable, Sendable {
+    public var requestId: UUID
+    public var ok: Bool
+    public var entry: FsEntry?
+    public var error: String?
+
+    public init(
+        requestId: UUID,
+        ok: Bool,
+        entry: FsEntry? = nil,
+        error: String? = nil
+    ) {
+        self.requestId = requestId
+        self.ok = ok
+        self.entry = entry
+        self.error = error
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestId, ok, entry, error
+    }
+}
+
+extension FsOpResponsePayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["requestId", "ok", "entry", "error"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try container.decodeCanonicalUUID(forKey: .requestId)
+        ok = try container.decode(Bool.self, forKey: .ok)
+        if container.contains(.entry) {
+            if try container.decodeNil(forKey: .entry) {
+                throw ProtocolError.invalidField("entry")
+            }
+            entry = try container.decode(FsEntry.self, forKey: .entry)
+        } else {
+            entry = nil
+        }
+        if container.contains(.error) {
+            if try container.decodeNil(forKey: .error) {
+                throw ProtocolError.invalidField("error")
+            }
+            let value = try container.decode(String.self, forKey: .error)
+            try ProtocolValidation.requireText(value, in: 1...256, field: "error")
+            error = value
+        } else {
+            error = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(requestId, forKey: .requestId)
+        try container.encode(ok, forKey: .ok)
+        try container.encodeIfPresent(entry, forKey: .entry)
+        try container.encodeIfPresent(error, forKey: .error)
+    }
+}
+
+// MARK: - Payload: device actions
+
+// MARK: - Payload: Mac Remote
+
+public struct RemoteActionSummary: Equatable, Sendable {
+    public var actionId: UUID
+    public var name: String
+    public var kind: RemoteActionKind
+    public var requiresApproval: Bool
+    public var lanOnly: Bool
+
+    public init(
+        actionId: UUID,
+        name: String,
+        kind: RemoteActionKind,
+        requiresApproval: Bool,
+        lanOnly: Bool
+    ) {
+        self.actionId = actionId
+        self.name = name
+        self.kind = kind
+        self.requiresApproval = requiresApproval
+        self.lanOnly = lanOnly
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case actionId, name, kind, requiresApproval, lanOnly
+    }
+}
+
+extension RemoteActionSummary: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(
+            decoder,
+            allowed: ["actionId", "name", "kind", "requiresApproval", "lanOnly"]
+        )
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        actionId = try container.decodeCanonicalUUID(forKey: .actionId)
+        name = try container.decode(String.self, forKey: .name)
+        try ProtocolValidation.requireText(name, in: 1...64, field: "name")
+        kind = try container.decode(RemoteActionKind.self, forKey: .kind)
+        requiresApproval = try container.decode(Bool.self, forKey: .requiresApproval)
+        lanOnly = try container.decode(Bool.self, forKey: .lanOnly)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(actionId, forKey: .actionId)
+        try container.encode(name, forKey: .name)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(requiresApproval, forKey: .requiresApproval)
+        try container.encode(lanOnly, forKey: .lanOnly)
+    }
+}
+
+public struct RemoteCapabilitiesRequestPayload: Equatable, Sendable {
+    public init() {}
+}
+
+extension RemoteCapabilitiesRequestPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: [])
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        _ = encoder.container(keyedBy: EmptyCodingKeys.self)
+    }
+
+    private enum EmptyCodingKeys: CodingKey {}
+}
+
+public struct RemoteCapabilitiesPayload: Equatable, Sendable {
+    public var enabled: Bool
+    public var accessibilityGranted: Bool
+    public var quickControlsEnabled: Bool
+    public var inputEnabled: Bool
+    public var inputLanOnly: Bool
+    public var actionsEnabled: Bool
+    public var rawShellEnabled: Bool
+    public var actions: [RemoteActionSummary]
+
+    public init(
+        enabled: Bool,
+        accessibilityGranted: Bool,
+        quickControlsEnabled: Bool,
+        inputEnabled: Bool,
+        inputLanOnly: Bool,
+        actionsEnabled: Bool,
+        rawShellEnabled: Bool,
+        actions: [RemoteActionSummary]
+    ) {
+        self.enabled = enabled
+        self.accessibilityGranted = accessibilityGranted
+        self.quickControlsEnabled = quickControlsEnabled
+        self.inputEnabled = inputEnabled
+        self.inputLanOnly = inputLanOnly
+        self.actionsEnabled = actionsEnabled
+        self.rawShellEnabled = rawShellEnabled
+        self.actions = actions
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled
+        case accessibilityGranted
+        case quickControlsEnabled
+        case inputEnabled
+        case inputLanOnly
+        case actionsEnabled
+        case rawShellEnabled
+        case actions
+    }
+}
+
+extension RemoteCapabilitiesPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(
+            decoder,
+            allowed: [
+                "enabled",
+                "accessibilityGranted",
+                "quickControlsEnabled",
+                "inputEnabled",
+                "inputLanOnly",
+                "actionsEnabled",
+                "rawShellEnabled",
+                "actions",
+            ]
+        )
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try container.decode(Bool.self, forKey: .enabled)
+        accessibilityGranted = try container.decode(Bool.self, forKey: .accessibilityGranted)
+        quickControlsEnabled = try container.decode(Bool.self, forKey: .quickControlsEnabled)
+        inputEnabled = try container.decode(Bool.self, forKey: .inputEnabled)
+        inputLanOnly = try container.decode(Bool.self, forKey: .inputLanOnly)
+        actionsEnabled = try container.decode(Bool.self, forKey: .actionsEnabled)
+        rawShellEnabled = try container.decode(Bool.self, forKey: .rawShellEnabled)
+        actions = try container.decode([RemoteActionSummary].self, forKey: .actions)
+        guard actions.count <= 50 else {
+            throw ProtocolError.invalidField("actions")
+        }
+    }
+}
+
+public struct RemoteSystemControlPayload: Equatable, Sendable {
+    public var requestId: UUID
+    public var command: RemoteSystemCommand
+
+    public init(requestId: UUID, command: RemoteSystemCommand) {
+        self.requestId = requestId
+        self.command = command
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestId, command
+    }
+}
+
+extension RemoteSystemControlPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(decoder, allowed: ["requestId", "command"])
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try container.decodeCanonicalUUID(forKey: .requestId)
+        command = try container.decode(RemoteSystemCommand.self, forKey: .command)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(requestId, forKey: .requestId)
+        try container.encode(command, forKey: .command)
+    }
+}
+
+public struct RemoteInputPayload: Equatable, Sendable {
+    public var kind: RemoteInputKind
+    public var dx: Int?
+    public var dy: Int?
+    public var button: RemoteMouseButton?
+    public var count: Int?
+    public var text: String?
+    public var key: RemoteKey?
+    public var modifiers: [RemoteKeyModifier]?
+
+    public init(
+        kind: RemoteInputKind,
+        dx: Int? = nil,
+        dy: Int? = nil,
+        button: RemoteMouseButton? = nil,
+        count: Int? = nil,
+        text: String? = nil,
+        key: RemoteKey? = nil,
+        modifiers: [RemoteKeyModifier]? = nil
+    ) {
+        self.kind = kind
+        self.dx = dx
+        self.dy = dy
+        self.button = button
+        self.count = count
+        self.text = text
+        self.key = key
+        self.modifiers = modifiers
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, dx, dy, button, count, text, key, modifiers
+    }
+}
+
+extension RemoteInputPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        let allowed: Set<String> = ["kind", "dx", "dy", "button", "count", "text", "key", "modifiers"]
+        try StrictCoding.ensureOnly(decoder, allowed: allowed)
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try container.decode(RemoteInputKind.self, forKey: .kind)
+        self.kind = kind
+
+        func forbid(_ key: CodingKeys) throws {
+            if container.contains(key) {
+                throw ProtocolError.extraField(key.rawValue)
+            }
+        }
+
+        func decodeNonNullOptional<T: Decodable>(_ type: T.Type, forKey key: CodingKeys) throws -> T? {
+            guard container.contains(key) else { return nil }
+            if try container.decodeNil(forKey: key) {
+                throw ProtocolError.invalidField(key.rawValue)
+            }
+            return try container.decode(type, forKey: key)
+        }
+
+        switch kind {
+        case .move, .scroll:
+            try forbid(.button)
+            try forbid(.count)
+            try forbid(.text)
+            try forbid(.key)
+            try forbid(.modifiers)
+            let dx = try container.decode(Int.self, forKey: .dx)
+            let dy = try container.decode(Int.self, forKey: .dy)
+            guard (-4096...4096).contains(dx) else {
+                throw ProtocolError.invalidField("dx")
+            }
+            guard (-4096...4096).contains(dy) else {
+                throw ProtocolError.invalidField("dy")
+            }
+            self.dx = dx
+            self.dy = dy
+
+        case .click:
+            try forbid(.dx)
+            try forbid(.dy)
+            try forbid(.text)
+            try forbid(.key)
+            try forbid(.modifiers)
+            button = try decodeNonNullOptional(RemoteMouseButton.self, forKey: .button)
+            if let count = try decodeNonNullOptional(Int.self, forKey: .count) {
+                guard (1...3).contains(count) else {
+                    throw ProtocolError.invalidField("count")
+                }
+                self.count = count
+            }
+
+        case .mouseDown, .mouseUp:
+            try forbid(.dx)
+            try forbid(.dy)
+            try forbid(.count)
+            try forbid(.text)
+            try forbid(.key)
+            try forbid(.modifiers)
+            button = try decodeNonNullOptional(RemoteMouseButton.self, forKey: .button)
+
+        case .text:
+            try forbid(.dx)
+            try forbid(.dy)
+            try forbid(.button)
+            try forbid(.count)
+            try forbid(.key)
+            try forbid(.modifiers)
+            let text = try container.decode(String.self, forKey: .text)
+            try ProtocolValidation.requireText(text, in: 1...512, field: "text")
+            self.text = text
+
+        case .key:
+            try forbid(.dx)
+            try forbid(.dy)
+            try forbid(.button)
+            try forbid(.count)
+            try forbid(.text)
+            key = try container.decode(RemoteKey.self, forKey: .key)
+            if let modifiers = try decodeNonNullOptional([RemoteKeyModifier].self, forKey: .modifiers) {
+                guard (1...4).contains(modifiers.count), Set(modifiers).count == modifiers.count else {
+                    throw ProtocolError.invalidField("modifiers")
+                }
+                self.modifiers = modifiers
+            }
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(kind, forKey: .kind)
+        switch kind {
+        case .move, .scroll:
+            try container.encode(dx, forKey: .dx)
+            try container.encode(dy, forKey: .dy)
+        case .click:
+            try container.encodeIfPresent(button, forKey: .button)
+            try container.encodeIfPresent(count, forKey: .count)
+        case .mouseDown, .mouseUp:
+            try container.encodeIfPresent(button, forKey: .button)
+        case .text:
+            try container.encode(text, forKey: .text)
+        case .key:
+            try container.encode(key, forKey: .key)
+            if let modifiers, !modifiers.isEmpty {
+                try container.encode(modifiers, forKey: .modifiers)
+            }
+        }
+    }
+}
+
+public struct RemoteActionRunPayload: Equatable, Sendable {
+    public var requestId: UUID
+    public var actionId: UUID?
+    public var voiceQuery: String?
+    public var rawCommand: String?
+
+    public init(
+        requestId: UUID,
+        actionId: UUID? = nil,
+        voiceQuery: String? = nil,
+        rawCommand: String? = nil
+    ) {
+        self.requestId = requestId
+        self.actionId = actionId
+        self.voiceQuery = voiceQuery
+        self.rawCommand = rawCommand
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestId, actionId, voiceQuery, rawCommand
+    }
+}
+
+extension RemoteActionRunPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(
+            decoder,
+            allowed: ["requestId", "actionId", "voiceQuery", "rawCommand"]
+        )
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try container.decodeCanonicalUUID(forKey: .requestId)
+
+        let hasActionId = container.contains(.actionId)
+        let hasVoiceQuery = container.contains(.voiceQuery)
+        let hasRawCommand = container.contains(.rawCommand)
+
+        let presentCount = (hasActionId ? 1 : 0) + (hasVoiceQuery ? 1 : 0) + (hasRawCommand ? 1 : 0)
+        guard presentCount == 1 else {
+            throw ProtocolError.invalidPayload(
+                "remote_action_run requires exactly one of actionId, voiceQuery, or rawCommand"
+            )
+        }
+
+        if hasActionId {
+            if try container.decodeNil(forKey: .actionId) {
+                throw ProtocolError.invalidField("actionId")
+            }
+            actionId = try container.decodeCanonicalUUID(forKey: .actionId)
+        }
+        if hasVoiceQuery {
+            if try container.decodeNil(forKey: .voiceQuery) {
+                throw ProtocolError.invalidField("voiceQuery")
+            }
+            let value = try container.decode(String.self, forKey: .voiceQuery)
+            try ProtocolValidation.requireText(value, in: 1...256, field: "voiceQuery")
+            voiceQuery = value
+        }
+        if hasRawCommand {
+            if try container.decodeNil(forKey: .rawCommand) {
+                throw ProtocolError.invalidField("rawCommand")
+            }
+            let value = try container.decode(String.self, forKey: .rawCommand)
+            try ProtocolValidation.requireText(value, in: 1...512, field: "rawCommand")
+            rawCommand = value
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(requestId, forKey: .requestId)
+        if let actionId {
+            try container.encodeCanonicalUUID(actionId, forKey: .actionId)
+        }
+        try container.encodeIfPresent(voiceQuery, forKey: .voiceQuery)
+        try container.encodeIfPresent(rawCommand, forKey: .rawCommand)
+    }
+}
+
+public struct RemoteResultPayload: Equatable, Sendable {
+    public var requestId: UUID
+    public var status: RemoteResultStatus
+    public var output: String?
+    public var exitCode: Int?
+
+    public init(
+        requestId: UUID,
+        status: RemoteResultStatus,
+        output: String? = nil,
+        exitCode: Int? = nil
+    ) {
+        self.requestId = requestId
+        self.status = status
+        self.output = output
+        self.exitCode = exitCode
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestId, status, output, exitCode
+    }
+}
+
+extension RemoteResultPayload: Codable {
+    public init(from decoder: Decoder) throws {
+        try StrictCoding.ensureOnly(
+            decoder,
+            allowed: ["requestId", "status", "output", "exitCode"]
+        )
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        requestId = try container.decodeCanonicalUUID(forKey: .requestId)
+        status = try container.decode(RemoteResultStatus.self, forKey: .status)
+        if container.contains(.output) {
+            if try container.decodeNil(forKey: .output) {
+                throw ProtocolError.invalidField("output")
+            }
+            let value = try container.decode(String.self, forKey: .output)
+            try ProtocolValidation.requireText(value, in: 1...4096, field: "output")
+            output = value
+        } else {
+            output = nil
+        }
+        if container.contains(.exitCode) {
+            if try container.decodeNil(forKey: .exitCode) {
+                throw ProtocolError.invalidField("exitCode")
+            }
+            let value = try container.decode(Int.self, forKey: .exitCode)
+            guard (-255...255).contains(value) else {
+                throw ProtocolError.invalidField("exitCode")
+            }
+            exitCode = value
+        } else {
+            exitCode = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encodeCanonicalUUID(requestId, forKey: .requestId)
+        try container.encode(status, forKey: .status)
+        try container.encodeIfPresent(output, forKey: .output)
+        try container.encodeIfPresent(exitCode, forKey: .exitCode)
+    }
+}
+
 // MARK: - Payload: device actions
 
 public struct OpenUrlPayload: Codable, Equatable, Sendable {
@@ -1195,6 +2111,17 @@ public enum PacketPayload: Equatable, Sendable {
     case fileSearchResults(FileSearchResultsPayload)
     case fileFetchRequest(FileFetchRequestPayload)
     case fileFetchStatus(FileFetchStatusPayload)
+    case fsListRequest(FsListRequestPayload)
+    case fsListResponse(FsListResponsePayload)
+    case fsReadRequest(FsReadRequestPayload)
+    case fsMkdirRequest(FsMkdirRequestPayload)
+    case fsOpResponse(FsOpResponsePayload)
+    case remoteCapabilitiesRequest(RemoteCapabilitiesRequestPayload)
+    case remoteCapabilities(RemoteCapabilitiesPayload)
+    case remoteSystemControl(RemoteSystemControlPayload)
+    case remoteInput(RemoteInputPayload)
+    case remoteActionRun(RemoteActionRunPayload)
+    case remoteResult(RemoteResultPayload)
 
     public var type: PacketType {
         switch self {
@@ -1221,6 +2148,17 @@ public enum PacketPayload: Equatable, Sendable {
         case .fileSearchResults: return .fileSearchResults
         case .fileFetchRequest: return .fileFetchRequest
         case .fileFetchStatus: return .fileFetchStatus
+        case .fsListRequest: return .fsListRequest
+        case .fsListResponse: return .fsListResponse
+        case .fsReadRequest: return .fsReadRequest
+        case .fsMkdirRequest: return .fsMkdirRequest
+        case .fsOpResponse: return .fsOpResponse
+        case .remoteCapabilitiesRequest: return .remoteCapabilitiesRequest
+        case .remoteCapabilities: return .remoteCapabilities
+        case .remoteSystemControl: return .remoteSystemControl
+        case .remoteInput: return .remoteInput
+        case .remoteActionRun: return .remoteActionRun
+        case .remoteResult: return .remoteResult
         }
     }
 }
@@ -1339,6 +2277,50 @@ extension ControlEnvelope: Codable {
             payload = .fileFetchStatus(
                 try container.decode(FileFetchStatusPayload.self, forKey: .payload)
             )
+        case .fsListRequest:
+            payload = .fsListRequest(
+                try container.decode(FsListRequestPayload.self, forKey: .payload)
+            )
+        case .fsListResponse:
+            payload = .fsListResponse(
+                try container.decode(FsListResponsePayload.self, forKey: .payload)
+            )
+        case .fsReadRequest:
+            payload = .fsReadRequest(
+                try container.decode(FsReadRequestPayload.self, forKey: .payload)
+            )
+        case .fsMkdirRequest:
+            payload = .fsMkdirRequest(
+                try container.decode(FsMkdirRequestPayload.self, forKey: .payload)
+            )
+        case .fsOpResponse:
+            payload = .fsOpResponse(
+                try container.decode(FsOpResponsePayload.self, forKey: .payload)
+            )
+        case .remoteCapabilitiesRequest:
+            payload = .remoteCapabilitiesRequest(
+                try container.decode(RemoteCapabilitiesRequestPayload.self, forKey: .payload)
+            )
+        case .remoteCapabilities:
+            payload = .remoteCapabilities(
+                try container.decode(RemoteCapabilitiesPayload.self, forKey: .payload)
+            )
+        case .remoteSystemControl:
+            payload = .remoteSystemControl(
+                try container.decode(RemoteSystemControlPayload.self, forKey: .payload)
+            )
+        case .remoteInput:
+            payload = .remoteInput(
+                try container.decode(RemoteInputPayload.self, forKey: .payload)
+            )
+        case .remoteActionRun:
+            payload = .remoteActionRun(
+                try container.decode(RemoteActionRunPayload.self, forKey: .payload)
+            )
+        case .remoteResult:
+            payload = .remoteResult(
+                try container.decode(RemoteResultPayload.self, forKey: .payload)
+            )
         }
     }
 
@@ -1394,6 +2376,28 @@ extension ControlEnvelope: Codable {
         case .fileFetchRequest(let value):
             try container.encode(value, forKey: .payload)
         case .fileFetchStatus(let value):
+            try container.encode(value, forKey: .payload)
+        case .fsListRequest(let value):
+            try container.encode(value, forKey: .payload)
+        case .fsListResponse(let value):
+            try container.encode(value, forKey: .payload)
+        case .fsReadRequest(let value):
+            try container.encode(value, forKey: .payload)
+        case .fsMkdirRequest(let value):
+            try container.encode(value, forKey: .payload)
+        case .fsOpResponse(let value):
+            try container.encode(value, forKey: .payload)
+        case .remoteCapabilitiesRequest(let value):
+            try container.encode(value, forKey: .payload)
+        case .remoteCapabilities(let value):
+            try container.encode(value, forKey: .payload)
+        case .remoteSystemControl(let value):
+            try container.encode(value, forKey: .payload)
+        case .remoteInput(let value):
+            try container.encode(value, forKey: .payload)
+        case .remoteActionRun(let value):
+            try container.encode(value, forKey: .payload)
+        case .remoteResult(let value):
             try container.encode(value, forKey: .payload)
         }
     }

@@ -102,6 +102,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.airbridge.app.ActiveTransport
 import dev.airbridge.app.AppContainer
@@ -117,6 +119,7 @@ import dev.airbridge.app.TransferItem
 import dev.airbridge.app.TransferState
 import dev.airbridge.app.TransportMode
 import dev.airbridge.app.transport.RelayClientTransport
+import dev.airbridge.app.util.Haptics
 import dev.airbridge.core.ClipboardSetPayload
 import dev.airbridge.core.FileSearchResult
 import dev.airbridge.core.OpenUrlPayload
@@ -150,6 +153,13 @@ fun HomeScreen(
     var showMacSearchSheet by remember { mutableStateOf(false) }
     val macFileSearch by container.state.macFileSearch.collectAsStateWithLifecycle()
     val activeHistory = remember(clipboardHistory) { clipboardHistory.filterNot { it.isExpired() } }
+    val vivoSetupDone by container.preferences.vivoBackgroundSetupDone.collectAsStateWithLifecycle()
+    var batteryExempt by remember {
+        mutableStateOf(BackgroundReliability.isIgnoringBatteryOptimizations(context))
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        batteryExempt = BackgroundReliability.isIgnoringBatteryOptimizations(context)
+    }
 
     val filePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -213,6 +223,27 @@ fun HomeScreen(
             )
         }
 
+        if (trustedPeers.isNotEmpty()) {
+            if (!batteryExempt) {
+                BackgroundPromptCard(
+                    title = "Let AirBridge run in the background",
+                    body = "Android is limiting AirBridge, so OTPs can wait until you open the app.",
+                    primaryLabel = "Allow",
+                    onPrimary = { BackgroundReliability.requestBatteryExemption(context) }
+                )
+            } else if (BackgroundReliability.isVivo && !vivoSetupDone) {
+                BackgroundPromptCard(
+                    title = "One more step on vivo",
+                    body = "In Settings, turn on vivo Autostart and allow background power " +
+                        "for AirBridge, so OTPs keep reaching your Mac.",
+                    primaryLabel = "Open Settings",
+                    onPrimary = onOpenSettings,
+                    secondaryLabel = "Done",
+                    onSecondary = { container.preferences.setVivoBackgroundSetupDone(true) }
+                )
+            }
+        }
+
         ConnectionCard(
             connection = connection,
             peerStatus = peerStatus,
@@ -235,13 +266,19 @@ fun HomeScreen(
             PrimaryActionButton(
                 label = "Send file",
                 emphasized = true,
-                onClick = { filePicker.launch(arrayOf("*/*")) },
+                onClick = {
+                    Haptics.confirm(context)
+                    filePicker.launch(arrayOf("*/*"))
+                },
                 modifier = Modifier.weight(1f)
             )
             PrimaryActionButton(
                 label = "Send clipboard",
                 emphasized = false,
-                onClick = { sendClipboard(context, container, onShowMessage) },
+                onClick = {
+                    Haptics.confirm(context)
+                    sendClipboard(context, container, onShowMessage)
+                },
                 modifier = Modifier.weight(1f)
             )
         }
@@ -258,6 +295,7 @@ fun HomeScreen(
             UtilityRow(
                 label = "Open link on Mac",
                 onClick = {
+                    Haptics.confirm(context)
                     val clipText = readClipboardText(context)
                     val extracted = clipText?.let { OpenUrlPayload.extractHttpUrl(it) }
                     if (extracted != null) {
@@ -336,9 +374,18 @@ fun HomeScreen(
                     visibleTransfers.forEachIndexed { index, item ->
                         TransferRow(
                             item = item,
-                            onAccept = { container.submit(ServiceCommand.AcceptFileOffer(item.id)) },
-                            onDecline = { container.submit(ServiceCommand.DeclineFileOffer(item.id)) },
-                            onCancel = { container.submit(ServiceCommand.CancelTransfer(item.id)) },
+                            onAccept = {
+                                Haptics.confirm(context)
+                                container.submit(ServiceCommand.AcceptFileOffer(item.id))
+                            },
+                            onDecline = {
+                                Haptics.tick(context)
+                                container.submit(ServiceCommand.DeclineFileOffer(item.id))
+                            },
+                            onCancel = {
+                                Haptics.tick(context)
+                                container.submit(ServiceCommand.CancelTransfer(item.id))
+                            },
                             onOpen = {
                                 val uriString = item.openedUri ?: return@TransferRow
                                 openReceivedFile(context, uriString, item.mimeType, onShowMessage)
@@ -389,9 +436,46 @@ fun HomeScreen(
                 container.submit(ServiceCommand.ClearMacFileSearch)
             },
             onFetch = { resultId ->
+                Haptics.confirm(context)
                 container.submit(ServiceCommand.FetchMacFile(resultId))
             }
         )
+    }
+}
+
+@Composable
+private fun BackgroundPromptCard(
+    title: String,
+    body: String,
+    primaryLabel: String,
+    onPrimary: () -> Unit,
+    secondaryLabel: String? = null,
+    onSecondary: () -> Unit = {}
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+    ) {
+        Column(
+            modifier = Modifier.padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(body, style = MaterialTheme.typography.bodyMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+            ) {
+                if (secondaryLabel != null) {
+                    TextButton(onClick = onSecondary) { Text(secondaryLabel) }
+                }
+                FilledTonalButton(onClick = onPrimary, shape = InlinePillShape) {
+                    Text(primaryLabel, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
     }
 }
 
@@ -689,7 +773,10 @@ private fun AskMacCard(
                 trailingIcon = if (canRecognizeSpeech) {
                     {
                         IconButton(
-                            onClick = { speechLauncher.launch(speechIntent) },
+                            onClick = {
+                                Haptics.tick(context)
+                                speechLauncher.launch(speechIntent)
+                            },
                             enabled = isConnected
                         ) {
                             Icon(
@@ -706,7 +793,10 @@ private fun AskMacCard(
                 modifier = Modifier.weight(1f)
             )
             FilledIconButton(
-                onClick = { submitSearch(query) },
+                onClick = {
+                    Haptics.confirm(context)
+                    submitSearch(query)
+                },
                 enabled = isConnected && query.isNotBlank(),
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.size(56.dp)

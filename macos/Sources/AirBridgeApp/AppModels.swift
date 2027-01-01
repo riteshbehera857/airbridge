@@ -87,6 +87,7 @@ struct TransferItem: Identifiable, Equatable, Sendable {
         case accepted
         case transferring
         case awaitingConfirmation
+        case reconnecting(attempt: Int, maxAttempts: Int)
         case completed
         case cancelled
         case failed(String)
@@ -134,21 +135,21 @@ struct TransferItem: Identifiable, Equatable, Sendable {
 
     var isActive: Bool {
         switch state {
-        case .offered, .accepted, .transferring, .awaitingConfirmation: return true
+        case .offered, .accepted, .transferring, .awaitingConfirmation, .reconnecting: return true
         case .completed, .cancelled, .failed: return false
         }
     }
 
     var canCancel: Bool {
         switch state {
-        case .accepted, .transferring, .awaitingConfirmation: return true
+        case .accepted, .transferring, .awaitingConfirmation, .reconnecting: return true
         case .offered, .completed, .cancelled, .failed: return false
         }
     }
 
     var progress: Double? {
         switch state {
-        case .transferring, .awaitingConfirmation, .completed:
+        case .transferring, .awaitingConfirmation, .reconnecting, .completed:
             if totalBytes > 0 {
                 return min(1, max(0, Double(bytesTransferred) / Double(totalBytes)))
             }
@@ -198,6 +199,8 @@ struct TransferItem: Identifiable, Equatable, Sendable {
             return filesTotal > 1 ? "\(verb) \(filesDone + 1) of \(filesTotal)" : "\(verb)…"
         case .awaitingConfirmation:
             return "Waiting for phone…"
+        case .reconnecting(let attempt, let maxAttempts):
+            return "Reconnecting & resuming (\(attempt)/\(maxAttempts))…"
         case .completed:
             return direction == .incoming ? "Received" : "Sent"
         case .cancelled:

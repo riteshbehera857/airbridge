@@ -2,7 +2,12 @@ import AppKit
 import SwiftUI
 import AirBridgeCore
 
-/// Floating, non-activating call banner shown while the phone is ringing.
+enum CallHUDMode: Equatable {
+    case ringing(silenced: Bool, answering: Bool)
+    case active(since: Date)
+}
+
+/// Floating, non-activating call banner shown while the phone is ringing or on a call.
 @MainActor
 final class IncomingCallHUD {
     private var panel: NSPanel?
@@ -11,12 +16,16 @@ final class IncomingCallHUD {
     func show(
         callerName: String,
         number: String?,
-        onAction: @escaping @MainActor (CallAction) -> Void
+        mode: CallHUDMode,
+        onAction: @escaping @MainActor (CallAction) -> Void,
+        onDismiss: @escaping @MainActor () -> Void
     ) {
         let view = IncomingCallHUDView(
             callerName: callerName,
             number: number,
-            onAction: onAction
+            mode: mode,
+            onAction: onAction,
+            onDismiss: onDismiss
         )
 
         if let panel, let hostingView {
@@ -26,7 +35,7 @@ final class IncomingCallHUD {
         }
 
         let hosting = NSHostingView(rootView: view)
-        hosting.frame = NSRect(x: 0, y: 0, width: 372, height: 128)
+        hosting.frame = NSRect(x: 0, y: 0, width: 420, height: 128)
 
         let panel = CallHUDPanel(
             contentRect: hosting.frame,
@@ -80,7 +89,29 @@ final class CallHUDPanel: NSPanel {
 struct IncomingCallHUDView: View {
     let callerName: String
     let number: String?
+    let mode: CallHUDMode
     let onAction: @MainActor (CallAction) -> Void
+    let onDismiss: @MainActor () -> Void
+
+    private var iconSymbol: String {
+        switch mode {
+        case .ringing:
+            return "phone.fill"
+        case .active:
+            return "phone.connection.fill"
+        }
+    }
+
+    private static func elapsedText(from since: Date, to date: Date) -> String {
+        let seconds = max(0, Int(date.timeIntervalSince(since)))
+        let hours = seconds / 3600
+        let minutes = (seconds % 3600) / 60
+        let remainingSeconds = seconds % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, remainingSeconds)
+        }
+        return String(format: "%d:%02d", minutes, remainingSeconds)
+    }
 
     var body: some View {
         HStack(spacing: 14) {
@@ -88,15 +119,23 @@ struct IncomingCallHUDView: View {
                 Circle()
                     .fill(Color.green.gradient)
                     .frame(width: 44, height: 44)
-                Image(systemName: "phone.fill")
+                Image(systemName: iconSymbol)
                     .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(.white)
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Incoming call")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if case .ringing = mode {
+                    Text("Incoming call")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else if case .active(let since) = mode {
+                    TimelineView(.periodic(from: since, by: 1)) { context in
+                        Text("On call \(Self.elapsedText(from: since, to: context.date))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Text(callerName)
                     .font(.headline)
                     .lineLimit(1)
@@ -111,19 +150,41 @@ struct IncomingCallHUDView: View {
             Spacer(minLength: 8)
 
             HStack(spacing: 8) {
-                CallHUDButton(
-                    title: "Silence",
-                    symbol: "bell.slash.fill",
-                    tint: .secondary
-                ) {
-                    onAction(.silence)
-                }
-                CallHUDButton(
-                    title: "Reject",
-                    symbol: "phone.down.fill",
-                    tint: .red
-                ) {
-                    onAction(.reject)
+                switch mode {
+                case .ringing(let silenced, let answering):
+                    CallHUDButton(
+                        title: answering ? "Answering" : "Answer",
+                        symbol: "phone.fill",
+                        tint: .green,
+                        disabled: answering
+                    ) {
+                        onAction(.answer)
+                    }
+                    CallHUDButton(
+                        title: silenced ? "Silenced" : "Silence",
+                        symbol: "bell.slash.fill",
+                        tint: .secondary,
+                        disabled: silenced
+                    ) {
+                        onAction(.silence)
+                    }
+                    CallHUDButton(
+                        title: "Reject",
+                        symbol: "phone.down.fill",
+                        tint: .red,
+                        disabled: false
+                    ) {
+                        onAction(.reject)
+                    }
+                case .active:
+                    CallHUDButton(
+                        title: "Hang up",
+                        symbol: "phone.down.fill",
+                        tint: .red,
+                        disabled: false
+                    ) {
+                        onAction(.hangUp)
+                    }
                 }
             }
         }
@@ -133,6 +194,23 @@ struct IncomingCallHUDView: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.08))
         )
+        .overlay(alignment: .topTrailing) {
+            if case .active = mode {
+                Button {
+                    onDismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Hide")
+                .accessibilityLabel("Hide call banner")
+                .padding(6)
+            }
+        }
         .padding(8)
     }
 }
@@ -141,6 +219,7 @@ private struct CallHUDButton: View {
     let title: String
     let symbol: String
     let tint: Color
+    let disabled: Bool
     let action: () -> Void
 
     var body: some View {
@@ -156,5 +235,7 @@ private struct CallHUDButton: View {
             .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
     }
 }

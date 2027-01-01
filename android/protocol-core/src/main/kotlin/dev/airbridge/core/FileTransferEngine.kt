@@ -1,33 +1,43 @@
 package dev.airbridge.core
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
-import java.util.UUID
+import java.security.MessageDigest
 
 // MARK: - Bulk header / ack
 
 /** JSON header that precedes the raw bytes on the 0x02 channel (PROTOCOL §3.4). */
-@Serializable
+@Serializable(with = BulkFileHeaderSerializer::class)
 data class BulkFileHeader(
     val transferId: String,
     val fileId: String,
     val transferToken: String,
     val size: Long,
-    val sha256: String
+    val sha256: String,
+    val resumeOffset: Long? = null
 ) {
     init {
         ProtocolValidation.requireCanonicalUuid(transferId, "transferId")
@@ -35,9 +45,73 @@ data class BulkFileHeader(
         ProtocolValidation.requireLowercaseHex(transferToken, 32, "transferToken")
         ProtocolValidation.requireLowercaseHex(sha256, 64, "sha256")
         ProtocolValidation.requireSafeInteger(size, "size")
+        if (resumeOffset != null) {
+            ProtocolValidation.requireSafeInteger(resumeOffset, "resumeOffset")
+        }
     }
 
     fun canonicalJson(): String = CanonicalJson.encode(BulkFileHeader.serializer(), this)
+}
+
+internal object BulkFileHeaderSerializer : KSerializer<BulkFileHeader> {
+    override val descriptor: SerialDescriptor =
+        buildClassSerialDescriptor("dev.airbridge.core.BulkFileHeader")
+
+    override fun serialize(encoder: Encoder, value: BulkFileHeader) {
+        val jsonEncoder = encoder as? JsonEncoder
+            ?: throw ProtocolException("BulkFileHeader requires a JSON encoder")
+        jsonEncoder.encodeJsonElement(
+            buildJsonObject {
+                put("transferId", value.transferId)
+                put("fileId", value.fileId)
+                put("transferToken", value.transferToken)
+                put("size", value.size)
+                put("sha256", value.sha256)
+                val offset = value.resumeOffset
+                if (offset != null && offset > 0L) {
+                    put("resumeOffset", offset)
+                }
+            }
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): BulkFileHeader {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: throw ProtocolException("BulkFileHeader requires a JSON decoder")
+        val obj = jsonDecoder.decodeJsonElement() as? JsonObject
+            ?: throw ProtocolException("bulk file header must be a JSON object")
+
+        val allowed = setOf("transferId", "fileId", "transferToken", "size", "sha256", "resumeOffset")
+        val extra = obj.keys.firstOrNull { it !in allowed }
+        if (extra != null) throw ProtocolException("unexpected field $extra")
+
+        val transferId = (obj["transferId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: throw ProtocolException("invalid field transferId")
+        val fileId = (obj["fileId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: throw ProtocolException("invalid field fileId")
+        val transferToken = (obj["transferToken"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: throw ProtocolException("invalid field transferToken")
+        val size = (obj["size"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
+            ?: throw ProtocolException("invalid field size")
+        val sha256 = (obj["sha256"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: throw ProtocolException("invalid field sha256")
+        val resumeOffset = if ("resumeOffset" in obj) {
+            val parsed = (obj["resumeOffset"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
+                ?: throw ProtocolException("invalid field resumeOffset")
+            ProtocolValidation.requireSafeInteger(parsed, "resumeOffset")
+            parsed.takeIf { it > 0L }
+        } else {
+            null
+        }
+        return BulkFileHeader(
+            transferId = transferId,
+            fileId = fileId,
+            transferToken = transferToken,
+            size = size,
+            sha256 = sha256,
+            resumeOffset = resumeOffset
+        )
+    }
 }
 
 /** JSON acknowledgement sent by the receiver after the raw bytes. */
@@ -158,7 +232,7 @@ data class TransferToken(
 /**
  * Single-use transfer tokens bound to one `(transferId, fileId)` pair.
  *
- * `file_accept` issues every file's token at once, but the files arrive one after another, so
+ * `file_accept` issues every file's token at once, but only a few files arrive at a time, so
  * activity on a transfer keeps its remaining tokens alive (PROTOCOL §7).
  */
 class TransferTokenStore(
@@ -246,7 +320,7 @@ data class ReceivedFile(
 class FileTransferService(
     val destinationDirectory: Path,
     val tokenStore: TransferTokenStore = TransferTokenStore(),
-    private val chunkSize: Int = 64 * 1024
+    private val chunkSize: Int = 512 * 1024
 ) {
     private val lock = Any()
     private val offers = HashMap<String, MutableMap<String, OfferedFile>>()
@@ -267,6 +341,61 @@ class FileTransferService(
     fun offeredFile(transferId: String, fileId: String): OfferedFile? =
         synchronized(lock) { offers[transferId]?.get(fileId) }
 
+    fun partialPath(transferId: String, fileId: String): Path =
+        destinationDirectory.resolve(
+            "$PARTIAL_PREFIX${transferId.lowercase()}-${fileId.lowercase()}$PARTIAL_SUFFIX"
+        )
+
+    fun partialOffset(transferId: String, fileId: String, expectedSize: Long): Long {
+        if (expectedSize <= 0L) return 0L
+        val path = partialPath(transferId, fileId)
+        val size = try {
+            if (Files.isRegularFile(path)) Files.size(path) else return 0L
+        } catch (_: IOException) {
+            return 0L
+        }
+        return if (size > 0L && size < expectedSize) size else 0L
+    }
+
+    fun cleanupPartial(transferId: String, fileId: String) {
+        try {
+            Files.deleteIfExists(partialPath(transferId, fileId))
+        } catch (_: IOException) {
+            // Best effort cleanup.
+        }
+    }
+
+    fun pruneStalePartials(maxAgeMillis: Long = DEFAULT_PARTIAL_MAX_AGE_MILLIS) {
+        if (!Files.isDirectory(destinationDirectory)) return
+        val cutoff = System.currentTimeMillis() - maxAgeMillis
+        val candidates = try {
+            Files.newDirectoryStream(destinationDirectory).use { stream ->
+                stream.filter { entry ->
+                    val name = entry.fileName?.toString() ?: return@filter false
+                    name.startsWith(PARTIAL_PREFIX) &&
+                        name.endsWith(PARTIAL_SUFFIX) &&
+                        Files.isRegularFile(entry)
+                }
+            }
+        } catch (_: IOException) {
+            return
+        }
+        for (entry in candidates) {
+            val modifiedAt = try {
+                Files.getLastModifiedTime(entry).toMillis()
+            } catch (_: IOException) {
+                continue
+            }
+            if (modifiedAt < cutoff) {
+                try {
+                    Files.deleteIfExists(entry)
+                } catch (_: IOException) {
+                    // Best effort cleanup.
+                }
+            }
+        }
+    }
+
     // MARK: Sender
 
     /** Streams one file over an already-open 0x02 connection and returns the peer ack. */
@@ -278,10 +407,14 @@ class FileTransferService(
         sha256: String? = null,
         connection: TlsConnection,
         ackTimeoutMillis: Int = 30_000,
+        resumeOffset: Long = 0L,
         onProgress: ((Long) -> Unit)? = null,
         isCancelled: (() -> Boolean)? = null
     ): BulkAck {
         val fileSize = Files.size(source)
+        if (resumeOffset < 0L || resumeOffset > fileSize) {
+            throw FileTransferException.SizeMismatch(fileSize, resumeOffset)
+        }
         val digest = sha256 ?: hashFile(source)
 
         val header = BulkFileHeader(
@@ -289,7 +422,8 @@ class FileTransferService(
             fileId = fileId,
             transferToken = transferToken,
             size = fileSize,
-            sha256 = digest
+            sha256 = digest,
+            resumeOffset = resumeOffset.takeIf { it > 0L }
         )
         val headerBytes = header.canonicalJson().toByteArray(Charsets.UTF_8)
         if (headerBytes.size !in 1..FrameCodec.MAX_BULK_HEADER_SIZE) {
@@ -300,23 +434,26 @@ class FileTransferService(
         }
         connection.send(FrameCodec.encodeLengthPrefix(headerBytes.size.toLong()) + headerBytes)
 
-        Files.newInputStream(source).use { input ->
+        FileChannel.open(source, StandardOpenOption.READ).use { channel ->
+            channel.position(resumeOffset)
             val buffer = ByteArray(chunkSize)
-            var remaining = fileSize
-            var sent = 0L
+            val byteBuffer = ByteBuffer.wrap(buffer)
+            var remaining = fileSize - resumeOffset
+            var sentThisPass = 0L
             while (remaining > 0) {
                 if (isCancelled?.invoke() == true) {
                     throw FileTransferException.Cancelled()
                 }
-                val want = minOf(buffer.size.toLong(), remaining).toInt()
-                val read = input.read(buffer, 0, want)
+                byteBuffer.clear()
+                byteBuffer.limit(minOf(buffer.size.toLong(), remaining).toInt())
+                val read = channel.read(byteBuffer)
                 if (read <= 0) {
-                    throw FileTransferException.SizeMismatch(fileSize, fileSize - remaining)
+                    throw FileTransferException.SizeMismatch(fileSize, resumeOffset + sentThisPass)
                 }
                 connection.send(if (read == buffer.size) buffer else buffer.copyOf(read))
                 remaining -= read
-                sent += read
-                onProgress?.invoke(sent)
+                sentThisPass += read
+                onProgress?.invoke(resumeOffset + sentThisPass)
             }
         }
 
@@ -342,9 +479,10 @@ class FileTransferService(
 
     /**
      * Receives one bulk file. The 0x02 channel byte must already have been consumed.
-     * Writes to a temporary file, verifies size and SHA-256, then atomically moves the
-     * sanitized, collision-free destination name into place. A partial file is deleted
-     * on every failure path.
+     * Writes to a deterministic `.part` file, verifies size and SHA-256, then atomically
+     * moves the sanitized, collision-free destination name into place. Hash mismatch and
+     * cancellation always delete the partial file; transient network interrupts preserve
+     * it when [preservePartialOnInterrupt] is true and at least one byte was written.
      */
     fun receiveFile(
         connection: TlsConnection,
@@ -352,6 +490,7 @@ class FileTransferService(
         headerTimeoutMillis: Int = 10_000,
         idleTimeoutMillis: Int = 30_000,
         ackTimeoutMillis: Int = 30_000,
+        preservePartialOnInterrupt: Boolean = false,
         onProgress: ((Long) -> Unit)? = null,
         isCancelled: (() -> Boolean)? = null,
         onHeader: ((BulkFileHeader) -> Unit)? = null
@@ -418,22 +557,80 @@ class FileTransferService(
 
         onHeader?.invoke(header)
         if (isCancelled?.invoke() == true) {
+            cleanupPartial(header.transferId, header.fileId)
             throw FileTransferException.Cancelled()
         }
 
         Files.createDirectories(destinationDirectory)
-        val temporary = destinationDirectory.resolve(".airbridge-${UUID.randomUUID()}.part")
-        val digest = Sha256.newDigest()
+        val temporary = partialPath(header.transferId, header.fileId)
+        val resumeOffset = header.resumeOffset ?: 0L
+        val digest: MessageDigest
         var written = 0L
+
+        if (resumeOffset > 0L) {
+            if (resumeOffset >= header.size) {
+                failWith(
+                    BulkAck.failure(BulkTransferErrorCode.SIZE_MISMATCH),
+                    connection,
+                    ackTimeoutMillis,
+                    FileTransferException.SizeMismatch(header.size, resumeOffset)
+                )
+            }
+            val existingSize = try {
+                if (Files.isRegularFile(temporary)) Files.size(temporary) else -1L
+            } catch (error: IOException) {
+                failWith(
+                    BulkAck.failure(BulkTransferErrorCode.IO_ERROR),
+                    connection,
+                    ackTimeoutMillis,
+                    FileTransferException.IoFailure(
+                        error.message ?: "could not inspect partial file",
+                        error
+                    )
+                )
+            }
+            if (existingSize != resumeOffset) {
+                failWith(
+                    BulkAck.failure(BulkTransferErrorCode.SIZE_MISMATCH),
+                    connection,
+                    ackTimeoutMillis,
+                    FileTransferException.SizeMismatch(resumeOffset, existingSize.coerceAtLeast(0L))
+                )
+            }
+            digest = try {
+                hashPrefix(temporary, resumeOffset)
+            } catch (error: IOException) {
+                failWith(
+                    BulkAck.failure(BulkTransferErrorCode.IO_ERROR),
+                    connection,
+                    ackTimeoutMillis,
+                    FileTransferException.IoFailure(
+                        error.message ?: "could not hash partial file",
+                        error
+                    )
+                )
+            }
+            written = resumeOffset
+            onProgress?.invoke(written)
+        } else {
+            digest = Sha256.newDigest()
+        }
+
         var completed = false
+        var preservePartial = false
 
         try {
-            try {
-                Files.newOutputStream(
-                    temporary,
-                    StandardOpenOption.CREATE_NEW,
+            val openOptions = if (resumeOffset > 0L) {
+                arrayOf(StandardOpenOption.WRITE, StandardOpenOption.APPEND)
+            } else {
+                arrayOf(
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.TRUNCATE_EXISTING,
                     StandardOpenOption.WRITE
-                ).use { output ->
+                )
+            }
+            try {
+                Files.newOutputStream(temporary, *openOptions).use { output ->
                     while (written < header.size) {
                         if (isCancelled?.invoke() == true) {
                             throw FileTransferException.Cancelled()
@@ -465,6 +662,9 @@ class FileTransferService(
                     )
                 }
                 if (mapped !is FileTransferException.Cancelled) {
+                    if (preservePartialOnInterrupt && written > 0L && error is TlsTransportException) {
+                        preservePartial = true
+                    }
                     trySendAck(BulkAck.failure(mapped.errorCode), connection, ackTimeoutMillis)
                 }
                 throw mapped
@@ -513,7 +713,7 @@ class FileTransferService(
                 ack = ack
             )
         } finally {
-            if (!completed) Files.deleteIfExists(temporary)
+            if (!completed && !preservePartial) Files.deleteIfExists(temporary)
         }
     }
 
@@ -555,6 +755,28 @@ class FileTransferService(
     }
 
     companion object {
+        const val PARTIAL_PREFIX = ".airbridge-part-"
+        const val PARTIAL_SUFFIX = ".part"
+        const val DEFAULT_PARTIAL_MAX_AGE_MILLIS = 900_000L
+
+        fun hashPrefix(path: Path, byteCount: Long): MessageDigest {
+            val digest = Sha256.newDigest()
+            Files.newInputStream(path).use { input ->
+                val buffer = ByteArray(64 * 1024)
+                var remaining = byteCount
+                while (remaining > 0L) {
+                    val want = minOf(buffer.size.toLong(), remaining).toInt()
+                    val read = input.read(buffer, 0, want)
+                    if (read <= 0) {
+                        throw IOException("partial file shorter than $byteCount bytes")
+                    }
+                    digest.update(buffer, 0, read)
+                    remaining -= read
+                }
+            }
+            return digest
+        }
+
         fun hashFile(path: Path): String {
             val digest = Sha256.newDigest()
             Files.newInputStream(path).use { input ->

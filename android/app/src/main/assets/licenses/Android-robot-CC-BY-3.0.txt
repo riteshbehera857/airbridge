@@ -1,0 +1,13 @@
+Android robot
+
+The AirBridge app icon, notification icon and Quick Settings tile icon include a modified
+version of the Android robot's head.
+
+The Android robot is reproduced or modified from work created and shared by Google and used
+according to terms described in the Creative Commons 3.0 Attribution License.
+https://creativecommons.org/licenses/by/3.0/
+
+Changes: redrawn as a head only, recoloured, and placed over an apple-shaped body.
+
+AirBridge is an independent project and is not affiliated with or endorsed by Google.
+Android is a trademark of Google LLC.

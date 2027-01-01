@@ -230,12 +230,30 @@ fun SettingsScreen(
                 GroupDivider()
                 PermissionRow(
                     title = "Battery optimization",
-                    description = "Exempt AirBridge so the relay keeps running.",
+                    description = "Exempt AirBridge so OTPs reach your Mac with the screen off.",
                     granted = ignoringBatteryOptimizations,
                     onAction = {
-                        openSettings(context, Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        if (ignoringBatteryOptimizations) {
+                            openSettings(context, Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        } else {
+                            BackgroundReliability.requestBatteryExemption(context)
+                        }
                     }
                 )
+                if (BackgroundReliability.isVivo) {
+                    GroupDivider()
+                    ActionSettingRow(
+                        title = "vivo Autostart",
+                        description = "Let AirBridge start in the background, so it comes back if vivo stops it.",
+                        onClick = { BackgroundReliability.openVivoAutostart(context) }
+                    )
+                    GroupDivider()
+                    ActionSettingRow(
+                        title = "vivo background power",
+                        description = "Allow high background power use for AirBridge.",
+                        onClick = { BackgroundReliability.openVivoBackgroundPower(context) }
+                    )
+                }
             }
         }
 
